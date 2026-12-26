@@ -83,7 +83,7 @@ enum BiliDanmaku {
                 }
                 pos = end
             } else {
-                skipField(&pos, wire)
+                skipField(&pos, wire: wire)
             }
         }
         return items

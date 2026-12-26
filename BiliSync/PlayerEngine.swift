@@ -56,7 +56,8 @@ final class PlayerEngine: NSObject {
         if !referrer.isEmpty { opts.append("--http-referrer=\(referrer)") }
         if !userAgent.isEmpty { opts.append("--http-user-agent=\(userAgent)") }
 
-        guard let u = URL(string: url), let media = VLCMedia(url: u) else { return }
+        guard let u = URL(string: url) else { return }
+        let media = VLCMedia(url: u)
         for o in opts { media.addOption(":\(o)") }
         if let audio = audioUrl, !audio.isEmpty, let au = URL(string: audio) {
             media.addOption(":input-slave=\(au.absoluteString)")

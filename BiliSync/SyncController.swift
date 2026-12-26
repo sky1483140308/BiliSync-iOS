@@ -5,7 +5,7 @@ import Foundation
  * - 管理 Syncplay 连接、房间片源跟随、直链下发/接收、倍速与进度同步
  * - 夸克私有文件：房主本机有登录 Cookie 时自取链并以发布者身份重新 Set.file + 下发
  */
-final class SyncController: SyncplayClient.Callbacks {
+final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     static let shared = SyncController()
     private var client: SyncplayClient?
     private let state = AppState.shared

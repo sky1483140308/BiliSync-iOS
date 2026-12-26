@@ -107,7 +107,7 @@ enum QuarkParser {
         let ck = cleanCookie(cookie)
         if ck.isEmpty { throw NSError(domain: "Quark", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先填写夸克网盘 Cookie"]) }
         if let hls = try? tryV2Play(ck, fid: fid, prefer: prefer) { return hls }
-        return PlayLink(url: try downloadRaw(ck, fid: fid), isHls: false, resolution: "raw")
+        return PlayLink(url: try downloadRaw(ck, fid: fid), durationSec: 0, resolution: "raw", isHls: false)
     }
 
     /** 会员转码 HLS：POST /1/clouddrive/file/v2/play */
