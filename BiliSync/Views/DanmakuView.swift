@@ -1,0 +1,147 @@
+import SwiftUI
+import UIKit
+
+/** 弹幕滚动视图（对应 Android DanmakuView）：覆盖区域 20%/50%/全屏、不遮挡底部字幕、字体缩放 */
+final class DanmakuCanvas: UIView {
+    struct DItem {
+        var timeMs: Int64
+        var mode: Int
+        var color: Int
+        var fontSize: Int
+        var text: String
+    }
+    struct Active {
+        var item: DItem
+        var x: CGFloat
+        var y: CGFloat
+        var speed: CGFloat
+        var width: CGFloat
+        var fixedUntil: TimeInterval
+    }
+
+    var items: [DItem] = []
+    var coverage: CGFloat = 1.0
+    var bottomReserve: Bool = true
+    var fontScale: CGFloat = 1.0
+    var positionMs: Int64 = 0
+    var playing: Bool = false
+
+    private var active: [Active] = []
+    private var cursor = 0
+    private var displayLink: CADisplayLink?
+    private var laneY: [CGFloat] = []
+    private let font = UIFont.systemFont(ofSize: 17, weight: .medium)
+
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        backgroundColor = .clear
+        isUserInteractionEnabled = false
+        displayLink = CADisplayLink(target: self, selector: #selector(tick))
+        displayLink?.add(to: .main, forMode: .common)
+    }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+
+    deinit { displayLink?.invalidate() }
+
+    func clear() {
+        items = []
+        active = []
+        cursor = 0
+        positionMs = 0
+    }
+
+    func setItems(_ list: [DItem]) {
+        items = list.sorted { $0.timeMs < $1.timeMs }
+        active = []
+        cursor = 0
+    }
+
+    private func rebuildLanes() {
+        let topInset: CGFloat = 8
+        let bottomInset: CGFloat = bottomReserve ? bounds.height * 0.18 : 0
+        let usable = (bounds.height - topInset - bottomInset) * coverage
+        let laneH: CGFloat = max(26, 22 * fontScale)
+        let count = max(1, Int(usable / laneH))
+        laneY = (0..<count).map { topInset + CGFloat($0) * laneH }
+    }
+
+    @objc private func tick() {
+        guard playing && !items.isEmpty else { return }
+        if laneY.isEmpty || abs(laneY.count - Int((bounds.height * coverage) / max(26, 22 * fontScale))) > 2 {
+            rebuildLanes()
+        }
+        let now = Date().timeIntervalSince1970
+        // 发射到点的弹幕
+        while cursor < items.count && items[cursor].timeMs <= positionMs + 120 {
+            let item = items[cursor]
+            cursor += 1
+            let size = (item.text as NSString).size(withAttributes: [.font: font])
+            let w = size.width * fontScale + 12
+            let speed: CGFloat = (bounds.width + w) / 7.0
+            if item.mode == 4 || item.mode == 5 {
+                // 底部/顶部固定
+                let y = item.mode == 4 ? bounds.height - bottomInsetOffset() - 32 : 12
+                active.append(Active(item: item, x: (bounds.width - w) / 2, y: y, speed: 0, width: w, fixedUntil: now + 4))
+            } else {
+                let lane = Int.random(in: 0..<max(1, laneY.count))
+                let y = laneY[lane]
+                // 同车道防重叠：若有弹幕尾部还在右侧 60pt 内则跳过
+                if active.contains(where: { $0.speed > 0 && abs($0.y - y) < 20 && $0.x + $0.width > bounds.width - 60 }) { continue }
+                active.append(Active(item: item, x: bounds.width, y: y, speed: speed, width: w, fixedUntil: 0))
+            }
+        }
+        let dt = CGFloat(displayLink?.duration ?? 1.0 / 60)
+        var next: [Active] = []
+        for var a in active {
+            if a.speed > 0 {
+                a.x -= a.speed * dt
+                if a.x + a.width >= -10 { next.append(a) }
+            } else if now <= a.fixedUntil {
+                next.append(a)
+            }
+        }
+        active = next
+        setNeedsDisplay()
+    }
+
+    private func bottomInsetOffset() -> CGFloat { bottomReserve ? bounds.height * 0.18 : 0 }
+
+    override func draw(_ rect: CGRect) {
+        guard let ctx = UIGraphicsGetCurrentContext() else { return }
+        for a in active {
+            let color = UIColor(red: CGFloat((a.item.color >> 16) & 0xFF) / 255,
+                                green: CGFloat((a.item.color >> 8) & 0xFF) / 255,
+                                blue: CGFloat(a.item.color & 0xFF) / 255, alpha: 0.95)
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: font.withSize(font.withSize(17).pointSize * fontScale),
+                .foregroundColor: color,
+                .strokeColor: UIColor.black.withAlphaComponent(0.6),
+                .strokeWidth: -2.0
+            ]
+            (a.item.text as NSString).draw(at: CGPoint(x: a.x, y: a.y), withAttributes: attrs)
+        }
+    }
+}
+
+struct DanmakuView: UIViewRepresentable {
+    let items: [DanmakuCanvas.DItem]
+    let coverage: CGFloat
+    let bottomReserve: Bool
+    let fontScale: CGFloat
+    let positionMs: Int64
+    let playing: Bool
+
+    func makeUIView(context: Context) -> DanmakuCanvas {
+        let v = DanmakuCanvas()
+        v.setItems(items)
+        return v
+    }
+    func updateUIView(_ v: DanmakuCanvas, context: Context) {
+        v.coverage = coverage
+        v.bottomReserve = bottomReserve
+        v.fontScale = fontScale
+        v.positionMs = positionMs
+        v.playing = playing
+        if v.items.count != items.count { v.setItems(items) }
+    }
+}

@@ -1,0 +1,536 @@
+import Foundation
+import Darwin
+
+/**
+ * Syncplay 协议客户端（逐段对照 Android SyncplayClient / Syncplay 官方 protocols.py）
+ * - Hello(version=1.2.255, realversion=1.7.6, features) 握手
+ * - PingService：rtt 移动平均权重 0.85；forwardDelay = avrRtt/2 + (rtt - senderRtt)
+ * - 收到 State 立即回显一次 State（带 latencyCalculation）
+ * - ignoringOnTheFly 状态机、{"List":null} 原样发送、12.5s 保活
+ * - Chat 私有前缀：SYNCSPEED|（倍速）、SYNCLINK|（直链分片 ≤148 字符）
+ */
+final class SyncplayClient {
+    static let speedPrefix = "\u{0001}SYNCSPEED|"
+    static let linkPrefix = "\u{0001}SYNCLINK|"
+
+    protocol Callbacks: AnyObject {
+        func onStatus(_ text: String)
+        func onConnection(_ connected: Bool)
+        func onUsers(_ users: [String])
+        func onChat(_ username: String, _ message: String)
+        func onRemoteSpeed(_ speed: Float)
+        func onRemoteDirectLink(_ json: String)
+        func onRemoteFile(_ fileId: String)
+        func onRoomListWithoutFile()
+        func onRoomListState(_ position: Double, _ paused: Bool)
+        func onGlobalState(_ position: Double, _ paused: Bool, _ doSeek: Bool, _ setBy: String?, _ messageAge: Double)
+        func getLocalState() -> (position: Double, paused: Bool, doSeek: Bool)?
+    }
+
+    private let host: String
+    private let port: Int
+    private let username: String
+    private let room: String
+    private weak var callbacks: Callbacks?
+
+    private var fd: Int32 = -1
+    private let running = AtomicBool(false)
+    @Volatile private var logged = false
+    private var fileIdentity: String = ""
+    private var fileDuration: Double = 0
+    private var lastReportedRemoteFile = ""
+    private var userList: [String: String] = [:]  // username -> file
+    private var rxCount = 0, txStateCount = 0
+
+    var stateEnabled = true
+    var diag = true
+
+    // 主线程（回调队列）访问的状态
+    private var clientIgnoringOnTheFly = 0
+    private var serverIgnoringOnTheFly = 0
+    private var pendingLatencyCalculation: Double? = nil
+    @Volatile private var rtt = 0.0
+    @Volatile private var avrRtt = 0.0
+    @Volatile private var forwardDelay = 0.0
+    @Volatile private var pendingDirectLinkJson: String? = nil
+    private var linkAssembly: [String: (chunks: [Int: String], total: Int)] = [:]
+
+    private let queue = DispatchQueue(label: "syncplay.io", qos: .utility)
+    private let sendQueue = DispatchQueue(label: "syncplay.tx", qos: .utility)
+
+    init(host: String, port: Int, username: String, room: String, callbacks: Callbacks) {
+        self.host = host
+        self.port = port
+        self.username = username
+        self.room = room
+        self.callbacks = callbacks
+    }
+
+    deinit { stop() }
+
+    func start(fileId: String, durationSec: Double = 0) {
+        fileIdentity = fileId
+        fileDuration = durationSec
+        if running.value { return }
+        running.value = true
+        queue.async { [weak self] in self?.runLoop() }
+    }
+
+    func stop() {
+        running.value = false
+        pendingDirectLinkJson = nil
+        if fd >= 0 { Darwin.close(fd); fd = -1 }
+        logged = false
+        DispatchQueue.main.async { [weak self] in self?.callbacks?.onConnection(false) }
+    }
+
+    func setFile(_ fileId: String, durationSec: Double = 0) {
+        fileIdentity = fileId
+        fileDuration = durationSec
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, self.logged else { return }
+            self.sendFileMsg()
+            self.requestList()
+        }
+    }
+
+    func sendChat(_ message: String) {
+        let trimmed = String(message.trimmingCharacters(in: .whitespacesAndNewlines).prefix(150))
+        if trimmed.isEmpty || !logged { return }
+        DispatchQueue.main.async { [weak self] in self?.send(["Chat": trimmed]) }
+    }
+
+    func sendSpeed(_ speed: Float) {
+        guard logged else { return }
+        let s = String(format: "%.2f", speed)
+        DispatchQueue.main.async { [weak self] in self?.send(["Chat": SyncplayClient.speedPrefix + s]) }
+    }
+
+    func sendDirectLink(_ json: String) {
+        if !logged { pendingDirectLinkJson = json; return }
+        emitDirectLink(json)
+    }
+
+    private func emitDirectLink(_ json: String) {
+        let token = String(Int(Date().timeIntervalSince1970 * 1000) % 1000000, radix: 36)
+        let chunkMax = 120
+        let total = (json.count + chunkMax - 1) / chunkMax
+        guard total > 0 && total <= 60 else { return }
+        for i in 0..<total {
+            let s = json.index(json.startIndex, offsetBy: i * chunkMax)
+            let e = json.index(json.startIndex, offsetBy: min((i + 1) * chunkMax, json.count))
+            let chunk = String(json[s..<e])
+            let payload = "\(SyncplayClient.linkPrefix)\(token)|\(i)/\(total)|\(chunk)"
+            if payload.count > 148 { return }
+            send(["Chat": payload])
+        }
+    }
+
+    private func handleLinkChunk(_ rest: String) {
+        let parts = rest.components(separatedBy: "|")
+        guard parts.count >= 3 else { return }
+        let token = parts[0]
+        let range = parts[1].components(separatedBy: "/")
+        guard range.count == 2, let idx = Int(range[0]), let total = Int(range[1]),
+              total > 0 && total <= 60 && idx >= 0 && idx < total else { return }
+        let chunk = parts[2...].joined(separator: "|")
+        var chunks = linkAssembly[token]?.chunks ?? [Int: String]()
+        let knownTotal = linkAssembly[token]?.total ?? total
+        if knownTotal != total { return }
+        chunks[idx] = chunk
+        linkAssembly[token] = (chunks: chunks, total: total)
+        if chunks.count == total {
+            linkAssembly.removeValue(forKey: token)
+            var full = ""
+            for i in 0..<total { full += chunks[i] ?? "" }
+            let out = full
+            DispatchQueue.main.async { [weak self] in self?.callbacks?.onRemoteDirectLink(out) }
+        }
+        if linkAssembly.count > 8 { linkAssembly.removeValue(forKey: linkAssembly.keys.first!) }
+    }
+
+    func reportState(_ doSeek: Bool) {
+        guard logged && stateEnabled else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self, let local = self.callbacks?.getLocalState() else { return }
+            self.sendState(local.position, local.paused, doSeek, nil, stateChange: true)
+        }
+    }
+
+    func sendStateNow() {
+        guard logged && stateEnabled else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            let local = self.callbacks?.getLocalState()
+            self.sendState(local?.position ?? 0, local?.paused ?? true, local?.doSeek ?? false, nil, stateChange: false)
+        }
+    }
+
+    // MARK: - 连接与读写循环
+
+    private func runLoop() {
+        status("连接 \(host):\(port) ...")
+        var addr = sockaddr_in()
+        addr.sin_family = sa_family_t(AF_INET)
+        addr.sin_port = UInt16(port).bigEndian
+        let inet = host.withCString { inet_pton(AF_INET, $0, &addr.sin_addr) }
+        if inet != 1 {
+            // 尝试 DNS 解析
+            var hints = addrinfo()
+            hints.ai_family = AF_INET
+            hints.ai_socktype = SOCK_STREAM
+            var res: UnsafeMutablePointer<addrinfo>?
+            let gai = getaddrinfo(host, String(port), &hints, &res)
+            if gai != 0 || res == nil { status("连接失败：无法解析 \(host)"); finish(); return }
+            if let ai = res?.pointee.ai_addr {
+                addr = ai.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
+            }
+            freeaddrinfo(res)
+        }
+        let s = Darwin.socket(AF_INET, SOCK_STREAM, 0)
+        guard s >= 0 else { status("连接失败：无法创建 socket"); finish(); return }
+        let connected = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                Darwin.connect(s, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+            }
+        }
+        if connected != 0 {
+            Darwin.close(s)
+            status("连接失败：\(host):\(port)（\(String(cString: strerror(errno)))）")
+            finish()
+            return
+        }
+        fd = s
+        status("已连接，进入房间 \(room)")
+
+        // TX 线程
+        sendQueue.async { [weak self] in
+            guard let self = self else { return }
+            while self.running.value && self.fd >= 0 {
+                let line = self.nextSendLine()
+                if line.isEmpty { Thread.sleep(forTimeInterval: 0.05); continue }
+                let data = Array((line + "\r\n").utf8)
+                let sent = data.withUnsafeBufferPointer { buf in
+                    Darwin.send(self.fd, buf.baseAddress!, buf.count, 0)
+                }
+                if sent < 0 { self.status("TX 写入失败（连接异常）"); break }
+            }
+        }
+
+        sendHello()
+        status("已连接，进入房间 \(room)")
+
+        // 心跳线程
+        queue.async { [weak self] in
+            while let self = self, self.running.value {
+                Thread.sleep(forTimeInterval: 1.0)
+                if self.logged { self.sendStateNow() }
+            }
+        }
+
+        // RX 行读取
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 4096)
+        while running.value && fd >= 0 {
+            let n = Darwin.recv(fd, &chunk, chunk.count, 0)
+            if n <= 0 { break }
+            buffer.append(contentsOf: chunk[0..<n])
+            while let nl = buffer.firstIndex(of: 10) {
+                var lineData = Data(buffer[..<nl])
+                buffer.removeSubrange(...nl)
+                if lineData.last == 13 { lineData.removeLast() }
+                guard let line = String(data: lineData, encoding: .utf8), !line.isEmpty else { continue }
+                rxCount += 1
+                if diag { status("RX " + String(line.prefix(220))) }
+                if let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] {
+                    handleMessages(obj)
+                }
+            }
+        }
+        status("连接已断开 rx=\(rxCount) txState=\(txStateCount)")
+        finish()
+    }
+
+    private func finish() {
+        logged = false
+        running.value = false
+        if fd >= 0 { Darwin.close(fd); fd = -1 }
+        DispatchQueue.main.async { [weak self] in self?.callbacks?.onConnection(false) }
+    }
+
+    // 发送队列（串行锁保护）
+    private var outLines: [String] = []
+    private let outLock = NSLock()
+    @inline(__always) private func enqueue(_ line: String) {
+        outLock.lock(); outLines.append(line); outLock.unlock()
+    }
+    private func nextSendLine() -> String {
+        outLock.lock()
+        let line = outLines.isEmpty ? "" : outLines.removeFirst()
+        outLock.unlock()
+        return line
+    }
+
+    private func status(_ text: String) {
+        DispatchQueue.main.async { [weak self] in self?.callbacks?.onStatus(text) }
+    }
+
+    // MARK: - 发送
+
+    private func sendHello() {
+        send(["Hello": [
+            "username": username,
+            "room": ["name": room],
+            "version": "1.2.255",
+            "realversion": "1.7.6",
+            "features": [
+                "sharedPlaylists": false, "chat": true, "uiMode": "desktop",
+                "featureList": true, "readiness": false, "managedRooms": false,
+                "persistentRooms": false, "setOthersReadiness": false
+            ]
+        ]])
+    }
+
+    private func sendFileMsg() {
+        if fileIdentity.isEmpty || !logged { return }
+        send(["Set": ["file": ["name": fileIdentity, "duration": fileDuration]]])
+    }
+
+    private func sendState(_ position: Double?, _ paused: Bool?, _ doSeek: Bool,
+                           _ latencyCalculation: Double?, stateChange: Bool) {
+        guard logged else { return }
+        var state: [String: Any] = [:]
+        let clientIgnoreIsNotSet = clientIgnoringOnTheFly == 0 || serverIgnoringOnTheFly != 0
+        if clientIgnoreIsNotSet, let pos = position, let paus = paused {
+            var play: [String: Any] = ["position": pos, "paused": paus]
+            if doSeek { play["doSeek"] = true }
+            state["playstate"] = play
+        }
+        var ping: [String: Any] = ["clientLatencyCalculation": nowSeconds(), "clientRtt": rtt]
+        if let lc = latencyCalculation, lc != 0 { ping["latencyCalculation"] = lc }
+        state["ping"] = ping
+        if stateChange { clientIgnoringOnTheFly += 1 }
+        if serverIgnoringOnTheFly != 0 || clientIgnoringOnTheFly != 0 {
+            var ignore: [String: Int] = [:]
+            if serverIgnoringOnTheFly != 0 { ignore["server"] = serverIgnoringOnTheFly; serverIgnoringOnTheFly = 0 }
+            if clientIgnoringOnTheFly != 0 { ignore["client"] = clientIgnoringOnTheFly }
+            state["ignoringOnTheFly"] = ignore
+        }
+        send(["State": state])
+    }
+
+    private func send(_ map: [String: Any]) {
+        guard let d = try? JSONSerialization.data(withJSONObject: map),
+              let line = String(data: d, encoding: .utf8) else { return }
+        sendRaw(line)
+    }
+
+    /** 原始 JSON 行：{"List":null} 必须原样发送，Gson/JSONSerialization 会忽略 null 值 */
+    private func sendRaw(_ line: String) {
+        if !logged && !line.hasPrefix("{\"Hello\"") { return }
+        if line.hasPrefix("{\"State\"") { txStateCount += 1 }
+        enqueue(line)
+    }
+
+    private func requestList() { sendRaw("{\"List\":null}") }
+
+    // MARK: - 接收
+
+    private func handleMessages(_ msg: [String: Any]) {
+        for (key, value) in msg {
+            switch key {
+            case "Hello":
+                if let hello = value as? [String: Any] {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self else { return }
+                        self.logged = true
+                        self.userList.removeAll()
+                        self.lastReportedRemoteFile = ""
+                        if let motd = hello["motd"] as? String, !motd.isEmpty {
+                            self.callbacks?.onStatus("服务器公告：\(motd)")
+                        }
+                        self.callbacks?.onStatus("已加入房间 \(self.room)")
+                        self.callbacks?.onConnection(true)
+                        self.sendFileMsg()
+                        self.requestList()
+                        if let p = self.pendingDirectLinkJson {
+                            self.pendingDirectLinkJson = nil
+                            self.emitDirectLink(p)
+                        }
+                    }
+                }
+            case "State":
+                if let st = value as? [String: Any] { handleState(st) }
+            case "Set":
+                if let set = value as? [String: Any] { handleSet(set) }
+            case "List":
+                handleList(value)
+            case "Chat":
+                if let obj = value as? [String: Any] {
+                    let m = obj["message"] as? String ?? ""
+                    let u = obj["username"] as? String ?? "未知"
+                    if m.hasPrefix(SyncplayClient.speedPrefix) {
+                        let sp = String(m.dropFirst(SyncplayClient.speedPrefix.count)).trimmingCharacters(in: .whitespaces)
+                        if let f = Float(sp), f >= 0.25 && f <= 4.0 {
+                            DispatchQueue.main.async { [weak self] in self?.callbacks?.onRemoteSpeed(f) }
+                        }
+                    } else if m.hasPrefix(SyncplayClient.linkPrefix) {
+                        handleLinkChunk(String(m.dropFirst(SyncplayClient.linkPrefix.count)))
+                    } else {
+                        let user = u, text = m
+                        DispatchQueue.main.async { [weak self] in self?.callbacks?.onChat(user, text) }
+                    }
+                }
+            case "Error":
+                let m = (value as? [String: Any])?["message"] as? String ?? "未知错误"
+                status("服务器错误：\(m)")
+            default: break
+            }
+        }
+    }
+
+    private func handleState(_ raw: [String: Any]) {
+        let ignore = raw["ignoringOnTheFly"] as? [String: Any]
+        let play = raw["playstate"] as? [String: Any]
+        let ping = raw["ping"] as? [String: Any]
+        var messageAge = forwardDelay
+        var latencyCalculation: Double? = nil
+        if let ping = ping {
+            if let lc = ping["latencyCalculation"] as? Double { latencyCalculation = lc }
+            if let ts = ping["clientLatencyCalculation"] as? Double {
+                let senderRtt = ping["serverRtt"] as? Double ?? 0
+                receiveMessage(ts, senderRtt)
+                messageAge = forwardDelay
+            }
+        }
+        let position = play?["position"] as? Double
+        let paused = play?["paused"] as? Bool
+        let doSeek = (play?["doSeek"] as? Bool) ?? false
+        let setBy = play?["setBy"] as? String
+
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if let ignore = ignore {
+                if let server = ignore["server"] as? Int {
+                    self.serverIgnoringOnTheFly = server
+                    self.clientIgnoringOnTheFly = 0
+                } else if let client = ignore["client"] as? Int {
+                    if client == self.clientIgnoringOnTheFly { self.clientIgnoringOnTheFly = 0 }
+                }
+            }
+            if let pos = position, let paus = paused, self.clientIgnoringOnTheFly == 0 {
+                self.callbacks?.onGlobalState(pos, paus, doSeek, setBy, messageAge)
+            }
+            let local = self.callbacks?.getLocalState()
+            self.sendState(local?.position, local?.paused, local?.doSeek ?? false, latencyCalculation, stateChange: false)
+        }
+    }
+
+    private func handleSet(_ set: [String: Any]) {
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            if let users = set["user"] as? [String: Any] {
+                self.handleUsers(users)
+                self.callbacks?.onUsers(Array(self.userList.keys))
+            }
+            if let name = ((set["room"] as? [String: Any])?["name"] as? String) {
+                self.callbacks?.onStatus("房间：\(name)")
+            }
+        }
+    }
+
+    private func fileNameOf(_ f: Any?) -> String {
+        if let s = f as? String { return s }
+        if let o = f as? [String: Any] { return o["name"] as? String ?? "" }
+        return ""
+    }
+
+    private func handleUsers(_ users: [String: Any]) {
+        var candidate = ""
+        for (name, u) in users {
+            guard let obj = u as? [String: Any] else { continue }
+            let file = fileNameOf(obj["file"])
+            let ev = obj["event"] as? [String: Any]
+            let left = ev?["left"] as? Bool ?? false
+            let joined = ev?["joined"] != nil
+            if left { userList.removeValue(forKey: name); continue }
+            let had = userList[name] != nil
+            if joined && !had { userList[name] = file }
+            else if !file.isEmpty || !had { userList[name] = file }
+            if candidate.isEmpty && !file.isEmpty && file != fileIdentity && file != lastReportedRemoteFile {
+                candidate = file
+            }
+        }
+        if !candidate.isEmpty {
+            lastReportedRemoteFile = candidate
+            callbacks?.onRemoteFile(candidate)
+        }
+    }
+
+    private func handleList(_ list: Any?) {
+        guard let rooms = list as? [String: Any] else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self = self else { return }
+            self.userList.removeAll()
+            var candidate = ""
+            var remotePos = -1.0
+            var remotePaused = false
+            for (_, rv) in rooms {
+                guard let roomUsers = rv as? [String: Any] else { continue }
+                for (uname, uv) in roomUsers {
+                    if uname.trimmingCharacters(in: .whitespaces).isEmpty { continue }
+                    let info = uv as? [String: Any]
+                    let file = info.flatMap { self.fileNameOf($0["file"]) } ?? ""
+                    self.userList[uname] = file
+                    if !file.isEmpty && file != self.fileIdentity {
+                        if remotePos < 0, let info = info {
+                            if let p = info["position"] as? Double { remotePos = p }
+                            if let paus = info["paused"] as? Bool { remotePaused = paus }
+                        }
+                        if candidate.isEmpty && file != self.lastReportedRemoteFile { candidate = file }
+                    }
+                }
+            }
+            self.callbacks?.onUsers(Array(self.userList.keys))
+            if remotePos >= 0 { self.callbacks?.onRoomListState(remotePos, remotePaused) }
+            if !candidate.isEmpty {
+                self.lastReportedRemoteFile = candidate
+                self.callbacks?.onRemoteFile(candidate)
+            } else {
+                self.callbacks?.onRoomListWithoutFile()
+            }
+        }
+    }
+
+    private func receiveMessage(_ timestamp: Double, _ senderRtt: Double) {
+        if timestamp <= 0 { return }
+        rtt = nowSeconds() - timestamp
+        if rtt < 0 || senderRtt < 0 { return }
+        if avrRtt == 0 { avrRtt = rtt }
+        avrRtt = avrRtt * 0.85 + rtt * 0.15
+        forwardDelay = senderRtt < rtt ? avrRtt / 2 + (rtt - senderRtt) : avrRtt / 2
+    }
+
+    private func nowSeconds() -> Double { Date().timeIntervalSince1970 }
+}
+
+// MARK: - 轻量原子布尔/易变包装
+
+private final class AtomicBool {
+    private let lock = NSLock()
+    private var v: Bool
+    init(_ v: Bool = false) { self.v = v }
+    var value: Bool {
+        get { lock.lock(); defer { lock.unlock() }; return v }
+        set { lock.lock(); v = newValue; lock.unlock() }
+    }
+}
+
+@propertyWrapper private struct Volatile<T> {
+    private var value: T
+    init(wrappedValue: T) { value = wrappedValue }
+    var wrappedValue: T {
+        get { value }
+        set { value = newValue }
+    }
+}

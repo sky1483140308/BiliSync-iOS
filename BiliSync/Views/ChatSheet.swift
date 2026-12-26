@@ -1,0 +1,298 @@
+import SwiftUI
+
+struct ChatSheet: View {
+    @ObservedObject var state = AppState.shared
+    @ObservedObject var sync = SyncController.shared
+    @Environment(\.dismiss) var dismiss
+    @State private var input = ""
+    @State private var showMembers = true
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 0) {
+                if showMembers && !state.users.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack {
+                            ForEach(state.users, id: \.self) { u in
+                                Text(u).font(.system(size: 12)).foregroundColor(Theme.text1)
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                                    .background(Theme.surface2).cornerRadius(12)
+                            }
+                        }
+                    }.padding(10)
+                }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 8) {
+                            ForEach(state.chat) { m in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(m.user).font(.system(size: 11)).foregroundColor(Theme.text3)
+                                        Text(m.text).font(.system(size: 14)).foregroundColor(Theme.text1)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(10).background(m.mine ? Theme.primary.opacity(0.35) : Theme.surface).cornerRadius(12)
+                            }
+                        }.padding(12)
+                    }
+                    .onChange(of: state.chat.count) { _ in
+                        if let last = state.chat.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
+                    }
+                }
+                HStack {
+                    TextField("发消息（房间内同步）", text: $input)
+                        .foregroundColor(Theme.text1).padding(12).background(Theme.surface2).cornerRadius(14)
+                        .onSubmit { send() }
+                    Button("发送") { send() }
+                        .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.onPrimary)
+                        .padding(.horizontal, 16).padding(.vertical, 12)
+                        .background(Theme.primary).cornerRadius(14).disabled(input.isEmpty)
+                }.padding(12)
+            }
+            .background(Theme.bg)
+            .navigationTitle("房间聊天 · \(state.currentRoom)").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } } }
+        }
+    }
+
+    func send() {
+        let t = input.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return }
+        sync.sendChat(t)
+        input = ""
+    }
+}
+
+// MARK: - 各类设置弹窗
+
+struct LoginSheet: View {
+    @ObservedObject var state = AppState.shared
+    @Environment(\.dismiss) var dismiss
+    @State private var qrImage: UIImage?
+    @State private var qrKey = ""
+    @State private var message = "点击「扫码登录」生成二维码"
+    @State private var polling = false
+
+    var body: some View {
+        NavigationView {
+            VStack(spacing: 16) {
+                Text("B 站扫码登录").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+                if state.isLoggedIn {
+                    Text("已登录：\(state.uname) \(state.vipLabel)").foregroundColor(Theme.text1)
+                    SecondaryButton(title: "退出登录") {
+                        BiliLogin.logout(); state.reloadAccount(); dismiss()
+                    }
+                } else {
+                    if let img = qrImage {
+                        Image(uiImage: img).resizable().interpolation(.none).frame(width: 220, height: 220)
+                            .background(Color.white).cornerRadius(12)
+                    }
+                    Text(message).font(.system(size: 13)).foregroundColor(Theme.text2)
+                    PrimaryButton(title: polling ? "等待扫码…" : "扫码登录") { startLogin() }
+                        .disabled(polling)
+                }
+                Spacer()
+            }.padding(20).background(Theme.bg)
+            .navigationTitle("账号").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { polling = false; dismiss() } } }
+        }
+    }
+
+    func startLogin() {
+        do {
+            let s = try BiliLogin.generateQr()
+            qrImage = s.image; qrKey = s.key; polling = true; message = "等待扫码…"
+            DispatchQueue.global(qos: .utility).async {
+                while true {
+                    let r = BiliLogin.poll(qrKey)
+                    switch r {
+                    case .waiting(let m): DispatchQueue.main.async { message = m }
+                    case .success(let sess, let ck, let acc):
+                        DispatchQueue.main.async {
+                            BiliLogin.save(sess, ck, acc)
+                            state.reloadAccount(); polling = false; message = "登录成功：\(acc.uname)"
+                            dismiss()
+                        }; return
+                    case .expired(let m):
+                        DispatchQueue.main.async { message = m; polling = false }; return
+                    case .error(let m):
+                        DispatchQueue.main.async { message = m; polling = false }; return
+                    }
+                }
+            }
+        } catch { message = error.localizedDescription }
+    }
+}
+
+struct ServerSheet: View {
+    @ObservedObject var state = AppState.shared
+    @Environment(\.dismiss) var dismiss
+    @State private var host = LocalStore.shared.syncHost
+    var body: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("同步服务器").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+                Text("手机和电脑必须连同一台 Syncplay 服务器才能进同一房间。公共服 syncplay.pl（默认）；局域网自建可填电脑 IP（电脑上运行 syncplayServer.exe，端口 8995）。")
+                    .font(.system(size: 12)).foregroundColor(Theme.text3)
+                TextField("syncplay.pl 或 电脑局域网 IP", text: $host)
+                    .foregroundColor(Theme.text1).padding(12).background(Theme.surface2).cornerRadius(12)
+                    .autocorrectionDisabled()
+                PrimaryButton(title: "保存") {
+                    LocalStore.shared.setSyncHost(host)
+                    state.syncHost = LocalStore.shared.syncHost
+                    dismiss()
+                }
+                SecondaryButton(title: "恢复默认") {
+                    LocalStore.shared.setSyncHost(LocalStore.defaultSyncHost)
+                    state.syncHost = LocalStore.defaultSyncHost
+                    dismiss()
+                }
+                Spacer()
+            }.padding(20).background(Theme.bg)
+            .navigationTitle("同步服务器").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } } }
+        }
+    }
+}
+
+struct NicknameSheet: View {
+    @ObservedObject var state = AppState.shared
+    @Environment(\.dismiss) var dismiss
+    @State private var nick = LocalStore.shared.nickname
+    var body: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("房间昵称").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+                Text("房间内显示的名字（≤16 字），修改后自动以新名字重连").font(.system(size: 12)).foregroundColor(Theme.text3)
+                TextField("输入昵称", text: $nick).foregroundColor(Theme.text1)
+                    .padding(12).background(Theme.surface2).cornerRadius(12)
+                PrimaryButton(title: "保存") {
+                    LocalStore.shared.setNickname(nick)
+                    state.nickname = LocalStore.shared.nickname
+                    if !state.currentRoom.isEmpty {
+                        let room = state.currentRoom
+                        let res = state.result
+                        SyncController.shared.disconnect()
+                        SyncController.shared.connect(room: room)
+                        if let r = res { SyncController.shared.publish(r) }
+                    }
+                    dismiss()
+                }
+                Spacer()
+            }.padding(20).background(Theme.bg)
+            .navigationTitle("昵称").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } } }
+        }
+    }
+}
+
+struct InviteLinkSheet: View {
+    @Environment(\.dismiss) var dismiss
+    @State private var text = ""
+    var body: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("粘贴邀请链接 / 视频直链").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+                TextEditor(text: $text).foregroundColor(Theme.text1).font(.system(size: 13))
+                    .frame(minHeight: 100).padding(8).background(Theme.surface2).cornerRadius(12)
+                PrimaryButton(title: "加入房间") {
+                    if let q = parseInvite(text) {
+                        NotificationCenter.default.post(name: .bilisyncOpenJoin, object: q)
+                    }
+                    dismiss()
+                }
+                Spacer()
+            }.padding(20).background(Theme.bg)
+            .navigationTitle("链接加入").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } } }
+        }
+    }
+
+    func parseInvite(_ s: String) -> [String: String]? {
+        guard let url = URL(string: s.trimmingCharacters(in: .whitespaces)),
+              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
+        var q: [String: String] = [:]
+        for i in items { q[i.name] = i.value }
+        return q["room"] != nil ? q : nil
+    }
+}
+
+struct MoreSettingsSheet: View {
+    @ObservedObject var state = AppState.shared
+    @Environment(\.dismiss) var dismiss
+    var body: some View {
+        NavigationView {
+            List {
+                Section("画质") {
+                    let opts = BiliQuality.options(loggedIn: state.isLoggedIn, isVip: state.isVip)
+                    ForEach(opts.indices, id: \.self) { i in
+                        let qn = opts[i].0
+                        let label = opts[i].1
+                        Button {
+                            state.currentQn = qn
+                            if let res = state.result, !res.isQuark {
+                                reloadQuality()
+                            }
+                        } label: {
+                            HStack { Text(label); Spacer()
+                                if state.currentQn == qn { Image(systemName: "checkmark").foregroundColor(Theme.accent) } }
+                        }.foregroundColor(Theme.text1)
+                    }
+                }
+                Section("解码") {
+                    Toggle("软解优先（最稳，硬解异常时开启）", isOn: $state.hwdecSoftOnly)
+                        .onChange(of: state.hwdecSoftOnly) { LocalStore.shared.setHwdecSoftOnly($0) }
+                }
+                Section("弹幕") {
+                    Toggle("显示弹幕", isOn: $state.danmakuOn)
+                    Toggle("不遮挡底部字幕", isOn: $state.danmakuBottomReserve)
+                        .onChange(of: state.danmakuBottomReserve) { LocalStore.shared.setDanmakuBottomReserve($0) }
+                    VStack(alignment: .leading) {
+                        Text("弹幕区域：\(coverageLabel(state.danmakuCoverage))")
+                        Slider(value: $state.danmakuCoverage, in: 0.2...1.0, step: 0.3)
+                            .onChange(of: state.danmakuCoverage) { LocalStore.shared.setDanmakuCoverage($0) }
+                    }
+                    VStack(alignment: .leading) {
+                        Text("弹幕字体：\(Int(state.danmakuFontScale * 100))%")
+                        Slider(value: $state.danmakuFontScale, in: 0.6...1.6, step: 0.1)
+                            .onChange(of: state.danmakuFontScale) { LocalStore.shared.setDanmakuFontScale($0) }
+                    }
+                }
+                Section("倍速") {
+                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { sp in
+                        Button {
+                            state.userSpeed = Float(sp)
+                            PlayerEngine.shared.setSpeed(Float(sp))
+                            SyncController.shared.sendSpeed(Float(sp))
+                        } label: {
+                            HStack { Text("\(sp, specifier: "%g")x"); Spacer()
+                                if abs(Float(sp) - state.userSpeed) < 0.01 { Image(systemName: "checkmark").foregroundColor(Theme.accent) } }
+                        }.foregroundColor(Theme.text1)
+                    }
+                }
+            }
+            .navigationTitle("更多设置").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("完成") { dismiss() } } }
+        }
+    }
+
+    func coverageLabel(_ f: Float) -> String { f >= 0.99 ? "全屏（100%）" : f >= 0.45 ? "半屏（50%）" : "顶部一条（20%）" }
+
+    func reloadQuality() {
+        guard var res = state.result else { return }
+        let input = res.bvid.hasPrefix("quark|") ? res.title : (state.currentQn >= 0 ? "https://www.bilibili.com/video/\(res.bvid)" : "")
+        _ = input
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let new = try BiliParser.parse(res.bvid, pageIndex: res.currentP, qn: state.currentQn,
+                                               cookie: state.biliCookie,
+                                               maxAllowedQn: BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip))
+                DispatchQueue.main.async {
+                    SyncController.shared.apply(new, autoPlay: true, startPos: state.posSec)
+                    SyncController.shared.publish(new)
+                }
+            } catch { DispatchQueue.main.async { state.toast("切画质失败：\(error.localizedDescription)") } }
+        }
+    }
+}

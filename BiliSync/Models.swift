@@ -1,0 +1,199 @@
+import Foundation
+import SwiftUI
+
+// MARK: - 解析结果模型（与 Android BiliParser.Result / Page 对齐）
+
+struct BiliPage: Codable, Equatable {
+    var cid: Int64
+    var page: Int
+    var part: String
+    var duration: Int
+}
+
+struct BiliResult: Codable, Equatable {
+    var bvid: String = ""
+    var cid: Int64 = 0
+    var title: String = ""
+    var pages: [BiliPage] = []
+    var playUrl: String = ""
+    var videoUrl: String? = nil
+    var audioUrl: String? = nil
+    var isDash: Bool = false
+    var quality: Int = 64
+    var acceptQuality: [Int] = []
+    var cover: String = ""
+    var owner: String = ""
+    var durationSec: Int = 0
+    var sourceKind: String = "bili"   // "bili" / "quark"
+    var sourceFid: String = ""
+    var httpCookie: String = ""
+    var httpReferrer: String = ""
+    var httpUserAgent: String = ""
+
+    var isQuark: Bool { sourceKind == "quark" }
+    var displayTitle: String { title }
+    var fileIdentity: String {
+        isQuark ? "quark|\(sourceFid)" : "\(bvid)|p\(currentP)"
+    }
+    // 房间片源标识：B 站用 bvid，夸克用 quark|fid（与 Android 一致）
+    var roomFileId: String { isQuark ? "quark|\(sourceFid)" : bvid }
+    var currentP: Int = 1
+}
+
+// MARK: - 直链下发（Chat 分片重组后的 JSON）
+
+struct DirectLink: Codable {
+    var fileId: String = ""
+    var videoUrl: String = ""
+    var audioUrl: String = ""
+    var playUrl: String = ""
+    var isDash: Bool = false
+    var quality: Int = 0
+    var durationSec: Int = 0
+    var title: String = ""
+    var sentAt: Int64 = 0
+    var cookie: String = ""
+    var referrer: String = ""
+    var userAgent: String = ""
+    var sourceKind: String = "bili"
+
+    static let ttlMs: Int64 = 20 * 60 * 1000
+    func fresh() -> Bool {
+        guard sentAt > 0 else { return false }
+        return Int64(Date().timeIntervalSince1970 * 1000) - sentAt <= DirectLink.ttlMs
+    }
+}
+
+// MARK: - 聊天消息
+
+struct ChatMessage: Identifiable {
+    let id = UUID()
+    let user: String
+    let text: String
+    let ts: Date = Date()
+    let mine: Bool
+}
+
+// MARK: - 画质档位
+
+enum BiliQuality {
+    static let q360 = 16, q480 = 32, q720 = 64, q1080 = 80, q1080P = 112, q4K = 120
+
+    static func name(_ q: Int) -> String {
+        switch q {
+        case 127: return "8K"
+        case 126: return "杜比视界"
+        case 120: return "4K"
+        case 116: return "1080P60"
+        case 112: return "1080P+"
+        case 80: return "1080P"
+        case 64: return "720P"
+        case 32: return "480P"
+        case 16: return "360P"
+        default: return "q=\(q)"
+        }
+    }
+
+    static func options(loggedIn: Bool, isVip: Bool = false) -> [(Int, String)] {
+        if !loggedIn { return [(q720, "720P"), (q480, "480P"), (q360, "360P")] }
+        let with1080 = [(q1080, "1080P"), (q720, "720P"), (q480, "480P"), (q360, "360P")]
+        return isVip
+            ? [(q4K, "4K"), (q1080P, "1080P+"), (q1080, "1080P"), (q720, "720P")]
+            : with1080
+    }
+
+    static func maxQn(loggedIn: Bool, isVip: Bool = false) -> Int {
+        if !loggedIn { return q720 }
+        return isVip ? q4K : q1080
+    }
+}
+
+// MARK: - 全局共享状态（对应 Android PlayBridge + MainActivity 的播放/同步状态）
+
+final class AppState: ObservableObject {
+    static let shared = AppState()
+
+    // 账号
+    @Published var uname: String = ""
+    @Published var isLoggedIn: Bool = false
+    @Published var isVip: Bool = false
+    @Published var vipLabel: String = ""
+    @Published var biliCookie: String = ""
+    @Published var currentQn: Int = BiliQuality.q720
+
+    // 房间与同步
+    @Published var currentRoom: String = ""
+    @Published var syncHost: String = LocalStore.shared.syncHost
+    @Published var shareDirectLink: Bool = LocalStore.shared.shareDirectLink
+    @Published var nickname: String = ""
+    @Published var users: [String] = []
+    @Published var chat: [ChatMessage] = []
+    @Published var syncStatus: String = "就绪"
+    @Published var connected: Bool = false
+    @Published var syncEnabled: Bool = true
+
+    // 片源与直链
+    @Published var result: BiliResult? = nil
+    @Published var directLink: DirectLink? = nil
+    @Published var lastPublishedLink: DirectLink? = nil
+    @Published var pendingRoomFileId: String = ""
+    @Published var pendingRoomPos: Double = -1
+    @Published var pendingRoomPaused: Bool = false
+    @Published var roomListWithoutFile: Bool = false
+
+    // 播放状态
+    @Published var showingPlayer: Bool = false
+    @Published var waitingForSource: Bool = false
+    @Published var userSpeed: Float = 1.0
+    @Published var danmakuOn: Bool = true
+    @Published var danmakuCoverage: Float = 1.0
+    @Published var danmakuBottomReserve: Bool = true
+    @Published var danmakuFontScale: Float = 1.0
+    @Published var hwdecSoftOnly: Bool = false
+    @Published var posSec: Double = 0
+    @Published var durationSec: Double = 0
+    @Published var paused: Bool = false
+    @Published var seekingByUser: Bool = false
+    @Published var toastText: String = ""
+    @Published var toastVisible: Bool = false
+    private var toastTimer: Timer?
+
+    // 夸克 Cookie
+    @Published var quarkCookie: String = LocalStore.shared.quarkCookie
+
+    // 当前播放器进度（供 SyncplayClient 读取）
+    var localPosition: Double { posSec }
+    var localPaused: Bool { paused }
+
+    func toast(_ text: String) {
+        toastText = text
+        toastVisible = true
+        toastTimer?.invalidate()
+        DispatchQueue.main.async { [weak self] in
+            self?.toastTimer = Timer.scheduledTimer(withTimeInterval: 2.6, repeats: false) { [weak self] _ in
+                self?.toastVisible = false
+            }
+        }
+    }
+
+    func reloadLocalSettings() {
+        syncHost = LocalStore.shared.syncHost
+        shareDirectLink = LocalStore.shared.shareDirectLink
+        quarkCookie = LocalStore.shared.quarkCookie
+        nickname = LocalStore.shared.nickname
+        danmakuCoverage = LocalStore.shared.danmakuCoverage
+        danmakuBottomReserve = LocalStore.shared.danmakuBottomReserve
+        danmakuFontScale = LocalStore.shared.danmakuFontScale
+        hwdecSoftOnly = LocalStore.shared.hwdecSoftOnly
+    }
+
+    func reloadAccount() {
+        isLoggedIn = BiliLogin.isLoggedIn
+        isVip = BiliLogin.isVip
+        vipLabel = BiliLogin.vipLabel
+        uname = BiliLogin.uname
+        biliCookie = BiliLogin.cookie
+        if isLoggedIn && currentQn < BiliQuality.q1080 { currentQn = BiliQuality.q1080 }
+        currentQn = min(currentQn, BiliQuality.maxQn(loggedIn: isLoggedIn, isVip: isVip))
+    }
+}
