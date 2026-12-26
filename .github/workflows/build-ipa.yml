@@ -51,8 +51,16 @@ jobs:
           path: BiliSync-unsigned.ipa
           if-no-files-found: error
 
+      - name: Detect signing secrets
+        run: |
+          if [ -n "${{ secrets.SIGNING_CERTIFICATE_P12_BASE64 }}" ] && [ -n "${{ secrets.PROVISIONING_PROFILE_BASE64 }}" ]; then
+            echo "HAS_SIGNING=true" >> "$GITHUB_ENV"
+          else
+            echo "HAS_SIGNING=false" >> "$GITHUB_ENV"
+          fi
+
       - name: Import signing certificate (optional)
-        if: ${{ secrets.SIGNING_CERTIFICATE_P12_BASE64 != '' && secrets.PROVISIONING_PROFILE_BASE64 != '' }}
+        if: env.HAS_SIGNING == 'true'
         run: |
           echo "${{ secrets.SIGNING_CERTIFICATE_P12_BASE64 }}" | base64 --decode > cert.p12
           echo "${{ secrets.PROVISIONING_PROFILE_BASE64 }}" | base64 --decode > profile.mobileprovision
@@ -67,7 +75,7 @@ jobs:
           echo "PROFILE_UUID=$UUID" >> $GITHUB_ENV
 
       - name: Build signed IPA (optional)
-        if: ${{ secrets.SIGNING_CERTIFICATE_P12_BASE64 != '' && secrets.PROVISIONING_PROFILE_BASE64 != '' }}
+        if: env.HAS_SIGNING == 'true'
         run: |
           xcodebuild -workspace BiliSync.xcworkspace \
             -scheme BiliSync \
@@ -84,7 +92,7 @@ jobs:
           ls -lh BiliSync-signed.ipa
 
       - name: Upload signed IPA (optional)
-        if: ${{ secrets.SIGNING_CERTIFICATE_P12_BASE64 != '' && secrets.PROVISIONING_PROFILE_BASE64 != '' }}
+        if: env.HAS_SIGNING == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: BiliSync-signed-ipa
