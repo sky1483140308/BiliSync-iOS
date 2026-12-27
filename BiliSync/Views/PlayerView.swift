@@ -12,6 +12,7 @@ struct PlayerView: View {
     @ObservedObject var state = AppState.shared
     @ObservedObject var sync = SyncController.shared
     @ObservedObject var danmaku = DanmakuStore.shared
+    @ObservedObject var subtitles = SubtitleStore.shared
     @State private var controlsVisible = true
     @State private var isLandscape = false
     @State private var showChatOverlay = false
@@ -24,6 +25,8 @@ struct PlayerView: View {
     @State private var showDanmaku = false
     // 顶部右侧「选集 P」右侧半透明悬浮框（可上下滑动选 P）
     @State private var showParts = false
+    @State private var showSubtitles = false
+    @State private var switchingPart = false
     @State private var seekValue: Double = 0
     @State private var dragging = false
     // 拖动结束后的短暂保护窗口：期间不让 tick/房间同步把 seekValue 拉回旧位置（修复播放中拖动「没反应」）
@@ -57,6 +60,21 @@ struct PlayerView: View {
                 if showParts {
                     partsPanel(size: geo.size, safeTop: safeTop)
                 }
+                // 更换视频 / 字幕：底部向上弹出（替代系统 sheet 在 iDroid 上从右侧滑出/卡顿的动画）
+                if showSwitch {
+                    bottomMenuOverlay(
+                        title: "更换视频",
+                        subtitle: "粘贴 B 站链接或从夸克网盘选片",
+                        items: [
+                            ("从夸克网盘选片 · 会员满速", { showQuark = true }),
+                            ("粘贴 B 站链接换源", { showSwitchInput = true })
+                        ],
+                        cancel: { withAnimation(.easeInOut(duration: 0.18)) { showSwitch = false } }
+                    )
+                }
+                if showSubtitles {
+                    subtitlePanel(size: geo.size, safeTop: safeTop)
+                }
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
@@ -73,7 +91,6 @@ struct PlayerView: View {
             state.currentQn = qn
             reloadQuality()
         } }
-        .sheet(isPresented: $showSwitch) { switchSourceSheet }
         .onAppear {
             // 兜底：进房后强制收起首页残留键盘，避免遮挡画面与底部控件
             BiliSyncApp.dismissKeyboard()
@@ -88,10 +105,12 @@ struct PlayerView: View {
             PlayerEngine.shared.onEnd = { /* 播放结束 */ }
             controlsVisible = true
             reloadHistory()
+            reloadSubtitles()
             scheduleAutoHide()
         }
         .onChange(of: state.result?.roomFileId) { _ in
             reloadHistory()
+            reloadSubtitles()
         }
         .onChange(of: state.currentRoom) { _ in
             reloadHistory()
@@ -282,6 +301,26 @@ struct PlayerView: View {
                     .allowsHitTesting(false)
             }
 
+            // 字幕（B 站 CC / AI 字幕，按播放进度本地匹配渲染）
+            if !subtitles.selectedLan.isEmpty, !subtitles.cues.isEmpty {
+                let line = subtitles.text(at: state.posSec)
+                if !line.isEmpty {
+                    VStack {
+                        Spacer()
+                        Text(line)
+                            .font(.system(size: 16, weight: .semibold))
+                            .foregroundColor(.white)
+                            .multilineTextAlignment(.center)
+                            .padding(.horizontal, 10).padding(.vertical, 4)
+                            .background(Color.black.opacity(0.55))
+                            .cornerRadius(6)
+                            .padding(.horizontal, 22)
+                            .padding(.bottom, controlsVisible ? 96 : 26)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+
             if state.waitingForSource {
                 VStack(spacing: 10) {
                     ProgressView().tint(Theme.accent)
@@ -346,16 +385,14 @@ struct PlayerView: View {
                     .font(.system(size: 11)).foregroundColor(.white.opacity(0.8)).lineLimit(1)
             }
             Spacer(minLength: 2)
-            // 房间观众胶囊（人数，点击展开观众+聊天）
+            // 房间观众人数（仅展示，不再作为第二个「评论」开关：评论统一由底栏评论按钮控制）
             if !state.currentRoom.isEmpty {
-                Button { withAnimation { showChatOverlay.toggle() } } label: {
-                    HStack(spacing: 3) {
-                        IconView(icon: .users, size: 16, lineWidth: 1.8)
-                        Text("\(max(1, state.users.count))").font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
-                    }
-                    .padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(Color.white.opacity(0.28)).cornerRadius(14)
+                HStack(spacing: 3) {
+                    IconView(icon: .users, size: 16, lineWidth: 1.8)
+                    Text("\(max(1, state.users.count))").font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
                 }
+                .padding(.horizontal, 8).padding(.vertical, 5)
+                .background(Color.white.opacity(0.28)).cornerRadius(14)
             }
             // 分P：顶部右侧入口，点开为右侧半透明悬浮框（上下滑动选集；当前 P 高亮）
             if let r = res, !r.isQuark, r.pages.count > 1 {
@@ -446,6 +483,11 @@ struct PlayerView: View {
                 // 同步：文字（对齐安卓 btnResync）
                 barBtn { sync.syncProgressToRoom() } label: {
                     Text("同步").font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
+                }
+                // 字幕：选择字幕轨（关闭 / B 站 CC / AI 字幕），选中后叠加渲染
+                barBtn { showSubtitles = true } label: {
+                    Text("字幕").font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(subtitles.selectedLan.isEmpty ? .white : Theme.accent)
                 }
                 // 弹幕：点击弹出弹幕设置（覆盖区域 20%/50%/全屏 + 字体大小，对齐安卓 showDanmakuPanel）
                 barBtn { showDanmaku = true } label: {
@@ -583,6 +625,113 @@ struct PlayerView: View {
         state.toast("倍速 \(fmtSpeed(speed))x" + (state.currentRoom.isEmpty ? "" : "（已同步房间）"))
     }
 
+    // MARK: - 底部上滑菜单 / 字幕选择
+
+    /// 通用底部弹出菜单（从下往上，带半透明遮罩；点空白/取消关闭）
+    private func bottomMenuOverlay(title: String, subtitle: String? = nil,
+                                   items: [(String, () -> Void)],
+                                   cancel: @escaping () -> Void) -> some View {
+        ZStack(alignment: .bottom) {
+            Color.black.opacity(0.35).ignoresSafeArea()
+                .onTapGesture { cancel() }
+            VStack(spacing: 0) {
+                Text(title).font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text2)
+                    .frame(maxWidth: .infinity).padding(.top, 14).padding(.bottom, 4)
+                if let sub = subtitle {
+                    Text(sub).font(.system(size: 12)).foregroundColor(Theme.text3)
+                        .frame(maxWidth: .infinity).padding(.bottom, 8)
+                }
+                Divider().background(Theme.surface2)
+                ForEach(Array(items.enumerated()), id: \.offset) { idx, it in
+                    Button {
+                        cancel()
+                        it.1()
+                    } label: {
+                        Text(it.0).font(.system(size: 15)).foregroundColor(Theme.text1)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 18).padding(.vertical, 14)
+                    }
+                    Divider().background(Theme.surface2).padding(.leading, 18)
+                }
+                Button { cancel() } label: {
+                    Text("取消").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.accent)
+                        .frame(maxWidth: .infinity).padding(.vertical, 14)
+                }
+            }
+            .background(Theme.surface)
+            .cornerRadius(18)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    /// 字幕选择：底部向上弹出的列表（关闭 / 各字幕轨），选中即时生效
+    private func subtitlePanel(size: CGSize, safeTop: CGFloat) -> some View {
+        let maxH = min(size.height * 0.62, 420)
+        return ZStack(alignment: .bottom) {
+            Color.black.opacity(0.35).ignoresSafeArea()
+                .onTapGesture { closeSubtitles() }
+            VStack(spacing: 0) {
+                HStack {
+                    Text("字幕").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
+                    Spacer()
+                    Text(subtitles.loading ? "加载中…" : (subtitles.tracks.isEmpty ? "暂无字幕" : "\(subtitles.tracks.count) 条"))
+                        .font(.system(size: 12)).foregroundColor(Theme.text3)
+                }
+                .padding(.horizontal, 18).padding(.vertical, 13)
+                Divider().background(Theme.surface2)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        subtitleRow(title: "关闭", selected: subtitles.selectedLan.isEmpty, sub: "") {
+                            subtitles.select("")
+                            closeSubtitles()
+                        }
+                        ForEach(subtitles.tracks, id: \.lan) { t in
+                            subtitleRow(title: t.lanDoc, selected: subtitles.selectedLan == t.lan, sub: t.lan) {
+                                subtitles.select(t.lan)
+                                closeSubtitles()
+                            }
+                        }
+                        if !subtitles.loading, subtitles.tracks.isEmpty {
+                            Text("该视频没有可用字幕（需登录且视频自带 CC / AI 字幕）")
+                                .font(.system(size: 12)).foregroundColor(Theme.text3)
+                                .frame(maxWidth: .infinity).padding(.vertical, 18)
+                        }
+                    }
+                }
+                .frame(maxHeight: maxH)
+            }
+            .background(Theme.surface)
+            .cornerRadius(18)
+            .padding(.horizontal, 10)
+            .padding(.bottom, 10)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
+        }
+    }
+
+    private func subtitleRow(title: String, selected: Bool, sub: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Text(title).font(.system(size: 14, weight: selected ? .semibold : .regular))
+                    .foregroundColor(selected ? Theme.accent : Theme.text1)
+                if !sub.isEmpty, sub != title {
+                    Text(sub).font(.system(size: 11)).foregroundColor(Theme.text3)
+                }
+                Spacer()
+                if selected { Text("✓").font(.system(size: 14, weight: .bold)).foregroundColor(Theme.accent) }
+            }
+            .padding(.horizontal, 18).padding(.vertical, 13)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func closeSubtitles() {
+        withAnimation(.easeInOut(duration: 0.18)) { showSubtitles = false }
+        scheduleAutoHide()
+    }
+
     // MARK: - 分P选择：右侧半透明悬浮框（可上下滑动）
 
     private func partsPanel(size: CGSize, safeTop: CGFloat) -> some View {
@@ -704,21 +853,7 @@ struct PlayerView: View {
                 Divider().background(Theme.surface2)
                 ScrollView {
                     VStack(spacing: 0) {
-                        settingsRow("切换画质（当前 \(BiliQuality.name(state.result?.quality ?? state.currentQn))）") {
-                            closeSettingsPanel()
-                            showQuality = true
-                        }
-                        settingsRow(state.danmakuOn ? "关闭弹幕" : "开启弹幕") {
-                            state.danmakuOn.toggle()
-                        }
-                        settingsRow("不遮挡底部字幕：\(state.danmakuBottomReserve ? "已开启" : "已关闭")") {
-                            state.danmakuBottomReserve.toggle()
-                            LocalStore.shared.setDanmakuBottomReserve(state.danmakuBottomReserve)
-                        }
-                        settingsRow("弹幕设置（覆盖区域 / 字体大小）") {
-                            closeSettingsPanel()
-                            showDanmaku = true
-                        }
+                        // 只保留其他位置没有的设置项：画质/弹幕/换源等已在顶栏/底栏有独立按钮，不再重复列出
                         settingsRow("解码：\(state.hwdecSoftOnly ? "软解（最稳）" : "硬解·VideoToolbox")（点击切换）") {
                             state.hwdecSoftOnly.toggle()
                             LocalStore.shared.setHwdecSoftOnly(state.hwdecSoftOnly)
@@ -730,10 +865,6 @@ struct PlayerView: View {
                         settingsRow(state.currentRoom.isEmpty ? "分享房间链接（先加入房间）" : "分享房间链接（邀请好友进房）") {
                             closeSettingsPanel()
                             showInvite = true
-                        }
-                        settingsRow(state.currentRoom.isEmpty ? "更换视频（换源）" : "更换视频（换源并同步给房间）") {
-                            closeSettingsPanel()
-                            showSwitch = true
                         }
                     }
                 }
@@ -778,24 +909,60 @@ struct PlayerView: View {
         ], cancelTitle: "取消", cancelAction: { })
     }
 
-    /// 切换分 P（对齐安卓 switchPage）
+    /// 切换分 P（对齐安卓 switchPage）：复用已有 pages 元数据只请求 playurl，避免重复请求 view 被风控导致「无法解析分P」
     func switchPage(_ target: Int) {
         guard let res = state.result, !res.isQuark else { return }
         if target < 1 || target > res.pages.count {
             state.toast(target < 1 ? "已经是第一 P" : "已经是最后一 P")
             return
         }
+        if target == res.currentP { return }
+        if switchingPart { return }
+        switchingPart = true
+        state.toast("正在切换到 P\(target)…")
+        let page = res.pages[target - 1]
+        let pages = res.pages
+        let bvid = res.bvid
+        let title = res.title, cover = res.cover, owner = res.owner
+        let qn = state.currentQn
+        let cookie = state.biliCookie
+        let maxQn = BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip)
         DispatchQueue.global(qos: .utility).async {
             do {
-                let new = try BiliParser.parse(res.bvid, pageIndex: target, qn: state.currentQn,
-                                               cookie: state.biliCookie,
-                                               maxAllowedQn: BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip))
+                let new = try BiliParser.parsePage(bvid: bvid, page: page, pages: pages, title: title,
+                                                   cover: cover, owner: owner, qn: qn, cookie: cookie,
+                                                   maxAllowedQn: maxQn)
                 DispatchQueue.main.async {
+                    switchingPart = false
                     sync.apply(new, autoPlay: true, startPos: 0)
                     sync.publish(new)
                 }
-            } catch { DispatchQueue.main.async { state.toast("切 P 失败：\(error.localizedDescription)") } }
+            } catch {
+                // 兜底：完整 parse 再试一次（极端情况下 cid/接口变动）
+                do {
+                    let new = try BiliParser.parse(bvid, pageIndex: target, qn: qn, cookie: cookie, maxAllowedQn: maxQn)
+                    DispatchQueue.main.async {
+                        switchingPart = false
+                        sync.apply(new, autoPlay: true, startPos: 0)
+                        sync.publish(new)
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        switchingPart = false
+                        state.toast("切 P 失败（P\(target)）：\(error.localizedDescription)")
+                    }
+                }
+            }
         }
+    }
+
+    /// 字幕列表随片源/分P切换重新加载
+    private func reloadSubtitles() {
+        guard let r = state.result, !r.isQuark else {
+            SubtitleStore.shared.clear()
+            return
+        }
+        SubtitleStore.shared.load(bvid: r.bvid, cid: r.cid, cookie: state.biliCookie)
     }
 
     func reloadQuality() {

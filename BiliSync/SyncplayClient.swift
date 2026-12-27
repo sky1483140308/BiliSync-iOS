@@ -582,9 +582,14 @@ final class SyncplayClient {
                     let file = info.flatMap { self.fileNameOf($0["file"]) } ?? ""
                     self.userList[uname] = file
                     if !file.isEmpty && file != self.fileIdentity {
-                        if remotePos < 0, let info = info {
-                            if let p = info["position"] as? Double { remotePos = p }
-                            if let paus = info["paused"] as? Bool { remotePaused = paus }
+                        // 多个成员进度不一致时取「最长进度」（最大位置），新成员按最靠前的进度暂停对齐
+                        if let info = info {
+                            if let p = info["position"] as? Double, p > remotePos {
+                                remotePos = p
+                                if let paus = info["paused"] as? Bool { remotePaused = paus }
+                            } else if remotePos < 0, let paus = info["paused"] as? Bool {
+                                remotePaused = paus
+                            }
                         }
                         if candidate.isEmpty { candidate = file }
                     }

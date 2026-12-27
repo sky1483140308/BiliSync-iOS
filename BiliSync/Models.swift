@@ -80,6 +80,8 @@ struct DirectLink: Codable {
     var referrer: String = ""
     var userAgent: String = ""
     var sourceKind: String = "bili"
+    /// 完整分P列表：跟随直链的成员无需再请求 view 接口也能看到全部分P/定位当前P
+    var pages: [BiliPage]? = nil
 
     static let ttlMs: Int64 = 20 * 60 * 1000
     func fresh() -> Bool {
@@ -220,4 +222,19 @@ final class AppState: ObservableObject {
         if isLoggedIn && currentQn < BiliQuality.q1080 { currentQn = BiliQuality.q1080 }
         currentQn = min(currentQn, BiliQuality.maxQn(loggedIn: isLoggedIn, isVip: isVip))
     }
+}
+
+
+// MARK: - 字幕（B 站字幕轨 + 本地渲染）
+
+struct SubtitleTrack: Codable, Equatable {
+    var lan: String
+    var lanDoc: String
+    var url: String
+}
+
+struct SubtitleCue: Codable, Equatable {
+    var from: Double
+    var to: Double
+    var content: String
 }

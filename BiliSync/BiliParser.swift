@@ -98,16 +98,48 @@ enum BiliParser {
 
         let loggedIn = cookie.contains("SESSDATA=")
         if loggedIn && effQn >= BiliQuality.q1080 {
-            if let dash = try? parseDash(bvid, chosen.cid, title, pages, effQn, cookie, cover, owner, durationSec) {
+            if var dash = try? parseDash(bvid, chosen.cid, title, pages, effQn, cookie, cover, owner, durationSec) {
+                dash.currentP = chosen.page
                 return dash
             }
         }
         do {
-            return try parseSingle(bvid, chosen.cid, title, pages, min(effQn, BiliQuality.q1080), cookie, cover, owner, durationSec)
+            var r = try parseSingle(bvid, chosen.cid, title, pages, min(effQn, BiliQuality.q1080), cookie, cover, owner, durationSec)
+            r.currentP = chosen.page
+            return r
         } catch {
             if !loggedIn { throw error }
         }
-        return try parseDash(bvid, chosen.cid, title, pages, effQn, cookie, cover, owner, durationSec)
+        var r = try parseDash(bvid, chosen.cid, title, pages, effQn, cookie, cover, owner, durationSec)
+        r.currentP = chosen.page
+        return r
+    }
+
+    /// 切换分P专用：直接复用已有 pages 元数据（cid/标题/时长），只请求 playurl 拿直链，
+    /// 不再重复请求 view 接口（view 被风控/超时会表现为「有一定概率无法解析分P」）。
+    static func parsePage(bvid: String, page: BiliPage, pages: [BiliPage], title: String,
+                          cover: String = "", owner: String = "", qn: Int = BiliQuality.q720,
+                          cookie: String = "", maxAllowedQn: Int = Int.max) throws -> BiliResult {
+        let effQn = min(qn, maxAllowedQn)
+        let chosen = page
+        let durationSec = chosen.duration
+        let loggedIn = cookie.contains("SESSDATA=")
+        if loggedIn && effQn >= BiliQuality.q1080 {
+            if var dash = try? parseDash(bvid, chosen.cid, title, pages, effQn, cookie, cover, owner, durationSec) {
+                dash.currentP = chosen.page
+                return dash
+            }
+        }
+        do {
+            var r = try parseSingle(bvid, chosen.cid, title, pages, min(effQn, BiliQuality.q1080), cookie, cover, owner, durationSec)
+            r.currentP = chosen.page
+            return r
+        } catch {
+            if !loggedIn { throw error }
+        }
+        var r = try parseDash(bvid, chosen.cid, title, pages, effQn, cookie, cover, owner, durationSec)
+        r.currentP = chosen.page
+        return r
     }
 
     static func searchFirstVideo(_ keyword: String) -> String? {
