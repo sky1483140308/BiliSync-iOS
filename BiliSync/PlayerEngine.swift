@@ -20,11 +20,28 @@ final class PlayerEngine: NSObject {
     private let logLock = NSLock()
     private let logURL: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
         .first?.appendingPathComponent("player_i.log")
+    private let vlcLogURL: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
+        .first?.appendingPathComponent("vlc_i.log")
+    // 防止 handleList / onConnection / onRemoteDirectLink 多路径在 1.5s 内对同一 URL 重复 stop+play，
+    // 把刚起播的 VLC 不断打断在 opening/buffering，永远进不了稳定播放
+    private var lastPlayURL: String = ""
+    private var lastPlayAt: Date = Date.distantPast
 
     override init() {
         self.player = VLCMediaPlayer()
         super.init()
         diag("=== PlayerEngine init ===")
+        // 官方落盘 API：per-media 的 :file-logging 在 MobileVLCKit 中无效，
+        // 必须用 VLCLibrary.setDebugLoggingToFile 才能拿到 vout/aout/decoder 真实报错。
+        // 用 ObjC 反射调用，规避 Swift 对 +sharedLibrary 导入名（shared / sharedLibrary）的版本差异。
+        if let vp = vlcLogURL?.path,
+           let cls = NSClassFromString("VLCLibrary") as? NSObject.Type,
+           let lib = cls.perform(Selector("sharedLibrary")) as? NSObject {
+            _ = lib.perform(Selector("setDebugLoggingToFile:"), with: vp as NSString)
+            diag("VLC debug log file=\(vp) set=yes")
+        } else {
+            diag("VLC debug log: VLCLibrary reflection failed")
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(stateChanged(_:)),
                                                name: Notification.Name("VLCMediaPlayerStateChanged"), object: player)
         self.tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -84,6 +101,10 @@ final class PlayerEngine: NSObject {
             view.setNeedsLayout()
             view.layoutIfNeeded()
         }
+        // 同一个 UIView 反复赋给 player.drawable 会让 VLC 重建 vout（表现为起播一秒后卡顿/黑屏）
+        if let cur = player.drawable as? UIView, cur === view {
+            return
+        }
         player.drawable = view
         diag("attach drawable=\(view.bounds) layer=\(String(describing: view.layer))")
     }
@@ -99,6 +120,16 @@ final class PlayerEngine: NSObject {
               paused: Bool = false, speed: Float = 1.0,
               cookie: String = "", referrer: String = "", userAgent: String = "",
               softOnly: Bool = false, isQuark: Bool = false) {
+        // 多路径可能同时触发对同一 URL 的 play，1.5s 内重复且正在起播则忽略，
+        // 避免 player.stop() 把刚 opening/buffering 的 VLC 反复打断，永远卡在 buffering
+        let now = Date()
+        if url == lastPlayURL, now.timeIntervalSince(lastPlayAt) < 1.5,
+           (player.state == .opening || player.state == .buffering || player.state == .playing) {
+            diag("skip dup play (same url within 1.5s, state=\(player.state.rawValue))")
+            return
+        }
+        lastPlayURL = url
+        lastPlayAt = now
         diag("play url=\(url.prefix(160)) audio=\(audioUrl?.prefix(80) ?? "nil") start=\(startSec) softOnly=\(softOnly) isQuark=\(isQuark)")
         player.stop()
         hasStarted = false
@@ -109,14 +140,13 @@ final class PlayerEngine: NSObject {
         var opts: [String] = []
         // iDroid 上对 VideoToolbox/Metal 支持不完整，软解优先最稳
         opts.append(softOnly ? "avcodec-hw=none" : "avcodec-hw=videotoolbox")
-        opts.append("network-caching=1500")
+        opts.append("network-caching=600")
         opts.append("no-video-title-show")
-        // VLC 详细日志落盘，便于定位 vout/aout/解码失败
-        if let lp = logURL?.path {
-            opts.append("file-logging")
-            opts.append("logfile=\(lp)")
-            opts.append("verbose=2")
-        }
+        // iDroid 上的 VLC 音频输出（AudioToolbox）可能与视频争用导致起播卡死，
+        // 先允许 VLC 自动选择可用 aout；关闭不必要的额外解码线程
+        opts.append("avcodec-threads=2")
+        // VLC 详细日志已改由 VLCLibrary.setDebugLoggingToFile 落盘到 vlc_i.log，
+        // 不再用 per-media 的 :file-logging（在 MobileVLCKit 无效且会与 diag 抢写 player_i.log）
         if isQuark {
             opts.append("http-reconnect=0")
             opts.append("adaptive-logic=predictive")
@@ -159,7 +189,16 @@ final class PlayerEngine: NSObject {
     }
 
     func setPaused(_ paused: Bool) {
-        if paused { player.pause() } else { player.play() }
+        // 缓冲期（尚未真正起播）忽略房间同步下发的 pause，避免把刚 opening/buffering 的 VLC 卡死在 pos=0
+        if paused && !hasStarted && !player.isPlaying {
+            diag("ignore pause while buffering (hasStarted=false)")
+            return
+        }
+        if paused {
+            if player.state != .paused { player.pause() }
+        } else {
+            if player.state != .playing { player.play() }
+        }
     }
 
     func setSpeed(_ speed: Float) { player.rate = speed }
