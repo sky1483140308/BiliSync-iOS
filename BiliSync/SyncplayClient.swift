@@ -7,14 +7,11 @@ import Darwin
  * - PingService：rtt 移动平均权重 0.85；forwardDelay = avrRtt/2 + (rtt - senderRtt)
  * - 收到 State 立即回显一次 State（带 latencyCalculation）
  * - ignoringOnTheFly 状态机、{"List":null} 原样发送、12.5s 保活
- * - Chat 私有前缀：SYNCSPEED|（倍速）、SYNCLINK|（直链分片 ≤148 字符）、
- *   SYNCOWNER|（房主昵称）、SYNCDESTROY|（房主解散房间）
+ * - Chat 私有前缀：SYNCSPEED|（倍速）、SYNCLINK|（直链分片 ≤148 字符）
  */
 final class SyncplayClient {
     static let speedPrefix = "\u{0001}SYNCSPEED|"
     static let linkPrefix = "\u{0001}SYNCLINK|"
-    static let ownerPrefix = "\u{0001}SYNCOWNER|"
-    static let destroyPrefix = "\u{0001}SYNCDESTROY|"
 
     protocol Callbacks: AnyObject {
         func onStatus(_ text: String)
@@ -27,8 +24,6 @@ final class SyncplayClient {
         func onRoomListWithoutFile()
         func onRoomListState(_ position: Double, _ paused: Bool)
         func onGlobalState(_ position: Double, _ paused: Bool, _ doSeek: Bool, _ setBy: String?, _ messageAge: Double)
-        func onRoomOwner(_ nickname: String)
-        func onRoomDestroy()
         func getLocalState() -> (position: Double, paused: Bool, doSeek: Bool)?
     }
 
@@ -37,8 +32,6 @@ final class SyncplayClient {
     private let username: String
     private let room: String
     private weak var callbacks: Callbacks?
-    /// 房主昵称（由上层同步）：非空时只接受房主发来的片源/换源指令，成员无法改片源
-    @Volatile var roomOwner: String = ""
 
     private var fd: Int32 = -1
     private let running = AtomicBool(false)
@@ -161,22 +154,6 @@ final class SyncplayClient {
         guard logged else { return }
         let s = String(format: "%.2f", speed)
         DispatchQueue.main.async { [weak self] in self?.send(["Chat": SyncplayClient.speedPrefix + s]) }
-    }
-
-    /// 房主广播自己的昵称，成员据此标记「房主」并只跟随房主片源/换源指令
-    func sendOwner(_ nickname: String) {
-        guard logged, !nickname.isEmpty else { return }
-        let payload = SyncplayClient.ownerPrefix + nickname
-        guard payload.count <= 148 else { return }
-        send(["Chat": payload])
-    }
-
-    /// 房主退出时广播房间销毁指令，成员收到后立即退房并标记房间销毁
-    func sendRoomDestroy(_ code: String) {
-        guard logged, !code.isEmpty else { return }
-        let payload = SyncplayClient.destroyPrefix + code
-        guard payload.count <= 148 else { return }
-        send(["Chat": payload])
     }
 
     func sendDirectLink(_ json: String) {
@@ -505,26 +482,6 @@ final class SyncplayClient {
                         // 否则每发一次链接都会触发一轮 onRemoteDirectLink→apply（apply 风暴/回退进度）
                         if u == self.username { continue }
                         handleLinkChunk(String(m.dropFirst(SyncplayClient.linkPrefix.count)))
-                    } else if m.hasPrefix(SyncplayClient.ownerPrefix) {
-                        // 房主声明：仅接受房间内其他成员的声明（自己的忽略），记录房主昵称
-                        if u == self.username { continue }
-                        let owner = String(m.dropFirst(SyncplayClient.ownerPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !owner.isEmpty {
-                            DispatchQueue.main.async { [weak self] in
-                                guard let self = self, self.running.value else { return }
-                                self.callbacks?.onRoomOwner(owner)
-                            }
-                        }
-                    } else if m.hasPrefix(SyncplayClient.destroyPrefix) {
-                        // 房主解散房间：仅接受房主（发送者 == 已记录房主，或房间码匹配）的销毁指令
-                        if u == self.username { continue }
-                        let code = String(m.dropFirst(SyncplayClient.destroyPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if code == self.room.trimmingCharacters(in: .whitespaces) {
-                            DispatchQueue.main.async { [weak self] in
-                                guard let self = self, self.running.value else { return }
-                                self.callbacks?.onRoomDestroy()
-                            }
-                        }
                     } else {
                         // Syncplay 会把普通 Chat 广播回发送者自身：自己的消息已在 sendChat 本地插入
                         // 一条 mine=true（蓝色），若再接收回显会多插一条 mine=false（灰色），表现为
@@ -630,8 +587,6 @@ final class SyncplayClient {
             let had = userList[name] != nil
             if joined && !had { userList[name] = file }
             else if !file.isEmpty || !had { userList[name] = file }
-            // 房主已知时只接受房主的 Set.file 换源指令；成员发来的换源一律忽略
-            if !roomOwner.isEmpty, name != roomOwner { continue }
             if candidate.isEmpty && !file.isEmpty && file != fileIdentity {
                 candidate = file
             }
@@ -648,8 +603,6 @@ final class SyncplayClient {
             self.userList.removeAll()
             var remotePos = -1.0
             var remotePaused = false
-            var ownerPos = -1.0
-            var ownerPaused = false
             let myRoom = self.room.trimmingCharacters(in: .whitespaces)
             for (roomName, rv) in rooms {
                 // 协议 List 返回的是服务器上所有房间：必须只取本房间，否则会串入其他房间的
@@ -661,36 +614,21 @@ final class SyncplayClient {
                     let info = uv as? [String: Any]
                     let file = info.flatMap { self.fileNameOf($0["file"]) } ?? ""
                     self.userList[uname] = file
+                    // 多个成员进度不一致时取「最长进度」（最大位置），新成员按最靠前的进度暂停对齐
                     if let info = info {
-                        let p = info["position"] as? Double ?? -1
-                        let paus = info["paused"] as? Bool ?? false
-                        // 房主进度单独记录：新成员进房优先对齐房主进度条
-                        if !self.roomOwner.isEmpty, uname == self.roomOwner {
-                            ownerPos = p
-                            ownerPaused = paus
-                        }
-                        // 多个成员进度不一致时取「最长进度」（房主未知时的回退）
-                        if p > remotePos {
+                        if let p = info["position"] as? Double, p > remotePos {
                             remotePos = p
-                            if let x = info["paused"] as? Bool { remotePaused = x }
-                        } else if remotePos < 0, let x = info["paused"] as? Bool {
-                            remotePaused = x
+                            if let paus = info["paused"] as? Bool { remotePaused = paus }
+                        } else if remotePos < 0, let paus = info["paused"] as? Bool {
+                            remotePaused = paus
                         }
                     }
                 }
             }
             self.callbacks?.onUsers(Array(self.userList.keys))
-            // 房主已知时对齐房主进度，否则取房间最长进度
-            let alignPos = ownerPos >= 0 ? ownerPos : remotePos
-            let alignPaused = ownerPos >= 0 ? ownerPaused : remotePaused
-            if alignPos >= 0 { self.callbacks?.onRoomListState(alignPos, alignPaused) }
-            // 权威片源 = 房主的 file（房主已知时），否则退回众数
-            let candidate: String
-            if !self.roomOwner.isEmpty, let ownerFile = self.userList[self.roomOwner], !ownerFile.isEmpty {
-                candidate = ownerFile
-            } else {
-                candidate = self.majorityFile()
-            }
+            if remotePos >= 0 { self.callbacks?.onRoomListState(remotePos, remotePaused) }
+            // 众数权威：所有客户端对同一份 List 算出同一个片源，避免多人进房互相跟随对调
+            let candidate = self.majorityFile()
             if !candidate.isEmpty && candidate != self.fileIdentity {
                 self.callbacks?.onRemoteFile(candidate, fromList: true)
             } else if candidate.isEmpty && self.fileIdentity.isEmpty {
