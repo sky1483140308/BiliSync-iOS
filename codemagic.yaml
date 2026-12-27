@@ -25,7 +25,7 @@ workflows:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            clean build 2>&1 | tee build_err.txt
+            clean build
       - name: Package unsigned IPA
         script: |
           mkdir -p Payload
@@ -35,4 +35,3 @@ workflows:
     artifacts:
       - BiliSync-unsigned.ipa
       - /tmp/xcodebuild_logs/*.log
-      - build_err.txt

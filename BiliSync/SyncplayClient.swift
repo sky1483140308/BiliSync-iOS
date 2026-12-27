@@ -38,7 +38,7 @@ final class SyncplayClient {
     private let room: String
     private weak var callbacks: Callbacks?
     /// 房主昵称（由上层同步）：非空时只接受房主发来的片源/换源指令，成员无法改片源
-    @Volatile var roomOwner: String = ""
+    var roomOwner: String = ""
 
     private var fd: Int32 = -1
     private let running = AtomicBool(false)
