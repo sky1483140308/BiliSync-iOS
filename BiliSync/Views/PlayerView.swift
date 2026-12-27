@@ -185,35 +185,74 @@ struct PlayerView: View {
         .clipped()
     }
 
-    // MARK: - 顶栏（Apple 半透明毛玻璃胶囊）
+    // MARK: - 顶栏（对齐 Android：返回胶囊 · 标题两行 · 观众人数胶囊 · 画质 · 小窗 · 更多）
 
     private func topBar(landscape: Bool) -> some View {
-        HStack(spacing: 8) {
-            iconBtn(.back) { closePlayer() }
-            Text(state.result?.title ?? "BiliSync")
-                .font(.system(size: 14, weight: .semibold)).foregroundColor(.white).lineLimit(1)
-            Spacer(minLength: 4)
+        let res = state.result
+        let sub: String = {
+            if state.waitingForSource || res == nil { return "已加入房间，房主选片后自动同步播放" }
+            if res!.isQuark { return "夸克网盘 · 会员直链" + (state.currentRoom.isEmpty ? "" : " · 同步中") }
+            let pg = res!.currentP
+            let total = max(1, res!.pages.count)
+            let part = pg <= res!.pages.count ? res!.pages[pg - 1].part : ""
+            let syncTag = state.currentRoom.isEmpty ? "" : " · 房间同步"
+            return "P\(pg)/\(total)" + (part.isEmpty ? "" : " · \(part)") + syncTag
+        }()
+        let qualityText = (res?.isQuark ?? false) ? "夸克" : BiliQuality.name(res?.quality ?? state.currentQn)
+        return HStack(spacing: 8) {
+            // 返回胶囊（图标 + 返回）
+            Button { closePlayer() } label: {
+                HStack(spacing: 2) {
+                    IconView(icon: .back, size: 20, lineWidth: 2.2)
+                    Text("返回").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                }
+                .padding(.horizontal, 10).padding(.vertical, 7)
+                .background(Color.black.opacity(0.45)).cornerRadius(18)
+            }
+            // 标题两行：主标题 + 副标题（分P / 房间状态）
+            VStack(alignment: .leading, spacing: 2) {
+                Text(res?.title ?? "BiliSync")
+                    .font(.system(size: 15, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                Text(sub)
+                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.8)).lineLimit(1)
+            }
+            Spacer(minLength: 2)
+            // 房间观众胶囊（人数，点击展开观众+聊天）
             if !state.currentRoom.isEmpty {
-                iconBtn(.share) { showInvite = true }
+                Button { withAnimation { showChatOverlay.toggle() } } label: {
+                    HStack(spacing: 3) {
+                        IconView(icon: .users, size: 16, lineWidth: 1.8)
+                        Text("\(max(1, state.users.count))").font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
+                    }
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .background(Color.white.opacity(0.28)).cornerRadius(14)
+                }
             }
-            iconBtn(.chat, active: showChatOverlay) {
-                withAnimation { showChatOverlay.toggle() }
+            // 画质文字
+            Button { showQuality = true } label: {
+                Text(qualityText).font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
+                    .padding(.horizontal, 9).padding(.vertical, 5)
+                    .background(Color.white.opacity(0.28)).cornerRadius(12)
             }
-            iconBtn(.quality) { showQuality = true }
-            iconBtn(.more) { showMore = true }
+            // 小窗（PiP）
+            iconBtn(.pip, size: 20) { state.toast("小窗播放需系统 PiP 支持，请使用全屏观看") }
+            // 更多（齿轮）
+            iconBtn(.gear, size: 19) { showMore = true }
         }
-        .padding(.horizontal, 12).padding(.top, 8)
-        .background(LinearGradient(colors: [Color.black.opacity(0.72), Color.black.opacity(0)],
+        .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 16)
+        .background(LinearGradient(colors: [Color.black.opacity(0.78), Color.black.opacity(0)],
                                    startPoint: .top, endPoint: .bottom))
     }
 
-    // MARK: - 底栏（进度条 + 玻璃圆按钮 + 胶囊功能键）
+    // MARK: - 底栏（对齐 Android：进度条行 + 等宽均分按钮行）
+    // 顺序严格一致：上一P · 退10s · 播放/暂停 · 进10s · 下一P · 倍速 · 评论(横屏) · 换源 · 同步 · 弹幕 · 全屏
 
     private func bottomBar(landscape: Bool) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 4) {
+            // 进度条行：当前时间 · 进度条 · 总时间
             HStack(spacing: 8) {
-                Text(fmtTime(state.posSec)).font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.white.opacity(0.92)).frame(width: 44)
+                Text(fmtTime(state.posSec)).font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.white).frame(width: 46)
                 Slider(value: $seekValue, in: 0...max(1, state.durationSec), onEditingChanged: { editing in
                     dragging = editing
                     if !editing {
@@ -227,32 +266,73 @@ struct PlayerView: View {
                 .onChange(of: state.posSec) { _ in if !dragging { seekValue = state.posSec } }
                 .onAppear { seekValue = state.posSec }
                 .tint(.white)
-                Text(fmtTime(state.durationSec)).font(.system(size: 11, weight: .medium))
-                    .foregroundColor(.white.opacity(0.92)).frame(width: 44)
+                Text(fmtTime(state.durationSec)).font(.system(size: 12, weight: .medium))
+                    .foregroundColor(.white.opacity(0.8)).frame(width: 46)
             }
-            HStack(spacing: 6) {
-                iconBtn(.backward) { PlayerEngine.shared.seek(state.posSec - 10); sync.reportState(true) }
-                iconBtn(state.paused ? .play : .pause, size: 20) { togglePause() }
-                iconBtn(.forward) { PlayerEngine.shared.seek(state.posSec + 10); sync.reportState(true) }
-                Spacer(minLength: 2)
-                iconBtn(.switchSource) { showSwitch = true }
-                iconBtn(.speed) { cycleSpeed() }
-                // 弹幕保留文字「弹」指示（用户要求除弹幕外全部图标化）
-                pillBtn(Theme.sym(state.danmakuOn ? "captions.bubble.fill" : "captions.bubble"), active: state.danmakuOn) {
-                    state.danmakuOn.toggle()
+            // 按钮行：等宽均分（与安卓 LinearLayout weight=1 完全一致）
+            HStack(spacing: 0) {
+                barBtn { switchPage((state.result?.currentP ?? 1) - 1) } label: {
+                    IconView(icon: .prev, size: 20)
                 }
-                if !state.currentRoom.isEmpty {
-                    iconBtn(.sync, accent: true) { sync.syncProgressToRoom() }
+                barBtn { PlayerEngine.shared.seek(state.posSec - 10); sync.reportState(true) } label: {
+                    IconView(icon: .back10, size: 24)
                 }
-                iconBtn(landscape ? .portrait : .fullscreen) {
+                barBtn { togglePause() } label: {
+                    IconView(icon: state.paused ? .play : .pause, size: 26)
+                }
+                barBtn { PlayerEngine.shared.seek(state.posSec + 10); sync.reportState(true) } label: {
+                    IconView(icon: .fwd10, size: 24)
+                }
+                barBtn { switchPage((state.result?.currentP ?? 1) + 1) } label: {
+                    IconView(icon: .next, size: 20)
+                }
+                // 倍速：文字，单击循环切档（对齐安卓 btnSpeed = TextView + cycleSpeed）
+                barBtn { cycleSpeed() } label: {
+                    Text("\(fmtSpeed(state.userSpeed))x").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                }
+                // 评论：横屏才显示（对齐安卓 btnComment 默认 GONE，横屏全屏可见）
+                if landscape {
+                    barBtn {
+                        withAnimation { showChatOverlay = true }
+                        BiliSyncApp.dismissKeyboard()
+                    } label: {
+                        IconView(icon: .comment, size: 22)
+                    }
+                }
+                // 换源
+                barBtn { showSwitch = true } label: {
+                    IconView(icon: .switchSource, size: 22)
+                }
+                // 同步：文字（对齐安卓 btnResync）
+                barBtn { sync.syncProgressToRoom() } label: {
+                    Text("同步").font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
+                }
+                // 弹幕
+                barBtn { state.danmakuOn.toggle() } label: {
+                    IconView(icon: .danmaku, size: 22, color: state.danmakuOn ? .white : .white.opacity(0.5))
+                }
+                // 全屏 / 竖屏
+                barBtn {
                     requestOrientation(landscape: !landscape)
                     revealControls()
+                } label: {
+                    IconView(icon: landscape ? .portrait : .fullscreen, size: 22)
                 }
             }
+            .frame(height: 46)
         }
-        .padding(.horizontal, 12).padding(.bottom, 10)
-        .background(LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.78)],
+        .padding(.horizontal, 12).padding(.bottom, 8).padding(.top, 14)
+        .background(LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.85)],
                                    startPoint: .top, endPoint: .bottom))
+    }
+
+    /// 按钮行单格：等宽均分、无背景圆形（对齐安卓纯图标按钮，风格改用 iOS 轻触高亮）
+    private func barBtn(action: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
+        Button(action: action) {
+            label()
+                .frame(maxWidth: .infinity, minHeight: 44)
+                .contentShape(Rectangle())
+        }
     }
 
     /// 苹果播放器风格圆形毛玻璃图标按钮（除弹幕外全部功能键统一用矢量图标）
@@ -378,6 +458,26 @@ struct PlayerView: View {
             .default(Text("粘贴 B 站链接换源")) { showSwitchInput = true },
             .cancel()
         ])
+    }
+
+    /// 切换分 P（对齐安卓 switchPage）
+    func switchPage(_ target: Int) {
+        guard let res = state.result, !res.isQuark else { return }
+        if target < 1 || target > res.pages.count {
+            state.toast(target < 1 ? "已经是第一 P" : "已经是最后一 P")
+            return
+        }
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let new = try BiliParser.parse(res.bvid, pageIndex: target, qn: state.currentQn,
+                                               cookie: state.biliCookie,
+                                               maxAllowedQn: BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip))
+                DispatchQueue.main.async {
+                    sync.apply(new, autoPlay: true, startPos: 0)
+                    sync.publish(new)
+                }
+            } catch { DispatchQueue.main.async { state.toast("切 P 失败：\(error.localizedDescription)") } }
+        }
     }
 
     func reloadQuality() {
