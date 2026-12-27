@@ -138,15 +138,11 @@ final class PlayerEngine: NSObject {
 
     func detach() {
         diag("detach (stop)")
-        NotificationCenter.default.removeObserver(self, name: Notification.Name("VLCMediaPlayerStateChanged"), object: player)
+        // 注意：绝不在 detach 里同步重建 VLCMediaPlayer()！iDroid 上在退出播放器的主线程
+        // 同步 stop + 重建 libvlc 实例会死锁/ANR（表现：点返回整个应用卡死）。
+        // 二次进房无画面无声的真正根因是去重记忆把重播拦死，下面清空去重记忆即可解决。
         player.stop()
         player.drawable = nil
-        // 关键：iDroid 上同一个 VLCMediaPlayer 单例反复 stop/detach/attach 后，vout/aout 会失效，
-        // 表现为「进度条在动（VLC 报 playing）但无画面无声，必须杀进程重进才恢复」。
-        // 每次退出播放器重建一个干净实例，彻底避免实例状态污染；对外部透明，drawable 仍由 attach() 绑定。
-        player = VLCMediaPlayer()
-        NotificationCenter.default.addObserver(self, selector: #selector(stateChanged(_:)),
-                                               name: Notification.Name("VLCMediaPlayerStateChanged"), object: player)
         MediaCenter.shared.clear()
         // 退出播放器后清空去重记忆，否则重进房间时同一片源的 play 会被
         // 「skip dup play」拦掉，VLC 停在 .stopped 永远起不来（表现：第二次进房无法播放）。

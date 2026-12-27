@@ -57,6 +57,20 @@ final class SyncplayClient {
 
     private let queue = DispatchQueue(label: "syncplay.io", qos: .utility)
     private let sendQueue = DispatchQueue(label: "syncplay.tx", qos: .utility)
+    private static let diagLock = NSLock()
+    private static let diagURL: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
+        .first?.appendingPathComponent("sync_i.log")
+    private static func sdiag(_ msg: String) {
+        guard let url = diagURL else { return }
+        let line = "\(Date().timeIntervalSince1970) \(msg)\n"
+        diagLock.lock(); defer { diagLock.unlock() }
+        if FileManager.default.fileExists(atPath: url.path),
+           let h = try? FileHandle(forWritingTo: url) {
+            h.seekToEndOfFile(); h.write(line.data(using: .utf8) ?? Data()); try? h.close()
+        } else {
+            try? line.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
 
     init(host: String, port: Int, username: String, room: String, callbacks: Callbacks) {
         self.host = host
@@ -115,13 +129,14 @@ final class SyncplayClient {
         let token = String(Int(Date().timeIntervalSince1970 * 1000) % 1000000, radix: 36)
         let chunkMax = 120
         let total = (json.count + chunkMax - 1) / chunkMax
+        SyncplayClient.sdiag("emitDirectLink jsonLen=\(json.count) total=\(total) token=\(token) logged=\(logged)")
         guard total > 0 && total <= 60 else { return }
         for i in 0..<total {
             let s = json.index(json.startIndex, offsetBy: i * chunkMax)
             let e = json.index(json.startIndex, offsetBy: min((i + 1) * chunkMax, json.count))
             let chunk = String(json[s..<e])
             let payload = "\(SyncplayClient.linkPrefix)\(token)|\(i)/\(total)|\(chunk)"
-            if payload.count > 148 { return }
+            if payload.count > 148 { SyncplayClient.sdiag("emitDirectLink ABORT chunk \(i) payload=\(payload.count)"); return }
             send(["Chat": payload])
         }
     }
@@ -143,6 +158,7 @@ final class SyncplayClient {
             linkAssembly.removeValue(forKey: token)
             var full = ""
             for i in 0..<total { full += chunks[i] ?? "" }
+            SyncplayClient.sdiag("recvDirectLink assembled token=\(token) total=\(total) jsonLen=\(full.count)")
             let out = full
             DispatchQueue.main.async { [weak self] in self?.callbacks?.onRemoteDirectLink(out) }
         }

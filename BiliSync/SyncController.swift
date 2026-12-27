@@ -161,6 +161,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             if let res = state.result, isPublisher {
                 publish(res)
             }
+            // 对齐安卓 onConnection：握手成功后无条件补发一次最近发布的直链，
+            // 确保进房的安卓成员在收到 Set.file 前缓存已就位
+            if let dl = state.lastPublishedLink, dl.fresh() {
+                sendDirectLink(dl)
+            }
             if let pending = state.pendingRoomFileId.isEmpty ? nil : state.pendingRoomFileId {
                 followRemoteFile(pending)
             }
@@ -175,9 +180,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         state.users = users
         // 对齐安卓 onRoomUsers：新成员加入时补发房间倍速；本机是片源发布者时补发直链，
         // 否则第三方后加入收不到历史 Chat 里的直链（Syncplay 不重放历史消息）→ 找不到直链无法播放。
-        if !first {
-            let joined = users.filter { !old.contains($0) && $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
-            if !joined.isEmpty && !state.currentRoom.isEmpty {
+        // 注意：首次 onUsers（first=true）时房间里可能已有安卓成员（List 快照先于 Set.user），
+        // 因此只要当前房间有发布链接且成员列表非空，首次也补发，避免错失补发时机。
+        let joined = users.filter { !old.contains($0) && $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        let hasOther = users.contains { $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        if (!first && !joined.isEmpty) || (first && hasOther) {
+            if !state.currentRoom.isEmpty {
                 client?.sendSpeed(state.userSpeed)
                 if let dl = state.lastPublishedLink, dl.fresh() {
                     sendDirectLink(dl)
@@ -227,13 +235,29 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     }
 
     func onGlobalState(_ position: Double, _ paused: Bool, _ doSeek: Bool, _ setBy: String?, _ messageAge: Double) {
-        guard state.syncEnabled, !isPublisher else { return }
-        // 对齐安卓 applyGlobalState：
+        // 对齐安卓 applyGlobalState：房主也要跟随其他成员拖动进度（安卓无 !isPublisher 限制）。
+        // 旧版加的 !isPublisher 导致「苹果开房当房主时，安卓拖动进度条苹果完全收不到，只能苹果操控」。
+        guard state.syncEnabled else { return }
+        let target = max(0, position + (paused ? 0 : messageAge))
+        let now = Date()
+        // 别人主动拖动进度（doSeek）是明确的同步指令，优先执行：
+        // 不受本地操作保护窗口、缓冲期、起播保护拦截，否则安卓拖动会被苹果的缓冲/保护吞掉。
+        if doSeek && setBy != state.nickname {
+            PlayerEngine.shared.seek(target)
+            state.posSec = target
+            lastCorrectAt = now
+            if paused != globalPaused {
+                PlayerEngine.shared.setPaused(paused)
+                state.paused = paused
+                globalPaused = paused
+            }
+            return
+        }
+        // 以下为常规状态纠偏，保留起播/缓冲防抖（修复进房反复暂停、拖动后播放→暂停→播放）
         // 1) 本地刚操作过（600ms）忽略远端覆盖，避免「一点播放就被房间 paused@0 拉停」
         if Date().timeIntervalSince(lastLocalActionAt) < 0.6 { return }
         // 2) 缓冲/起播中（含拖动进度条 seek 后的重新缓冲）完全不做纠偏或暂停，
         //    对齐安卓 applyGlobalState 的 `if (pausedForCache || loading) return`。
-        //    否则 seek 引起的 buffering 会被房间 paused 状态打断，出现「播放→暂停→播放」抖动。
         if PlayerEngine.shared.isBuffering { return }
         if !PlayerEngine.shared.hasStarted && !PlayerEngine.shared.isPlaying {
             if paused && position <= 0.5 { return }
@@ -249,15 +273,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 return
             }
         }
-        let target = max(0, position + (paused ? 0 : messageAge))
-        // 夸克 HLS 为异步 seek（可能落到分片边界），阈值收紧到 0.7 秒并加最小纠偏间隔 1.5 秒；B 站源保持 1.2 秒
+        // 房主本机是片源发布者：服务器的全局 paused 多为成员落队/未起播造成，不因普通 paused 拉停本机，
+        // 但仍响应上面的 doSeek 拖动与下面的进度纠偏（对齐安卓房主行为）
         let isHls = state.result?.isQuark == true
         let threshold = isHls ? 0.7 : 1.2
-        let now = Date()
-        if doSeek && setBy != state.nickname {
-            PlayerEngine.shared.seek(target)
-            lastCorrectAt = now
-        } else if abs(target - state.posSec) > threshold && now.timeIntervalSince(lastCorrectAt) >= 1.5 {
+        if abs(target - state.posSec) > threshold && now.timeIntervalSince(lastCorrectAt) >= 1.5 {
             PlayerEngine.shared.seek(target)
             lastCorrectAt = now
         }
