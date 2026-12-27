@@ -65,6 +65,8 @@ struct PlayerView: View {
         .actionSheet(isPresented: $showQuality) { qualityActionSheet }
         .actionSheet(isPresented: $showSwitch) { switchActionSheet }
         .onAppear {
+            // 兜底：进房后强制收起首页残留键盘，避免遮挡画面与底部控件
+            BiliSyncApp.dismissKeyboard()
             requestOrientation(landscape: true)
             PlayerEngine.shared.onStateChange = { playing, pos, dur in
                 state.paused = !playing

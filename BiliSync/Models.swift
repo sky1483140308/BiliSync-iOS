@@ -149,7 +149,7 @@ final class AppState: ObservableObject {
     @Published var danmakuCoverage: Float = 1.0
     @Published var danmakuBottomReserve: Bool = true
     @Published var danmakuFontScale: Float = 1.0
-    @Published var hwdecSoftOnly: Bool = false
+    @Published var hwdecSoftOnly: Bool = true
     @Published var posSec: Double = 0
     @Published var durationSec: Double = 0
     @Published var paused: Bool = false

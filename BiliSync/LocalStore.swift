@@ -124,6 +124,6 @@ final class LocalStore {
     func setDanmakuBottomReserve(_ v: Bool) { defs.set(v, forKey: "danmaku_bottom_reserve") }
     var danmakuFontScale: Float { defs.object(forKey: "danmaku_font_scale") as? Float ?? 1.0 }
     func setDanmakuFontScale(_ v: Float) { defs.set(v, forKey: "danmaku_font_scale") }
-    var hwdecSoftOnly: Bool { defs.object(forKey: "hwdec_soft_only") as? Bool ?? false }
+    var hwdecSoftOnly: Bool { defs.object(forKey: "hwdec_soft_only") as? Bool ?? true }
     func setHwdecSoftOnly(_ v: Bool) { defs.set(v, forKey: "hwdec_soft_only") }
 }

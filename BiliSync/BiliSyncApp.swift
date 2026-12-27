@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import AVFoundation
 
 @main
@@ -35,6 +36,10 @@ struct BiliSyncApp: App {
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: state.showingPlayer)
+            // 进房/打开播放器时收起首页输入框残留的键盘（ZStack 覆盖不会自动 resignFirstResponder）
+            .onChange(of: state.showingPlayer) { showing in
+                if showing { Self.dismissKeyboard() }
+            }
             .onOpenURL { url in
                 handleDeepLink(url)
             }
@@ -48,6 +53,10 @@ struct BiliSyncApp: App {
         var q: [String: String] = [:]
         for i in items { q[i.name] = i.value }
         NotificationCenter.default.post(name: .bilisyncOpenJoin, object: q)
+    }
+
+    static func dismissKeyboard() {
+        UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
     }
 }
 
