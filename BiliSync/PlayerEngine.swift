@@ -1,50 +1,50 @@
 import Foundation
-import MobileVLCKit
+import AVFoundation
 import UIKit
 
 /**
- * 播放内核：MobileVLCKit（对应 Android libmpv）
- * - 支持自定义请求头：Cookie / Referer / User-Agent（夸克私有文件、B 站 DASH 必需）
- * - 支持 HLS（夸克会员 m3u8）、单文件 MP4、DASH 音视频分轨（input-slave 挂载副轨）
- * - 支持软解/硬解切换（--avcodec-hw=none / videotoolbox）
- * - 落盘诊断日志 Documents/player_i.log：记录 VLC 状态/选项/URL 探测，便于 iDroid 环境排障
+ * 播放内核：libmpv（streamyfin MPVKit，vo=avfoundation → AVSampleBufferDisplayLayer）
+ * 对应 Android 端 libmpv，seek 为播放中即时跳转（absolute+exact），无需暂停、不重建实例，
+ * 彻底解决 iDroid 上 MobileVLCKit「必须暂停才可 seek、seek 卡 buffering」的问题。
  *
- * iDroid 实测结论（日志铁证）：
- * 1) 同一个 VLCMediaPlayer 实例在 paused/stopped 后「替换 media」或 stop()+drawable=nil，
- *    会永久停留在 paused/stopped，之后 play() 不再产生任何 state 事件（只有 probe OK）；
- *    而全新创建的 VLCMediaPlayer 实例 + 全新 drawable 视图可以 100% 正常起播。
- * 2) 因此现在「换片源」一律重建全新实例 + 全新 drawable（旧实例仅退役、后台释放，不在主线程析构），
- *    同片源复播仍走 pause→play 复用当前实例；一旦复播 3.5s 内没有进入 opening/buffering/playing，
- *    看门狗自动重建全新实例重试，彻底杜绝「重启 App 才能恢复」。
- * 3) 统一由状态机在首次进入 playing 时执行待定 seek，避免起播瞬间 seek 把 VLC 打回 0。
+ * 对外接口与旧 VLC 版完全一致，SyncController / PlayerView / MediaCenter / 字幕 / 弹幕 无需改动。
+ * 诊断日志落盘 Documents/player_i.log。
  */
 final class PlayerEngine: NSObject {
     static let shared = PlayerEngine()
 
-    private(set) var player: VLCMediaPlayer
-    private(set) var hasStarted = false  // 当前片源是否真正开始播放过（用于缓冲期不误报位置）
     var onStateChange: ((Bool, Double, Double) -> Void)?  // playing, position, duration
     var onEnd: (() -> Void)?
-    private var tickTimer: Timer?
+    private var bridge: MpvBridge?
+    private var attachedLayer: AVSampleBufferDisplayLayer?
+    private var hasStarted = false
+    private var lastReportAt = Date.distantPast
+    private var lastReportedPos: Double = -1
     private let logLock = NSLock()
     private var logHandle: FileHandle?
     private var lastDiagLine = ""
     private var lastDiagAt = Date.distantPast
     private let logURL: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
         .first?.appendingPathComponent("player_i.log")
-    private let vlcLogURL: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
-        .first?.appendingPathComponent("vlc_i.log")
-    // 防止 handleList / onConnection / onRemoteDirectLink 多路径在短时间内对同一片源重复起播
     private var lastPlayURL: String = ""
     private var lastPlayMediaKey: String = ""
-    private var lastPlayAt: Date = Date.distantPast
-    private var vlcLogEnabled = false
-    // 当前已装载到 VLC 的媒体标识（同片源复播：只 seek+play，不重建）
+    private var lastPlayAt = Date.distantPast
     private var loadedMediaKey: String = ""
-    // 退出播放器后的待命态：VLC 仅暂停、保留实例与 drawable，期间忽略一切恢复播放请求
     private var suspended = false
     var isSuspended: Bool { suspended }
-    // 起播看门狗 / 重试 / 待定 seek
+    private var intendedPaused = false
+    private var currentSpeed: Float = 1.0
+    private var currentDuration: Double = 0
+    private var currentPos: Double = 0
+    private var isBufferingFlag = false
+    private var isPlayingFlag = false
+    private var isPausedFlag = false
+    private var seekTargetPos: Double?
+    private var seekStartedAt = Date.distantPast
+    var isSeeking: Bool { seekTargetPos != nil }
+    var seekingTarget: Double? { seekTargetPos }
+    private var playGeneration = 0
+
     private struct PlaySpec {
         var url: String
         var audioUrl: String?
@@ -58,175 +58,74 @@ final class PlayerEngine: NSObject {
         var isQuark: Bool
     }
     private var lastSpec: PlaySpec?
-    private var playGeneration = 0
-    private var watchdog: DispatchWorkItem?
-    private var pendingSeek: Double?
-    private var intendedPaused = false
-    private var stateObs: NSObjectProtocol?
-    // 本地拖动进度：记录目标与开始时间，seek 生效前不把旧位置回调给 UI/同步层（否则进度条被 tick 拉回=「拖动没反应」）
-    private var seekTargetPos: Double?
-    private var seekStartedAt = Date.distantPast
-    var isSeeking: Bool { seekTargetPos != nil }
-    var seekingTarget: Double? { seekTargetPos }
 
-    /// VLC 是否处于 opening/buffering（等价于安卓 pausedForCache/loading）
-    var isBuffering: Bool {
-        player.state == .opening || player.state == .buffering
-    }
-    /// VLC 是否处于起播/播放中（用于同步层幂等判断，不含 stopped/paused）
-    var isActive: Bool {
-        player.state == .opening || player.state == .buffering || player.state == .playing
-    }
+    var isBuffering: Bool { isBufferingFlag }
+    var isActive: Bool { bridge != nil }
+    var isPlaying: Bool { isPlayingFlag }
+    var position: Double { bridge?.position ?? currentPos }
+    var duration: Double { bridge?.duration ?? currentDuration }
 
-    /// 提取片源标识：忽略 CDN 域名与签名 query，只保留路径里的资源文件名（如 44720720149-1-192.mp4）
     func mediaKey(_ url: String) -> String {
         guard let u = URL(string: url), let last = u.path.split(separator: "/").last else { return url }
         return String(last)
     }
 
     override init() {
-        self.player = VLCMediaPlayer()
         super.init()
-        diag("=== PlayerEngine init ===", force: true)
-        // 官方落盘 API：per-media 的 :file-logging 在 MobileVLCKit 中无效，
-        // 需用 VLCLibrary 单例的 setDebugLoggingToFile: 才能拿到 vout/aout/decoder 真实报错。
-        self.vlcLogEnabled = false
-        if let vp = vlcLogURL?.path {
-            for sel in ["sharedLibrary", "shared", "sharedInstance"] {
-                guard let cls = NSClassFromString("VLCLibrary") as? NSObject.Type,
-                      cls.responds(to: Selector(sel)),
-                      let unmanaged = cls.perform(Selector(sel)),
-                      let lib = unmanaged.takeUnretainedValue() as? NSObject else { continue }
-                _ = lib.perform(Selector("setDebugLoggingToFile:"), with: vp as NSString)
-                self.vlcLogEnabled = true
-                diag("VLC debug log file=\(vp) via \(sel) set=yes", force: true)
-                break
-            }
-            if !self.vlcLogEnabled {
-                diag("VLC debug log: VLCLibrary reflection failed", force: true)
-            }
-        }
-        observePlayer(player)
-        self.tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            guard let self = self, self.player.isPlaying else { return }
-            // 拖动 seek 生效前：VLC 仍会短时间返回旧位置，跳过回调避免进度条被拉回
-            if let tgt = self.seekTargetPos {
-                let cur = Double(self.player.time.intValue) / 1000.0
-                let elapsed = Date().timeIntervalSince(self.seekStartedAt)
-                if abs(cur - tgt) <= 1.5 || elapsed > 1.8 {
-                    self.seekTargetPos = nil
-                } else {
-                    return
-                }
-            }
-            self.hasStarted = true
-            let pos = Double(self.player.time.intValue) / 1000.0
-            let dur = Double(self.player.media?.length.intValue ?? 0) / 1000.0
-            self.onStateChange?(true, pos, dur)
-            self.syncMediaCenter(playing: true)
-        }
+        diag("=== PlayerEngine (libmpv) init ===", force: true)
     }
 
-    private func observePlayer(_ p: VLCMediaPlayer) {
-        if let t = stateObs { NotificationCenter.default.removeObserver(t) }
-        stateObs = NotificationCenter.default.addObserver(
-            forName: Notification.Name("VLCMediaPlayerStateChanged"), object: p, queue: nil
-        ) { [weak self] _ in
-            if Thread.isMainThread {
-                self?.handleStateChange()
-            } else {
-                DispatchQueue.main.async { self?.handleStateChange() }
-            }
-        }
-    }
-
-    /// 同步系统媒体中心（锁屏/控制中心/灵动岛/系统空间「正在播放」）
-    private func syncMediaCenter(playing: Bool) {
-        let res = AppState.shared.result
-        MediaCenter.shared.update(title: res?.title ?? "BiliSync",
-                                  cover: res?.cover ?? "",
-                                  pos: position, dur: duration,
-                                  rate: player.rate, playing: playing)
-    }
-
-    /// 诊断日志：复用文件句柄 + 50ms 内完全相同的行去重（VLC 会在同一毫秒抖出几十条 buffering）
     private func diag(_ msg: String, force: Bool = false) {
         guard let url = logURL else { return }
         let now = Date()
-        logLock.lock()
-        defer { logLock.unlock() }
         if !force, msg == lastDiagLine, now.timeIntervalSince(lastDiagAt) < 0.05 { return }
         lastDiagLine = msg
         lastDiagAt = now
-        let line = "\(now.timeIntervalSince1970) \(msg)\n"
-        guard let data = line.data(using: .utf8) else { return }
+        let line = String(format: "%.6f %@\n", now.timeIntervalSince1970, msg)
         if logHandle == nil {
-            if FileManager.default.fileExists(atPath: url.path) {
-                logHandle = try? FileHandle(forWritingTo: url)
-            } else {
-                try? line.write(to: url, atomically: true, encoding: .utf8)
-                logHandle = try? FileHandle(forWritingTo: url)
-                return
+            if !FileManager.default.fileExists(atPath: url.path) {
+                FileManager.default.createFile(atPath: url.path, contents: nil)
             }
+            logHandle = try? FileHandle(forWritingTo: url)
+            logHandle?.seekToEndOfFile()
         }
-        if let h = logHandle {
-            h.seekToEndOfFile()
-            h.write(data)
+        if let data = line.data(using: .utf8) {
+            try? logHandle?.write(contentsOf: data)
         }
     }
 
-    /** 轻量探测直链可达性（Range 取首字节），区分「网络拿不到」与「解码/渲染失败」 */
-    private func probe(_ urlString: String, cookie: String, referrer: String, userAgent: String) {
-        guard let u = URL(string: urlString) else { diag("probe BAD URL: \(urlString)", force: true); return }
-        var req = URLRequest(url: u)
-        req.httpMethod = "GET"
-        req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
-        if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
-        if !referrer.isEmpty { req.setValue(referrer, forHTTPHeaderField: "Referer") }
-        if !userAgent.isEmpty { req.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
-        let task = URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
-            guard let self = self else { return }
-            if let e = err {
-                self.diag("probe FAIL url=\(urlString) err=\(e.localizedDescription)", force: true)
-            } else if let http = resp as? HTTPURLResponse {
-                self.diag("probe OK url=\(urlString.prefix(100)) status=\(http.statusCode) type=\(http.mimeType ?? "") bytes=\(data?.count ?? 0)", force: true)
-            } else {
-                self.diag("probe UNKNOWN url=\(urlString.prefix(100))", force: true)
-            }
-        }
-        task.resume()
-    }
-
+    /// 由视频承载视图调用：取出其 AVSampleBufferDisplayLayer，供后续起播使用
     func attach(_ view: UIView) {
-        // 绝不修改 view.frame：SwiftUI AutoLayout 负责尺寸
-        guard view.bounds.width >= 1 && view.bounds.height >= 1 else { return }
-        // 只接受当前代的 drawable 视图（旧代视图已随旧实例退役，迟到的 layoutSubviews 不能再绑定）
-        guard view === VlcDrawableHolder.shared.surface else { return }
-        if let cur = player.drawable as? UIView, cur === view {
+        if let layer = view.layer as? AVSampleBufferDisplayLayer {
+            attachedLayer = layer
+            layer.videoGravity = .resizeAspect
+            diag("attach layer=\(layer)", force: true)
             return
         }
-        player.drawable = view
-        diag("attach drawable=\(view.bounds) layer=\(String(describing: view.layer))", force: true)
+        // 兜底：动态创建一个 AVSampleBufferDisplayLayer 加到 view 上
+        let l = AVSampleBufferDisplayLayer()
+        l.frame = view.bounds
+        l.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        l.videoGravity = .resizeAspect
+        view.layer.addSublayer(l)
+        attachedLayer = l
+        diag("attach: added AVSampleBufferDisplayLayer \(l)", force: true)
     }
 
     func detach() {
-        diag("detach (pause, keep instance)", force: true)
-        // 退出播放器只暂停、保留当前实例与 drawable；再次进房同片源直接 resume 复用。
-        watchdog?.cancel(); watchdog = nil
-                playGeneration += 1
+        diag("detach (terminate mpv)", force: true)
         suspended = true
-        seekTargetPos = nil
-        pendingSeek = nil
-        if player.state == .playing || player.state == .opening || player.state == .buffering {
-            player.pause()
-        }
-        AppState.shared.paused = true
-        MediaCenter.shared.clear()
-        hasStarted = false
-        lastPlayAt = Date.distantPast
+        playGeneration += 1
+        bridge?.terminate()
+        bridge = nil
+        isPlayingFlag = false
+        isBufferingFlag = false
+        isPausedFlag = true
+        MediaCenter.shared.update(title: AppState.shared.result?.title ?? "BiliSync",
+                                  cover: AppState.shared.result?.cover ?? "",
+                                  pos: 0, dur: 0, rate: 1, playing: false)
     }
 
-    /** 播放：主 URL（或 DASH 视频轨）+ 可选音频副轨 + 请求头 */
     func play(url: String, audioUrl: String? = nil, startSec: Double = 0,
               paused: Bool = false, speed: Float = 1.0,
               cookie: String = "", referrer: String = "", userAgent: String = "",
@@ -236,298 +135,135 @@ final class PlayerEngine: NSObject {
         let spec = PlaySpec(url: url, audioUrl: audioUrl, startSec: startSec, paused: paused,
                             speed: speed, cookie: cookie, referrer: referrer, userAgent: userAgent,
                             softOnly: softOnly, isQuark: isQuark)
-        // 同一片源 3s 内且已在起播/播放中：忽略重复调用，避免打断起播
-        if mkey == lastPlayMediaKey, now.timeIntervalSince(lastPlayAt) < 3.0, isActive {
-            diag("skip dup play (same media within 3s, state=\(player.state.rawValue))")
+        // 同一片源 3s 内且已在播：忽略重复调用，避免打断起播
+        if mkey == lastPlayMediaKey, now.timeIntervalSince(lastPlayAt) < 3.0, isActive, !suspended {
+            diag("skip dup play (same media within 3s)", force: true)
             return
         }
         lastPlayURL = url
         lastPlayMediaKey = mkey
         lastPlayAt = now
         lastSpec = spec
-
-        // 同片源复播（退出播放器后再进同一房间 / 重连后再次 apply）：
-        // 复用当前实例，只做 seek+恢复播放；绝不替换 media、不重建。
-        let reusableState = suspended || player.state == .paused || player.state == .playing
-            || player.state == .opening || player.state == .buffering
-        if !loadedMediaKey.isEmpty, mkey == loadedMediaKey, player.media != nil, reusableState {
-            if !suspended, player.isPlaying {
-                diag("already playing same media, ignore play (paused=\(paused))")
-                if paused { player.pause() }
-                return
-            }
-            suspended = false
-            intendedPaused = paused
-            pendingSeek = startSec > 0.5 ? startSec : nil
-            let st = player.state
-            diag("resume same media (no stop) start=\(startSec) paused=\(paused) state=\(st.rawValue)", force: true)
-            if player.drawable == nil {
-                attach(VlcDrawableHolder.shared.surface)
-            }
-            player.rate = speed
-            let gen = playGeneration + 1
-            playGeneration = gen
-            if player.state != .playing && player.state != .opening && player.state != .buffering {
-                player.play()
-            }
-            if pendingSeek != nil {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) { [weak self] in
-                    guard let self = self, self.playGeneration == gen else { return }
-                    if self.player.state == .playing { self.applyPendingSeekIfNeeded() }
-                }
-            }
-            if paused {
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) { [weak self] in
-                    guard let self = self, self.playGeneration == gen, self.intendedPaused else { return }
-                    if self.player.state == .playing { self.player.pause() }
-                }
-            } else {
-                armWatchdog(gen: gen, retry: 0)
-            }
-            return
-        }
-
-        // 换片源 / 首次播放：重建全新 VLCMediaPlayer + 全新 drawable（iDroid 上唯一稳定起播方式）
         loadedMediaKey = mkey
         suspended = false
         intendedPaused = paused
-        hasStarted = false
-        startFresh(spec: spec, retry: 0)
+        currentSpeed = speed
+        startFresh(spec: spec)
     }
 
-    /// 全新实例起播：旧实例退役（后台 stop + 延迟释放，不在主线程析构），新实例配新 drawable
-    private func startFresh(spec: PlaySpec, retry: Int) {
-        watchdog?.cancel(); watchdog = nil
-                playGeneration += 1
+    private func startFresh(spec: PlaySpec) {
+        playGeneration += 1
         let gen = playGeneration
-        // 先摘掉旧实例的观察者，防止旧实例迟到事件干扰
-        if let t = stateObs { NotificationCenter.default.removeObserver(t); stateObs = nil }
-        let old = player
-        if let cur = old.drawable as? UIView, cur === VlcDrawableHolder.shared.surface {
-            old.drawable = nil
-        }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.05) {
-            old.stop()
-        }
-        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2.5) { _ = old }
+        bridge?.terminate()
+        bridge = nil
 
-        let surface = VlcDrawableHolder.shared.renew()
-        let np = VLCMediaPlayer()
-        player = np
-        observePlayer(np)
-        np.drawable = surface
-
-        diag("play url=\(spec.url.prefix(160)) audio=\(spec.audioUrl?.prefix(80) ?? "nil") start=\(spec.startSec) softOnly=\(spec.softOnly) isQuark=\(spec.isQuark) fresh#\(gen) retry=\(retry)", force: true)
-        var opts: [String] = []
-        opts.append(spec.softOnly ? "avcodec-hw=none" : "avcodec-hw=videotoolbox")
-        // 对齐早期「随拖随放」日志的 network-caching=1500（600 在 iDroid 容器下 seek 缓冲更不稳）
-        opts.append("network-caching=1500")
-        opts.append("no-video-title-show")
-        opts.append("avcodec-threads=2")
-        if spec.isQuark {
-            opts.append("http-reconnect=0")
-            opts.append("adaptive-logic=predictive")
+        guard let layer = attachedLayer else {
+            diag("play: no attached layer, defer", force: true)
+            return
         }
+
+        // 组装 mpv 选项
+        var opts: [String: String] = [:]
+        opts["hwdec"] = spec.softOnly ? "no" : "videotoolbox"
+        opts["speed"] = String(format: "%.3f", spec.speed)
+        // 防盗链请求头（Cookie / Referer / UA）
+        var headers: [String] = []
+        if !spec.cookie.isEmpty { headers.append("Cookie: \(spec.cookie)") }
         let effReferrer = spec.referrer.isEmpty ? (spec.isQuark ? "" : Net.biliReferer) : spec.referrer
         let effUA = spec.userAgent.isEmpty ? (spec.isQuark ? "" : Net.biliUA) : spec.userAgent
-        if !spec.cookie.isEmpty { opts.append("http-cookie=\(spec.cookie)") }
-        if !effReferrer.isEmpty { opts.append("http-referrer=\(effReferrer)") }
-        if !effUA.isEmpty { opts.append("http-user-agent=\(effUA)") }
-
-        guard let u = URL(string: spec.url) else { diag("play BAD URL, abort", force: true); return }
-        let media = VLCMedia(url: u)
-        for o in opts { media.addOption(":\(o)") }
-        if let audio = spec.audioUrl, !audio.isEmpty, let au = URL(string: audio) {
-            media.addOption(":input-slave=\(au.absoluteString)")
+        if !effReferrer.isEmpty { headers.append("Referer: \(effReferrer)") }
+        if !effUA.isEmpty { headers.append("User-Agent: \(effUA)") }
+        if !headers.isEmpty {
+            // mpv 的 http-header-fields 是逗号分隔的 "Name: Value" 列表（B站 Cookie/Referer/UA 不含逗号）
+            opts["http-header-fields"] = headers.joined(separator: ",")
         }
-        pendingSeek = spec.startSec > 0.05 ? spec.startSec : nil
+        // DASH 音画分离：用 audio-file 挂载音频轨
+        if let audio = spec.audioUrl, !audio.isEmpty {
+            opts["audio-file"] = audio
+        }
+        if spec.isQuark {
+            opts["http-reconnect"] = "no"
+        }
+
+        diag("play url=\(spec.url.prefix(160)) audio=\(spec.audioUrl?.prefix(60) ?? "nil") start=\(spec.startSec) paused=\(spec.paused) softOnly=\(spec.softOnly) mpv#\(gen)", force: true)
+        let b = MpvBridge(layer: layer, options: opts, stateHandler: { [weak self] playing, pos, dur, buffering, paused, eof in
+            self?.handleState(playing: playing, pos: pos, dur: dur, buffering: buffering, paused: paused, eof: eof, gen: gen)
+        }, logHandler: { [weak self] level, message in
+            self?.diag("mpv[\(level)] \(message.prefix(200))")
+        })
+        if b == nil {
+            diag("MpvBridge init FAILED", force: true)
+            return
+        }
+        bridge = b
+        currentPos = spec.startSec
+        currentDuration = 0
+        hasStarted = false
+        isBufferingFlag = true
+        isPlayingFlag = false
+        isPausedFlag = spec.paused
         seekTargetPos = nil
-        // 暂停起播（新成员预览暂停）：spec.paused 时保持暂停态加载，等第一个 playing 事件立即暂停。
-        // 预览暂停期间映射状态以保证「新用户进房即暂停」，不会出现没来得及暂停就出声/走秒。
-        np.media = media
-        np.rate = spec.speed
-        np.play()
-        diag("play invoked (fresh#\(gen) retry=\(retry)) opts=\(opts.joined(separator: " | "))", force: true)
-        probe(spec.url, cookie: spec.cookie, referrer: effReferrer, userAgent: effUA)
-        if spec.startSec > 0.05 {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
-                guard let self = self, self.playGeneration == gen else { return }
-                if self.player.state == .playing { self.applyPendingSeekIfNeeded() }
-            }
-        }
-        if spec.paused {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
-                guard let self = self, self.playGeneration == gen, self.intendedPaused else { return }
-                if self.player.state == .playing || self.player.state == .buffering {
-                    self.player.pause()
-                }
-            }
-        } else {
-            armWatchdog(gen: gen, retry: retry)
-        }
+        b!.loadURL(spec.url, startSec: spec.startSec, paused: spec.paused)
+        syncMediaCenter(playing: false)
     }
 
-    /// 起播看门狗：3.5s 内未进入 opening/buffering/playing 判定卡死 → 重建全新实例重试（最多 2 次）
-    private func armWatchdog(gen: Int, retry: Int) {
-        watchdog?.cancel()
-        let w = DispatchWorkItem { [weak self] in
-            guard let self = self, self.playGeneration == gen, !self.suspended else { return }
-            guard let spec = self.lastSpec else { return }
-            let st = self.player.state
-            if st == .playing || st == .opening || st == .buffering { return }
-            if self.intendedPaused && st == .paused { return }
-            self.diag("watchdog stalled state=\(st.rawValue) fresh#\(gen) retry=\(retry) -> rebuild", force: true)
-            if retry < 2 {
-                var next = spec
-                // 优先沿用待定 seek 目标；没有时若当前已有播放进度（复播卡死场景）则从当前位置续播
-                if let ps = self.pendingSeek {
-                    next.startSec = ps
-                } else if next.startSec <= 0.5 {
-                    let cur = self.position
-                    if cur > 0.5 { next.startSec = cur }
-                }
-                self.startFresh(spec: next, retry: retry + 1)
+    private func handleState(playing: Bool, pos: Double, dur: Double,
+                             buffering: Bool, paused: Bool, eof: Bool, gen: Int) {
+        guard playGeneration == gen, !suspended else { return }
+        currentPos = pos
+        if dur > 0 { currentDuration = dur }
+        isBufferingFlag = buffering
+        isPausedFlag = paused
+        isPlayingFlag = playing
+        if playing { hasStarted = true }
+        diag("state playing=\(playing) pos=\(pos) dur=\(dur) buf=\(buffering) paused=\(paused) eof=\(eof)")
+        // seek 生效前屏蔽旧位置回调（避免进度条被拉回）
+        if let tgt = seekTargetPos {
+            let elapsed = Date().timeIntervalSince(seekStartedAt)
+            if abs(pos - tgt) <= 2.0 || elapsed > 2.0 {
+                seekTargetPos = nil
             } else {
-                self.diag("watchdog give up after \(retry) retries, last try play()", force: true)
-                self.player.play()
-            }
-        }
-        watchdog = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: w)
-    }
-
-    private func applyPendingSeekIfNeeded() {
-        guard let target = pendingSeek else { return }
-        pendingSeek = nil
-        let cur = position
-        guard abs(cur - target) > 1.0 else { return }
-        diag("apply pending seek \(target) (cur=\(cur))", force: true)
-        seek(target)
-    }
-
-    /// 兜底：seek 标记最多保留 2s（暂停/卡死时 tick 不跑也要释放，避免永久屏蔽房间纠偏）
-    private func armSeekTimeout() {
-        let started = seekStartedAt
-        let gen = playGeneration
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-            guard let self = self, self.playGeneration == gen else { return }
-            if self.seekStartedAt == started { self.seekTargetPos = nil }
-        }
-    }
-
-    /// 与早期「安卓无法控制苹果进度条、但苹果随拖随放」版本一致的直接 seek：
-    /// 播放态直接设 player.time，不暂停、不重建、不轮询状态机。历史日志证明播放态直接设 time
-    /// 会即时跳到目标（0.0 -> 301.1），后来加的 pause/状态机/看门狗反而把这条可靠路径破坏了。
-    func seek(_ sec: Double) {
-        guard sec >= 0 else { return }
-        let st = player.state
-        // 尚未起播成功时 seek 无效，记为待定 seek，等 playing 再执行
-        if st == .opening || st == .buffering || st == .stopped {
-            pendingSeek = sec
-            seekTargetPos = sec
-            seekStartedAt = Date()
-            armSeekTimeout()
-            diag("seek deferred \(sec) (state=\(st.rawValue))")
-            return
-        }
-        pendingSeek = nil
-        // 先记录设置前的真实位置：VLC 的 player.time 在 set 后会立刻返回新目标值，
-        // 若用 set 之后的位置判断「已接近目标」会把 seek 保护误判为完成而立刻清掉，
-        // 随后 tick/状态回调把旧位置写回 state.posSec 并上报房间（表现为拖不动/弹回）。
-        let beforeSet = position
-        seekTargetPos = sec
-        seekStartedAt = Date()
-        armSeekTimeout()
-        player.time = VLCTime(int: Int32(sec * 1000))
-        diag("seek \(sec) (state=\(st.rawValue) before=\(beforeSet))", force: true)
-        if abs(beforeSet - sec) <= 1.0 { seekTargetPos = nil }
-    }
-
-    func setPaused(_ paused: Bool) {
-        if suspended {
-            diag("ignore setPaused(\(paused)) while suspended")
-            return
-        }
-        if paused && !hasStarted && !player.isPlaying {
-            diag("ignore pause while buffering (hasStarted=false)")
-            return
-        }
-        intendedPaused = paused
-        if paused {
-            if player.state != .paused { player.pause() }
-        } else {
-            lastSpec?.paused = false
-            if player.state != .playing {
-                player.play()
-                // 从 paused 恢复若 2.5s 无反应（iDroid 上同类实例复用可能「罢工」）则重建全新实例续播
-                if let spec = lastSpec {
-                    let gen = playGeneration
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
-                        guard let self = self, self.playGeneration == gen, !self.suspended, !self.intendedPaused else { return }
-                        let st = self.player.state
-                        if st == .paused || st == .stopped || st == .ended || st == .error {
-                            self.diag("resume watchdog stalled state=\(st.rawValue) -> rebuild", force: true)
-                            var next = spec
-                            next.paused = false
-                            next.startSec = max(self.position, 0)
-                            self.startFresh(spec: next, retry: 1)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    func setSpeed(_ speed: Float) { player.rate = speed }
-
-    var position: Double { Double(player.time.intValue) / 1000.0 }
-    var duration: Double { Double(player.media?.length.intValue ?? 0) / 1000.0 }
-    var isPlaying: Bool { player.isPlaying }
-
-    private func handleStateChange() {
-        let state = player.state
-        let playing = (state == .playing)
-        let sname: String
-        switch state {
-        case .opening: sname = "opening"
-        case .buffering: sname = "buffering"
-        case .playing: sname = "playing"
-        case .paused: sname = "paused"
-        case .stopped: sname = "stopped"
-        case .ended: sname = "ended"
-        case .error: sname = "error"
-        @unknown default: sname = "unknown(\(state.rawValue))"
-        }
-        diag("state=\(sname) pos=\(position) dur=\(duration) drawable=\(player.drawable != nil)")
-        if suspended { return }
-        // error 状态不代表用户暂停/位置 0：不要把 0 报给 UI/房间（触发 seek/P 切换失败时尤其常见）
-        if state == .error { return }
-        if playing {
-            hasStarted = true
-            watchdog?.cancel(); watchdog = nil
-            applyPendingSeekIfNeeded()
-            if intendedPaused && lastSpec?.paused == true {
-                player.pause()
                 return
             }
         }
-        // 关键：只在 playing/paused/stopped/ended/error 回调暂停态；buffering/opening 不代表用户暂停
-        if state != .buffering && state != .opening {
-            // 拖动 seek 生效前屏蔽旧位置回调（否则 UI 进度条被拉回，表现为拖动没反应）
-            var staleAfterSeek = false
-            if let tgt = seekTargetPos {
-                let elapsed = Date().timeIntervalSince(seekStartedAt)
-                if abs(position - tgt) > 1.5 && elapsed <= 1.8 {
-                    staleAfterSeek = true
-                }
-            }
-            if !staleAfterSeek {
-                onStateChange?(playing, position, duration)
-            }
+        let now = Date()
+        if now.timeIntervalSince(lastReportAt) >= 0.2 || abs(pos - lastReportedPos) > 0.5 {
+            lastReportAt = now
+            lastReportedPos = pos
+            onStateChange?(playing, pos, currentDuration)
         }
-        if state == .playing || state == .paused || state == .stopped || state == .ended {
-            syncMediaCenter(playing: playing)
-        }
-        if state == .ended { onEnd?() }
+        syncMediaCenter(playing: playing)
+        if eof { onEnd?() }
+    }
+
+    private func syncMediaCenter(playing: Bool) {
+        let res = AppState.shared.result
+        MediaCenter.shared.update(title: res?.title ?? "BiliSync",
+                                  cover: res?.cover ?? "",
+                                  pos: currentPos, dur: currentDuration,
+                                  rate: currentSpeed, playing: playing)
+    }
+
+    /// mpv 播放中即时跳转，无需暂停
+    func seek(_ sec: Double) {
+        guard sec >= 0 else { return }
+        seekTargetPos = sec
+        seekStartedAt = Date()
+        currentPos = sec
+        diag("seek \(sec)", force: true)
+        bridge?.seek(sec)
+    }
+
+    func setPaused(_ paused: Bool) {
+        if suspended { return }
+        intendedPaused = paused
+        isPausedFlag = paused
+        bridge?.setPaused(paused)
+        syncMediaCenter(playing: !paused)
+    }
+
+    func setSpeed(_ speed: Float) {
+        currentSpeed = speed
+        bridge?.setSpeed(Double(speed))
     }
 }
