@@ -93,13 +93,12 @@ struct HomeView: View {
                 // 房间码输入
                 HStack(spacing: 8) {
                     Text(Theme.sym("number")).foregroundColor(Theme.text3)
-                    TextField("输入房间码", text: $roomCode)
+                    TextField("粘贴链接 / 输入房间码", text: $roomCode)
                         .foregroundColor(Theme.text1)
                         .focused($focusedField, equals: .roomCode)
-                        .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
-                        .onSubmit { focusedField = nil; joinByCode() }
-                    Button("加入") { focusedField = nil; joinByCode() }
+                        .onSubmit { focusedField = nil; applyInviteText(roomCode) }
+                    Button("加入") { focusedField = nil; applyInviteText(roomCode) }
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(roomCode.isEmpty ? Theme.text3 : Theme.text1)
                         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -333,6 +332,32 @@ struct HomeView: View {
         }
     }
 
+    /// 对齐安卓 applyInviteText：粘贴文本智能识别 bilisync:// 邀请链接 / B站链接 / 纯房间码
+    func applyInviteText(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        // 1) bilisync://join?room=...&bvid=...&page=...（可能夹在分享文案中）
+        if let range = text.range(of: "bilisync://join?"),
+           let comps = URLComponents(string: String(text[range.lowerBound...].prefix { !$0.isWhitespace })),
+           let items = comps.queryItems {
+            var q: [String: String] = [:]
+            for it in items { q[it.name] = it.value ?? "" }
+            let room = q["room"] ?? ""
+            let bvid = q["bvid"] ?? ""
+            let page = Int(q["page"] ?? "1") ?? 1
+            handleInvite(room: room, bvid: bvid.isEmpty ? nil : bvid, page: page)
+            return
+        }
+        // 2) B 站链接 / BV 号 / 分享文案：解析即自动建房进房播放（对齐安卓 createRoomFromRawInput）
+        if !BiliParser.extractBvidOrEmpty(text).isEmpty {
+            urlText = text
+            parseAndPlay()
+            return
+        }
+        // 3) 纯房间码
+        joinByCode(code: text)
+    }
+
     func handleInvite(room: String, bvid: String?, page: Int) {
         focusedField = nil
         BiliSyncApp.dismissKeyboard()
@@ -340,9 +365,32 @@ struct HomeView: View {
         tab = 0
         LocalStore.shared.addJoinedRoom(room)
         joined = LocalStore.shared.joinedRooms()
-        sync.connect(room: room)
         if let b = bvid, !b.isEmpty, !b.hasPrefix("quark|") {
-            sync.followRemoteFile(b)
+            // 邀请链接带 BV：直接解析并作为该房间房主播放、下发直链（对齐安卓 startJoin）
+            parsing = true
+            DispatchQueue.global(qos: .utility).async {
+                do {
+                    let res = try BiliParser.parse(b, pageIndex: page, qn: self.state.currentQn,
+                                                   cookie: self.state.biliCookie,
+                                                   maxAllowedQn: BiliQuality.maxQn(loggedIn: self.state.isLoggedIn, isVip: self.state.isVip))
+                    DispatchQueue.main.async {
+                        self.parsing = false
+                        self.sync.connect(room: room, fileId: res.roomFileId, durationSec: Double(res.durationSec))
+                        self.sync.publish(res)
+                        self.saveRoom(room, res)
+                    }
+                } catch {
+                    DispatchQueue.main.async {
+                        self.parsing = false
+                        self.sync.connect(room: room)
+                        self.state.toast("邀请片源解析失败：\(error.localizedDescription)")
+                    }
+                }
+            }
+        } else {
+            // 仅房间号或夸克私有片源：进房等待/跟随房主下发直链
+            sync.connect(room: room)
+            state.toast("已加入房间 \(room)，等待房主发布片源…")
         }
     }
 

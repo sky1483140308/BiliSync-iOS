@@ -139,8 +139,7 @@ struct PlayerView: View {
             // 暂停时中央大播放键（Apple 播放器风格）
             if state.paused && controlsVisible && !state.waitingForSource {
                 Button { togglePause() } label: {
-                    Text(Theme.sym("play.fill")).font(.system(size: 30, weight: .bold))
-                        .foregroundColor(.white)
+                    IconView(icon: .play, size: 32)
                         .frame(width: 64, height: 64)
                         .background(Color.black.opacity(0.45))
                         .clipShape(Circle())
@@ -165,18 +164,18 @@ struct PlayerView: View {
 
     private func topBar(landscape: Bool) -> some View {
         HStack(spacing: 8) {
-            glassBtn(Theme.sym("chevron.left"), size: 18) { closePlayer() }
+            iconBtn(.back) { closePlayer() }
             Text(state.result?.title ?? "BiliSync")
                 .font(.system(size: 14, weight: .semibold)).foregroundColor(.white).lineLimit(1)
             Spacer(minLength: 4)
             if !state.currentRoom.isEmpty {
-                pillBtn(Theme.sym("square.and.arrow.up")) { showInvite = true }
+                iconBtn(.share) { showInvite = true }
             }
-            pillBtn(Theme.sym("bubble.left.and.bubble.right"), active: showChatOverlay) {
+            iconBtn(.chat, active: showChatOverlay) {
                 withAnimation { showChatOverlay.toggle() }
             }
-            pillBtn(BiliQuality.name(state.result?.quality ?? state.currentQn)) { showQuality = true }
-            glassBtn(Theme.sym("ellipsis"), size: 16) { showMore = true }
+            iconBtn(.quality) { showQuality = true }
+            iconBtn(.more) { showMore = true }
         }
         .padding(.horizontal, 12).padding(.top, 8)
         .background(LinearGradient(colors: [Color.black.opacity(0.72), Color.black.opacity(0)],
@@ -207,19 +206,20 @@ struct PlayerView: View {
                     .foregroundColor(.white.opacity(0.92)).frame(width: 44)
             }
             HStack(spacing: 6) {
-                glassBtn(Theme.sym("backward.fill"), size: 14) { PlayerEngine.shared.seek(state.posSec - 10); sync.reportState(true) }
-                glassBtn(state.paused ? Theme.sym("play.fill") : Theme.sym("pause.fill"), size: 18) { togglePause() }
-                glassBtn(Theme.sym("forward.fill"), size: 14) { PlayerEngine.shared.seek(state.posSec + 10); sync.reportState(true) }
+                iconBtn(.backward) { PlayerEngine.shared.seek(state.posSec - 10); sync.reportState(true) }
+                iconBtn(state.paused ? .play : .pause, size: 20) { togglePause() }
+                iconBtn(.forward) { PlayerEngine.shared.seek(state.posSec + 10); sync.reportState(true) }
                 Spacer(minLength: 2)
-                pillBtn("换源") { showSwitch = true }
-                pillBtn("\(fmtSpeed(state.userSpeed))x") { cycleSpeed() }
+                iconBtn(.switchSource) { showSwitch = true }
+                iconBtn(.speed) { cycleSpeed() }
+                // 弹幕保留文字「弹」指示（用户要求除弹幕外全部图标化）
                 pillBtn(Theme.sym(state.danmakuOn ? "captions.bubble.fill" : "captions.bubble"), active: state.danmakuOn) {
                     state.danmakuOn.toggle()
                 }
                 if !state.currentRoom.isEmpty {
-                    pillBtn("同步", accent: true) { sync.syncProgressToRoom() }
+                    iconBtn(.sync, accent: true) { sync.syncProgressToRoom() }
                 }
-                pillBtn(landscape ? "竖屏" : "全屏") {
+                iconBtn(landscape ? .portrait : .fullscreen) {
                     requestOrientation(landscape: !landscape)
                     revealControls()
                 }
@@ -228,6 +228,17 @@ struct PlayerView: View {
         .padding(.horizontal, 12).padding(.bottom, 10)
         .background(LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.78)],
                                    startPoint: .top, endPoint: .bottom))
+    }
+
+    /// 苹果播放器风格圆形毛玻璃图标按钮（除弹幕外全部功能键统一用矢量图标）
+    private func iconBtn(_ icon: PlayerIcon, size: CGFloat = 18, active: Bool = true,
+                         accent: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            IconView(icon: icon, size: size, color: accent ? .white : (active ? .white : Color.white.opacity(0.55)))
+                .frame(width: 36, height: 36)
+                .background(accent ? Theme.accent.opacity(0.85) : Color.white.opacity(active ? 0.18 : 0.10))
+                .clipShape(Circle())
+        }
     }
 
     private func glassBtn(_ label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
