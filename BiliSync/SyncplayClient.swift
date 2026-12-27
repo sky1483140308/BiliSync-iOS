@@ -35,6 +35,9 @@ final class SyncplayClient {
 
     private var fd: Int32 = -1
     private let running = AtomicBool(false)
+    private let stopped = AtomicBool(false)
+    private var connGen = 0
+    private let connGenLock = NSLock()
     @Volatile private var logged = false
     private var fileIdentity: String = ""
     private var fileDuration: Double = 0
@@ -86,16 +89,30 @@ final class SyncplayClient {
         fileIdentity = fileId
         fileDuration = durationSec
         if running.value { return }
+        stopped.value = false
         running.value = true
         queue.async { [weak self] in self?.runLoop() }
     }
 
     func stop() {
+        stopped.value = true
         running.value = false
+        bumpConnGen()
+        clearOutLines()
         pendingDirectLinkJson = nil
         if fd >= 0 { Darwin.close(fd); fd = -1 }
         logged = false
         DispatchQueue.main.async { [weak self] in self?.callbacks?.onConnection(false) }
+    }
+
+    private func bumpConnGen() -> Int {
+        connGenLock.lock(); connGen += 1; let v = connGen; connGenLock.unlock(); return v
+    }
+    private func currentConnGen() -> Int {
+        connGenLock.lock(); let v = connGen; connGenLock.unlock(); return v
+    }
+    private func clearOutLines() {
+        outLock.lock(); outLines.removeAll(); outLock.unlock()
     }
 
     func setFile(_ fileId: String, durationSec: Double = 0) {
@@ -205,26 +222,47 @@ final class SyncplayClient {
     // MARK: - 连接与读写循环
 
     private func runLoop() {
+        var failStreak = 0
+        while running.value && !stopped.value {
+            let ok = connectOnce()
+            logged = false
+            if fd >= 0 { Darwin.close(fd); fd = -1 }
+            bumpConnGen()
+            clearOutLines()
+            if stopped.value || !running.value { break }
+            failStreak = ok ? 1 : failStreak + 1
+            status("同步连接已断开，自动重连中（当前片源保持不变）…")
+            DispatchQueue.main.async { [weak self] in self?.callbacks?.onConnection(false) }
+            Thread.sleep(forTimeInterval: failStreak >= 3 ? 4.0 : 1.5)
+        }
+        logged = false
+        running.value = false
+        bumpConnGen()
+        if fd >= 0 { Darwin.close(fd); fd = -1 }
+        DispatchQueue.main.async { [weak self] in self?.callbacks?.onConnection(false) }
+    }
+
+    /** 单次连接会话：返回本次是否收到过服务端数据（用于重连退避） */
+    private func connectOnce() -> Bool {
         status("连接 \(host):\(port) ...")
         var addr = sockaddr_in()
         addr.sin_family = sa_family_t(AF_INET)
         addr.sin_port = UInt16(port).bigEndian
         let inet = host.withCString { inet_pton(AF_INET, $0, &addr.sin_addr) }
         if inet != 1 {
-            // 尝试 DNS 解析
             var hints = addrinfo()
             hints.ai_family = AF_INET
             hints.ai_socktype = SOCK_STREAM
             var res: UnsafeMutablePointer<addrinfo>?
             let gai = getaddrinfo(host, String(port), &hints, &res)
-            if gai != 0 || res == nil { status("连接失败：无法解析 \(host)"); finish(); return }
+            if gai != 0 || res == nil { status("连接失败：无法解析 \(host)"); return false }
             if let ai = res?.pointee.ai_addr {
                 addr = ai.withMemoryRebound(to: sockaddr_in.self, capacity: 1) { $0.pointee }
             }
             freeaddrinfo(res)
         }
         let s = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-        guard s >= 0 else { status("连接失败：无法创建 socket"); finish(); return }
+        guard s >= 0 else { status("连接失败：无法创建 socket"); return false }
         // P1：非阻塞 connect + 5 秒超时，避免服务器不可达时长期卡住且无提示
         let flags = Darwin.fcntl(s, F_GETFL)
         _ = Darwin.fcntl(s, F_SETFL, flags | O_NONBLOCK)
@@ -237,17 +275,14 @@ final class SyncplayClient {
             if errno != EINPROGRESS && errno != EALREADY {
                 Darwin.close(s)
                 status("连接失败：\(host):\(port)（\(String(cString: strerror(errno)))）")
-                finish()
-                return
+                return false
             }
-            // 等待 socket 可写（连接完成或失败），最多 5 秒
             var pfd = pollfd(fd: s, events: Int16(POLLOUT), revents: 0)
             let ready = withUnsafeMutablePointer(to: &pfd) { Darwin.poll($0, 1, 5000) }
             if ready <= 0 {
                 Darwin.close(s)
                 status("连接超时（5 秒）：\(host):\(port)，请检查服务器地址与网络")
-                finish()
-                return
+                return false
             }
             var soErr: Int32 = 0
             var soErrLen = socklen_t(MemoryLayout<Int32>.size)
@@ -258,18 +293,18 @@ final class SyncplayClient {
                 Darwin.close(s)
                 let why = soErr != 0 ? String(cString: strerror(soErr)) : "未知错误"
                 status("连接失败：\(host):\(port)（\(why)）")
-                finish()
-                return
+                return false
             }
         }
         _ = Darwin.fcntl(s, F_SETFL, flags)
         fd = s
+        let gen = bumpConnGen()
         status("已连接，进入房间 \(room)")
 
         // TX 线程
         sendQueue.async { [weak self] in
             guard let self = self else { return }
-            while self.running.value && self.fd >= 0 {
+            while self.running.value && !self.stopped.value && self.currentConnGen() == gen && self.fd >= 0 {
                 let line = self.nextSendLine()
                 if line.isEmpty { Thread.sleep(forTimeInterval: 0.05); continue }
                 let data = Array((line + "\r\n").utf8)
@@ -283,20 +318,14 @@ final class SyncplayClient {
         sendHello()
         status("已连接，进入房间 \(room)")
 
-        // 心跳线程
-        queue.async { [weak self] in
-            while let self = self, self.running.value {
-                Thread.sleep(forTimeInterval: 1.0)
-                if self.logged { self.sendStateNow() }
-            }
-        }
-
         // RX 行读取
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 4096)
-        while running.value && fd >= 0 {
+        var gotData = false
+        while running.value && !stopped.value && currentConnGen() == gen && fd >= 0 {
             let n = Darwin.recv(fd, &chunk, chunk.count, 0)
             if n <= 0 { break }
+            gotData = true
             buffer.append(contentsOf: chunk[0..<n])
             while let nl = buffer.firstIndex(of: 10) {
                 var lineData = Data(buffer[..<nl])
@@ -311,14 +340,7 @@ final class SyncplayClient {
             }
         }
         status("连接已断开 rx=\(rxCount) txState=\(txStateCount)")
-        finish()
-    }
-
-    private func finish() {
-        logged = false
-        running.value = false
-        if fd >= 0 { Darwin.close(fd); fd = -1 }
-        DispatchQueue.main.async { [weak self] in self?.callbacks?.onConnection(false) }
+        return gotData
     }
 
     // 发送队列（串行锁保护）

@@ -41,6 +41,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var lastLocalPublishFile = ""
     private var lastSourceSwitchAt = Date.distantPast
     private var lastSourceSwitchFile = ""
+    // 房间无在线片源时的本机回退片源（只有 List 确认房间空才使用，绝不先于房间当前片源上报/播放）
+    private var fallbackFileId = ""
+    private var fallbackPosSec: Double = -1
+    private var fallbackTried = false
 
     /// 本地播放/暂停/拖动/±10s 操作后调用：短时间内忽略远端状态覆盖（对齐安卓 lastLocalActionAt）
     func noteLocalAction() {
@@ -66,6 +70,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 进新房间重置房间进度与跟随/应用幂等记忆，避免跨房间串用旧进度/旧片源
         state.pendingRoomPos = -1
         state.pendingRoomPaused = false
+        fallbackFileId = ""
+        fallbackPosSec = -1
+        fallbackTried = false
+        lastSourceSwitchAt = Date.distantPast
+        lastSourceSwitchFile = ""
         appliedRemoteLinkFor = ""
         lastAppliedFileId = ""
         lastAppliedMediaKey = ""
@@ -95,6 +104,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         let invite = "bilisync://join?room=\(room)"
         UIPasteboard.general.string = invite
         state.toast("已加入房间 \(room)，邀请链接已自动复制到剪贴板")
+    }
+
+    /// 进入房间时登记「本房间上次保存的片源」：仅当房间 List 没有任何在线片源时才回退使用，
+    /// 绝不早于房间当前片源 Set.file 上报（否则会把旧片源写回服务端/覆盖房间正在播的新片源）
+    func setRoomFallback(fileId: String, posSec: Double = -1) {
+        fallbackFileId = fileId
+        fallbackPosSec = posSec
+        fallbackTried = false
     }
 
     func disconnect() {
@@ -315,6 +332,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     func onRoomListWithoutFile() {
         state.roomListWithoutFile = true
         state.pendingRoomFileId = ""
+        // 房间当前没有任何在线片源：才回退到本房间上次保存的片源恢复播放（作为新发布者上报 Set.file）
+        if !fallbackTried, !fallbackFileId.isEmpty {
+            fallbackTried = true
+            SyncplayClient.sdiag("room list empty -> restore local fallback file=\(fallbackFileId) pos=\(fallbackPosSec)")
+            if fallbackPosSec >= 0 { state.pendingRoomPos = fallbackPosSec }
+            followRemoteFile(fallbackFileId)
+            return
+        }
         // 空房间等待提示：对同一房间去重，避免每轮 List 重复弹出；首页同步状态区也保留持久等待态
         if state.currentRoom.isEmpty || lastWaitToastRoom != state.currentRoom {
             lastWaitToastRoom = state.currentRoom
@@ -416,17 +441,20 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         if !hasSyncedRoomState && Date().timeIntervalSince(connectAt) < 2.5 {
             return nil
         }
-        // 本地拖动 seek 进行中：上报目标位置并带 doSeek，让房间跟着走、且不把进度条拉回
+        // 本地拖动 seek 进行中：上报目标位置，但 doSeek 必须恒为 false！
+        // doSeek 只在用户操作瞬间由 reportState(true) 显式发一次；若这里返回 true，
+        // 每收到一条房间 State 回显、以及每秒心跳都会带 doSeek=true 再次广播，
+        // 安卓端会把它当成持续拖动指令疯狂 seek（进度条乱跳、无法播放）。
         if let t = PlayerEngine.shared.seekingTarget {
-            return (t, state.paused, true)
+            return (t, state.paused, false)
         }
         if PlayerEngine.shared.hasStarted || PlayerEngine.shared.isPlaying {
-            return (state.posSec, state.paused, state.seekingByUser)
+            return (state.posSec, state.paused, false)
         }
         // 起播缓冲期：本机明确处于播放 intent 时上报期望状态，避免房间一直停留在 paused@0、
         // 反复下发暂停把刚点播放的 VLC 掐死（对齐安卓 applyResult 后 reportLocal(false)）
         if !state.paused && state.result != nil {
-            return (state.posSec, false, state.seekingByUser)
+            return (state.posSec, false, false)
         }
         return nil
     }

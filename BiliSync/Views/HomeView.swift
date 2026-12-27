@@ -307,15 +307,11 @@ struct HomeView: View {
         joined = LocalStore.shared.joinedRooms()
         let saved = LocalStore.shared.roomSource(code)
         sync.connect(room: code)
-        if let src = saved, !src.bvid.hasPrefix("quark|"), !src.bvid.isEmpty {
-            // 旧记录可能是裸 BV 号：不要直接 Set.file（会把房间片源改成非标准格式），
-            // 交给 followRemoteFile 解析后用标准 bili|bvid|cid 重新上报
-            if src.bvid.contains("|") {
-                sync.setFile(src.bvid, durationSec: Double(src.durMs) / 1000.0)
-            }
-            sync.followRemoteFile(src.bvid)
-        } else if let src = saved, src.bvid.hasPrefix("quark|") {
-            sync.restoreQuarkAsPublisher(fileId: src.bvid, resumeMs: src.posMs)
+        // 进房先以房间当前的 List/Set 片源为准（不再先把上次保存的旧片源 Set.file/播放出去，
+        // 否则会把旧片源重新写进房间，且新源在服务端用户表里残留导致新用户拿到最老的片源）；
+        // 仅当房间确实没有在线片源时由 onRoomListWithoutFile 回退到本房间上次保存的片源
+        if let src = saved, !src.bvid.isEmpty {
+            sync.setRoomFallback(fileId: src.bvid, posSec: src.posMs > 0 ? Double(src.posMs) / 1000.0 : -1)
         }
     }
 
@@ -326,13 +322,9 @@ struct HomeView: View {
         LocalStore.shared.addJoinedRoom(r.code, title: r.title)
         joined = LocalStore.shared.joinedRooms()
         sync.connect(room: r.code)
-        if r.bvid.hasPrefix("quark|") {
-            sync.restoreQuarkAsPublisher(fileId: r.bvid, resumeMs: r.posMs)
-        } else if !r.bvid.isEmpty {
-            if r.bvid.contains("|") {
-                sync.setFile(r.bvid, durationSec: Double(r.durMs) / 1000.0)
-            }
-            sync.followRemoteFile(r.bvid)
+        // 同样以房间当前片源为准，本机记录仅作空房间回退
+        if !r.bvid.isEmpty {
+            sync.setRoomFallback(fileId: r.bvid, posSec: r.posMs > 0 ? Double(r.posMs) / 1000.0 : -1)
         }
     }
 
@@ -369,31 +361,13 @@ struct HomeView: View {
         tab = 0
         LocalStore.shared.addJoinedRoom(room)
         joined = LocalStore.shared.joinedRooms()
-        if let b = bvid, !b.isEmpty, !b.hasPrefix("quark|") {
-            // 邀请链接带 BV：直接解析并作为该房间房主播放、下发直链（对齐安卓 startJoin）
-            parsing = true
-            DispatchQueue.global(qos: .utility).async {
-                do {
-                    let res = try BiliParser.parse(b, pageIndex: page, qn: self.state.currentQn,
-                                                   cookie: self.state.biliCookie,
-                                                   maxAllowedQn: BiliQuality.maxQn(loggedIn: self.state.isLoggedIn, isVip: self.state.isVip))
-                    DispatchQueue.main.async {
-                        self.parsing = false
-                        self.sync.connect(room: room, fileId: res.roomFileId, durationSec: Double(res.durationSec))
-                        self.sync.publish(res)
-                        self.saveRoom(room, res)
-                    }
-                } catch {
-                    DispatchQueue.main.async {
-                        self.parsing = false
-                        self.sync.connect(room: room)
-                        self.state.toast("邀请片源解析失败：\(error.localizedDescription)")
-                    }
-                }
-            }
-        } else {
-            // 仅房间号或夸克私有片源：进房等待/跟随房主下发直链
-            sync.connect(room: room)
+        // 邀请链接带 bvid 也不再直接解析并发布：进房后以房间当前在线的片源(List/Set)为准，
+        // 否则邀请里的旧片源会被重新 Set.file/播放，覆盖房间里已经切换的新片源，
+        // 导致房间出现「旧链接/新链接并存」以及新用户仍停在最老片源。
+        // 邀请携带的 bvid 仅作为「房间为空」时的回退片源。
+        sync.connect(room: room)
+        if let b = bvid, !b.isEmpty {
+            sync.setRoomFallback(fileId: b, posSec: -1)
         }
     }
 
