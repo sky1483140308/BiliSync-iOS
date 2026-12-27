@@ -22,6 +22,8 @@ struct PlayerView: View {
     @State private var showQuark = false
     @State private var showInvite = false
     @State private var showDanmaku = false
+    // 顶部右侧「选集 P」右侧半透明悬浮框（可上下滑动选 P）
+    @State private var showParts = false
     @State private var seekValue: Double = 0
     @State private var dragging = false
     // 拖动结束后的短暂保护窗口：期间不让 tick/房间同步把 seekValue 拉回旧位置（修复播放中拖动「没反应」）
@@ -49,6 +51,10 @@ struct PlayerView: View {
                 // 齿轮设置：右侧弹出浮层（不再整页 bottom sheet 全屏弹出）
                 if showMore {
                     settingsPanel(size: geo.size, safeTop: safeTop)
+                }
+                // 分 P 选择：顶部右侧按钮点开 → 右侧半透明悬浮框（上下滑动选集）
+                if showParts {
+                    partsPanel(size: geo.size, safeTop: safeTop)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -341,6 +347,19 @@ struct PlayerView: View {
                     .background(Color.white.opacity(0.28)).cornerRadius(14)
                 }
             }
+            // 分P：顶部右侧入口，点开为右侧半透明悬浮框（上下滑动选集；当前 P 高亮）
+            if let r = res, !r.isQuark, r.pages.count > 1 {
+                Button {
+                    hideWork?.cancel()
+                    withAnimation(.easeInOut(duration: 0.18)) { showParts.toggle() }
+                } label: {
+                    Text("P\(r.currentP)/\(r.pages.count)")
+                        .font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
+                        .padding(.horizontal, 9).padding(.vertical, 5)
+                        .background(showParts ? Theme.accent.opacity(0.9) : Color.white.opacity(0.28))
+                        .cornerRadius(12)
+                }
+            }
             // 画质文字
             Button { showQuality = true } label: {
                 Text(qualityText).font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
@@ -552,6 +571,107 @@ struct PlayerView: View {
         PlayerEngine.shared.setSpeed(speed)
         sync.sendSpeed(speed)
         state.toast("倍速 \(fmtSpeed(speed))x" + (state.currentRoom.isEmpty ? "" : "（已同步房间）"))
+    }
+
+    // MARK: - 分P选择：右侧半透明悬浮框（可上下滑动）
+
+    private func partsPanel(size: CGSize, safeTop: CGFloat) -> some View {
+        let panelW = min(290, size.width - 64)
+        let panelMaxH = min(size.height - safeTop - 36, 460)
+        let res = state.result
+        let cur = res?.currentP ?? 1
+        let total = res?.pages.count ?? 0
+        return ZStack(alignment: .trailing) {
+            // 半透明遮罩：点空白收起（不退出播放器）
+            Color.black.opacity(0.28).ignoresSafeArea()
+                .onTapGesture { closePartsPanel() }
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Text("选集 \(cur)/\(total)")
+                        .font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                    Spacer()
+                    Button { closePartsPanel() } label: {
+                        Text("关闭").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                Divider().background(Color.white.opacity(0.10))
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: true) {
+                        LazyVStack(spacing: 0) {
+                            ForEach(res?.pages ?? [], id: \.page) { p in
+                                partsRow(p, current: cur)
+                                    .id(p.page)
+                            }
+                        }
+                    }
+                    .onAppear {
+                        DispatchQueue.main.async { proxy.scrollTo(cur, anchor: .center) }
+                    }
+                }
+            }
+            .frame(width: panelW)
+            .frame(maxHeight: panelMaxH, alignment: .top)
+            // 半透明悬浮框：深色半透明底 + 细描边，可透出下方画面
+            .background(
+                RoundedRectangle(cornerRadius: 18)
+                    .fill(Color(red: 0.09, green: 0.08, blue: 0.13).opacity(0.76))
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 18)
+                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .shadow(color: Color.black.opacity(0.45), radius: 16, x: -4, y: 2)
+            .padding(.trailing, 10)
+            .padding(.top, safeTop + 8)
+            .padding(.bottom, 8)
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+    }
+
+    private func partsRow(_ p: BiliPage, current: Int) -> some View {
+        let on = p.page == current
+        return Button {
+            closePartsPanel()
+            if !on { switchPage(p.page) }
+        } label: {
+            HStack(spacing: 8) {
+                Text("P\(p.page)")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(on ? Theme.accent : Color.white.opacity(0.65))
+                    .frame(minWidth: 26, alignment: .leading)
+                Text(p.part.isEmpty ? "第 \(p.page) P" : p.part)
+                    .font(.system(size: 13, weight: on ? .semibold : .regular))
+                    .foregroundColor(on ? .white : Color.white.opacity(0.86))
+                    .lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength: 4)
+                if p.duration > 0 {
+                    Text(partsDur(p.duration))
+                        .font(.system(size: 10)).foregroundColor(Color.white.opacity(0.5))
+                }
+                if on {
+                    Text("播放中").font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(Theme.accent)
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(on ? Theme.accent.opacity(0.18) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func partsDur(_ sec: Int) -> String {
+        let h = sec / 3600, m = (sec % 3600) / 60
+        if h > 0 { return "\(h)h \(m)m" }
+        return "\(max(1, m))m"
+    }
+
+    private func closePartsPanel() {
+        withAnimation(.easeInOut(duration: 0.18)) { showParts = false }
+        scheduleAutoHide()
     }
 
     /// 齿轮「更多设置」：右侧弹出浮层面板（不整页全屏弹出），底部按钮只关闭该页面、不退出播放器
