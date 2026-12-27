@@ -28,6 +28,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var lastAppliedAt: Date = Date.distantPast
     private var lastFollowedFileId: String = ""
     private var lastFollowedAt: Date = Date.distantPast
+    // 对齐安卓 onRoomUsers：检测新成员加入，房主补发直链与房间倍速
+    private var lastUsers: [String] = []
+    private var roomUsersKnown = false
 
     /// 本地播放/暂停/拖动/±10s 操作后调用：短时间内忽略远端状态覆盖（对齐安卓 lastLocalActionAt）
     func noteLocalAction() {
@@ -43,6 +46,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         firstGlobalApplied = false
         globalPaused = false
         lastLocalActionAt = Date.distantPast
+        lastUsers = []
+        roomUsersKnown = false
         state.roomListWithoutFile = false
         state.currentRoom = room
         state.connected = false
@@ -134,10 +139,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         state.lastPublishedLink = dl
         state.directLink = dl
         client?.setFile(res.roomFileId, durationSec: Double(res.durationSec))
-        if state.shareDirectLink || res.isQuark {
-            if let d = try? JSONEncoder().encode(dl), let json = String(data: d, encoding: .utf8) {
-                client?.sendDirectLink(json)
-            }
+        sendDirectLink(dl)
+    }
+
+    /// 下发直链（开关开或夸克片源强制下发）；重发时也走这里
+    private func sendDirectLink(_ dl: DirectLink) {
+        guard state.shareDirectLink || dl.sourceKind == "quark" else { return }
+        if let d = try? JSONEncoder().encode(dl), let json = String(data: d, encoding: .utf8) {
+            client?.sendDirectLink(json)
         }
     }
 
@@ -158,7 +167,24 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         }
     }
 
-    func onUsers(_ users: [String]) { state.users = users }
+    func onUsers(_ users: [String]) {
+        let first = !roomUsersKnown
+        let old = lastUsers
+        lastUsers = users
+        roomUsersKnown = true
+        state.users = users
+        // 对齐安卓 onRoomUsers：新成员加入时补发房间倍速；本机是片源发布者时补发直链，
+        // 否则第三方后加入收不到历史 Chat 里的直链（Syncplay 不重放历史消息）→ 找不到直链无法播放。
+        if !first {
+            let joined = users.filter { !old.contains($0) && $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            if !joined.isEmpty && !state.currentRoom.isEmpty {
+                client?.sendSpeed(state.userSpeed)
+                if let dl = state.lastPublishedLink, dl.fresh() {
+                    sendDirectLink(dl)
+                }
+            }
+        }
+    }
 
     func onChat(_ username: String, _ message: String) {
         state.chat.append(ChatMessage(user: username, text: message, mine: false))
