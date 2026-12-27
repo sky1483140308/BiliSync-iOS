@@ -55,6 +55,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     // 新用户预览暂停期间记录「房间最长进度」：房间内各成员进度不一致时取最大（最靠前）的位置对齐，
     // 避免被某个正在缓冲/落后的成员旧进度拉回前面去。
     private var joinPreviewTarget: Double = -1
+    // 房间销毁定时器（房主与成员全部退出后 5 分钟销毁；有人重新进房即取消）
+    private var destroyWorks: [String: DispatchWorkItem] = [:]
 
     /// 本地播放/暂停/拖动/±10s 操作后调用：短时间内忽略远端状态覆盖（对齐安卓 lastLocalActionAt）
     func noteLocalAction() {
@@ -78,6 +80,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         let room = LocalStore.normRoom(room)
         if room.isEmpty { return }
         disconnect()
+        // 有人重新进入该房间：取消待销毁
+        LocalStore.shared.cancelRoomDestroy(room)
+        destroyWorks[room]?.cancel()
+        destroyWorks[room] = nil
         lastWaitToastRoom = ""
         firstGlobalApplied = false
         globalPaused = false
@@ -142,11 +148,45 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     }
 
     func disconnect() {
+        // 房主与成员全部退出（房间里只剩自己/已无人）→ 5 分钟后销毁；还有人在线则取消销毁
+        let code = state.currentRoom
+        if !code.isEmpty {
+            if state.users.count <= 1 { scheduleRoomDestroy(code) } else { LocalStore.shared.cancelRoomDestroy(code) }
+        }
         stateTimer?.invalidate(); stateTimer = nil
         followWork?.cancel(); followWork = nil
         client?.stop(); client = nil
         state.connected = false
         state.syncStatus = "已退出房间"
+    }
+
+    // MARK: 房间销毁（5 分钟）
+
+    func scheduleRoomDestroy(_ code: String) {
+        LocalStore.shared.scheduleRoomDestroy(code)
+        armDestroyTimer(code)
+    }
+
+    /// 按已登记的到期时间启动本机定时器（App 重启后 resume）
+    func resumePendingDestroyTimers() {
+        for (code, _) in LocalStore.shared.pendingDestroyDeadlines() { armDestroyTimer(code) }
+    }
+
+    private func armDestroyTimer(_ code: String) {
+        let c = LocalStore.normRoom(code)
+        guard !c.isEmpty else { return }
+        destroyWorks[c]?.cancel()
+        let deadline = LocalStore.shared.pendingDestroyDeadlines()[c] ?? 0
+        let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+        let wait = max(0, Double(deadline - nowMs) / 1000.0)
+        let w = DispatchWorkItem { [weak self] in
+            LocalStore.shared.destroyRoomNow(c)
+            self?.destroyWorks[c] = nil
+            SyncplayClient.sdiag("room destroyed after idle: \(c)")
+            NotificationCenter.default.post(name: .bilisyncRoomChanged, object: nil)
+        }
+        destroyWorks[c] = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait, execute: w)
     }
 
     func setSyncEnabled(_ on: Bool) {

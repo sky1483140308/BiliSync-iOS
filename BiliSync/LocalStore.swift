@@ -183,3 +183,48 @@ final class LocalStore {
     var hwdecSoftOnly: Bool { defs.object(forKey: "hwdec_soft_only") as? Bool ?? true }
     func setHwdecSoftOnly(_ v: Bool) { defs.set(v, forKey: "hwdec_soft_only") }
 }
+
+
+// MARK: - 房间销毁（房主与成员全部退出后 5 分钟销毁，销毁后无法用该房间码重建）
+
+extension LocalStore {
+    private var destroyPendingKey: String { "room_destroy_pending" }
+    private var destroyedKey: String { "room_destroyed" }
+
+    private func longMap(_ key: String) -> [String: Int64] {
+        guard let s = defs.string(forKey: key), let d = s.data(using: .utf8),
+              let m = try? JSONDecoder().decode([String: Int64].self, from: d) else { return [:] }
+        return m
+    }
+    private func saveLongMap(_ key: String, _ m: [String: Int64]) {
+        if let d = try? JSONEncoder().encode(m) { defs.set(String(data: d, encoding: .utf8), forKey: key) }
+    }
+
+    /// 尚未到期、等待销毁的房间：房间码 -> 到期时间戳（毫秒）
+    func pendingDestroyDeadlines() -> [String: Int64] { longMap(destroyPendingKey) }
+    func isRoomDestroyed(_ code: String) -> Bool { longMap(destroyedKey)[LocalStore.normRoom(code)] != nil }
+
+    /// 房间已空：登记 5 分钟后销毁
+    func scheduleRoomDestroy(_ code: String, afterMs: Int64 = 300_000) {
+        let c = LocalStore.normRoom(code)
+        guard !c.isEmpty else { return }
+        var m = longMap(destroyPendingKey)
+        m[c] = Int64(Date().timeIntervalSince1970 * 1000) + afterMs
+        saveLongMap(destroyPendingKey, m)
+    }
+    func cancelRoomDestroy(_ code: String) {
+        let c = LocalStore.normRoom(code)
+        var m = longMap(destroyPendingKey)
+        if m.removeValue(forKey: c) != nil { saveLongMap(destroyPendingKey, m) }
+    }
+    /// 立即销毁：删除房间记录/片源记录/历史加入，并标记为已销毁（之后无法用该房间码重建）
+    func destroyRoomNow(_ code: String) {
+        let c = LocalStore.normRoom(code)
+        guard !c.isEmpty else { return }
+        removeRoom(c)
+        removeJoinedRoom(c)
+        defs.removeObject(forKey: "room_src_\(c)")
+        var m = longMap(destroyPendingKey); m.removeValue(forKey: c); saveLongMap(destroyPendingKey, m)
+        var d = longMap(destroyedKey); d[c] = Int64(Date().timeIntervalSince1970 * 1000); saveLongMap(destroyedKey, d)
+    }
+}

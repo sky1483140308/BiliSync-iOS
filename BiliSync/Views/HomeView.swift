@@ -44,6 +44,8 @@ struct HomeView: View {
         .onAppear {
             state.reloadLocalSettings()
             state.reloadAccount()
+            // 恢复上次未到期的房间销毁定时器（5 分钟无人的空房间）
+            sync.resumePendingDestroyTimers()
             rooms = LocalStore.shared.rooms()
             joined = LocalStore.shared.joinedRooms()
             history = LocalStore.shared.history()
@@ -316,6 +318,10 @@ struct HomeView: View {
         BiliSyncApp.dismissKeyboard()
         let code = LocalStore.normRoom(override ?? roomCode)
         guard !code.isEmpty else { return }
+        if LocalStore.shared.isRoomDestroyed(code) {
+            state.toast("房间 \(code) 已销毁，无法重建")
+            return
+        }
         roomCode = code
         LocalStore.shared.addJoinedRoom(code)
         joined = LocalStore.shared.joinedRooms()
@@ -332,7 +338,12 @@ struct HomeView: View {
     func enterRoom(_ r: LocalStore.RoomEntry) {
         focusedField = nil
         BiliSyncApp.dismissKeyboard()
-        roomCode = LocalStore.normRoom(r.code)
+        let code = LocalStore.normRoom(r.code)
+        if LocalStore.shared.isRoomDestroyed(code) {
+            state.toast("房间 \(code) 已销毁，无法重建")
+            return
+        }
+        roomCode = code
         LocalStore.shared.addJoinedRoom(roomCode, title: r.title)
         joined = LocalStore.shared.joinedRooms()
         sync.connect(room: r.code)
@@ -374,6 +385,10 @@ struct HomeView: View {
         // 统一规范化房间码：去空白+大写，避免带空格的房间码连到另一个空房间（双方互相看不到）
         let room = LocalStore.normRoom(rawRoom)
         guard !room.isEmpty else { return }
+        if LocalStore.shared.isRoomDestroyed(room) {
+            state.toast("房间 \(room) 已销毁，无法重建")
+            return
+        }
         roomCode = room
         tab = 0
         LocalStore.shared.addJoinedRoom(room)

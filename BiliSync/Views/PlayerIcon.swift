@@ -28,6 +28,10 @@ struct IconView: View {
 
     @ViewBuilder
     private var shape: some View {
+        // 关键：同一图标的多段 Path 必须用 ZStack 叠加在同一个 24×24 坐标系里。
+        // 直接用 switch 返回多个视图会被 SwiftUI 当成 TupleView 横向平铺，
+        // 结果一个图标（上一P/下一P/评论/弹幕/齿轮/观众）被拆成两个“占位符”，看起来像重复按钮。
+        ZStack {
         switch icon {
         case .back:
             Path { p in
@@ -201,6 +205,7 @@ struct IconView: View {
             Path { p in
                 p.move(to: CGPoint(x: 14, y: 18)); p.addLine(to: CGPoint(x: 20, y: 12)); p.addLine(to: CGPoint(x: 21.5, y: 13.5)); p.addLine(to: CGPoint(x: 15.5, y: 19.5)); p.addLine(to: CGPoint(x: 13.5, y: 20))
             }.stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+        }
         }
     }
 }
