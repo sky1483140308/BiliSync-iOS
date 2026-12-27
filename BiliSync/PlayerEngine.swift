@@ -75,6 +75,15 @@ final class PlayerEngine: NSObject {
     }
 
     func attach(_ view: UIView) {
+        // iDroid / SwiftUI 布局完成前可能把承载 view 压成 0×0，VLC 无有效输出尺寸即黑屏。
+        // 兜底强制铺满全屏，并触发布局后再绑定 drawable。
+        if view.bounds.width < 1 || view.bounds.height < 1 {
+            let sb = view.superview?.bounds ?? .zero
+            let full = (sb.width >= 1 && sb.height >= 1) ? sb : UIScreen.main.bounds
+            view.frame = full
+            view.setNeedsLayout()
+            view.layoutIfNeeded()
+        }
         player.drawable = view
         diag("attach drawable=\(view.bounds) layer=\(String(describing: view.layer))")
     }
@@ -95,7 +104,7 @@ final class PlayerEngine: NSObject {
         hasStarted = false
         // P0：先挂载 drawable，确保 VLC 初始化视频输出时已有有效视图（避免首次进入黑屏）
         if player.drawable == nil {
-            player.drawable = VlcDrawableHolder.shared.view
+            attach(VlcDrawableHolder.shared.view)
         }
         var opts: [String] = []
         // iDroid 上对 VideoToolbox/Metal 支持不完整，软解优先最稳
@@ -112,9 +121,14 @@ final class PlayerEngine: NSObject {
             opts.append("http-reconnect=0")
             opts.append("adaptive-logic=predictive")
         }
+        // B 站公开 CDN 直链强制校验防盗链 Referer / UA（缺失即 403 text/html），
+        // Android 版 MpvView 默认带 https://www.bilibili.com/ + 桌面 UA，iOS 版必须对齐。
+        // 夸克源由调用方传专属 Referer/UA/Cookie，不能套 B 站默认。
+        let effReferrer = referrer.isEmpty ? (isQuark ? "" : Net.biliReferer) : referrer
+        let effUA = userAgent.isEmpty ? (isQuark ? "" : Net.biliUA) : userAgent
         if !cookie.isEmpty { opts.append("http-cookie=\(cookie)") }
-        if !referrer.isEmpty { opts.append("http-referrer=\(referrer)") }
-        if !userAgent.isEmpty { opts.append("http-user-agent=\(userAgent)") }
+        if !effReferrer.isEmpty { opts.append("http-referrer=\(effReferrer)") }
+        if !effUA.isEmpty { opts.append("http-user-agent=\(effUA)") }
 
         guard let u = URL(string: url) else { diag("play BAD URL, abort"); return }
         let media = VLCMedia(url: u)
@@ -126,7 +140,7 @@ final class PlayerEngine: NSObject {
         player.rate = speed
         player.play()
         diag("play invoked opts=\(opts.joined(separator: " | "))")
-        probe(url, cookie: cookie, referrer: referrer, userAgent: userAgent)
+        probe(url, cookie: cookie, referrer: effReferrer, userAgent: effUA)
         if startSec > 0 {
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 self?.seek(startSec)

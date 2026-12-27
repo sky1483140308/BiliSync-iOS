@@ -150,7 +150,8 @@ enum BiliParser {
                 let accept = pdata["accept_quality"] as? [Int] ?? [64, 32, 16]
                 return BiliResult(bvid: bvid, cid: cid, title: title, pages: pages, playUrl: chosen,
                                   videoUrl: nil, audioUrl: nil, isDash: false, quality: quality,
-                                  acceptQuality: accept, cover: cover, owner: owner, durationSec: durationSec)
+                                  acceptQuality: accept, cover: cover, owner: owner, durationSec: durationSec,
+                                  httpReferrer: referer, httpUserAgent: ua)
             } catch {
                 if let pe = error as? ParseException, pe.msg == "单文件多段分片" { throw pe }
                 lastErr = error
@@ -198,7 +199,8 @@ enum BiliParser {
                         return BiliResult(bvid: bvid, cid: cid, title: title, pages: pages, playUrl: "",
                                           videoUrl: u, audioUrl: aUrl.isEmpty ? nil : aUrl, isDash: true,
                                           quality: quality, acceptQuality: accept, cover: cover,
-                                          owner: owner, durationSec: durationSec)
+                                          owner: owner, durationSec: durationSec,
+                                          httpReferrer: referer, httpUserAgent: ua)
                     }
                     if fallbackVUrl.isEmpty {
                         fallbackVUrl = u
@@ -212,7 +214,8 @@ enum BiliParser {
             return BiliResult(bvid: bvid, cid: cid, title: title, pages: pages, playUrl: "",
                               videoUrl: fallbackVUrl, audioUrl: fallbackAudio.isEmpty ? nil : fallbackAudio,
                               isDash: true, quality: fallbackQuality, acceptQuality: accept,
-                              cover: cover, owner: owner, durationSec: durationSec)
+                              cover: cover, owner: owner, durationSec: durationSec,
+                              httpReferrer: referer, httpUserAgent: ua)
         }
         if qn > BiliQuality.q720 {
             return try parseDash(bvid, cid, title, pages, BiliQuality.q720, cookie, cover, owner, durationSec)

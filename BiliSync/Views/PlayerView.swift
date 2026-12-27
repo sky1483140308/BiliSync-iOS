@@ -26,7 +26,6 @@ struct PlayerView: View {
                 .ignoresSafeArea()
                 .contentShape(Rectangle())
                 .onTapGesture { withAnimation { controlsVisible.toggle() } }
-                .onAppear { PlayerEngine.shared.attach(VlcDrawableHolder.shared.view) }
                 .onDisappear { PlayerEngine.shared.detach() }
 
             // 弹幕
@@ -102,9 +101,16 @@ struct PlayerView: View {
     }
 
     /// 进入播放页请求横屏，退出恢复竖屏
+    /// iDroid 上 requestGeometryUpdate 常常不生效，叠加 KVC setValue(forKey:"orientation") + attemptRotationToDeviceOrientation 兜底
     private func requestOrientation(landscape: Bool) {
+        let mask: UIInterfaceOrientationMask = landscape ? .landscapeRight : .portrait
+        let target: UIInterfaceOrientation = landscape ? .landscapeRight : .portrait
         if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait))
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+        }
+        DispatchQueue.main.async {
+            UIDevice.current.setValue(NSNumber(value: target.rawValue), forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
         }
     }
 
@@ -279,10 +285,21 @@ struct SwitchSourceSheet: View {
     }
 }
 
-/** VLC 画面承载 UIView */
+/** VLC 画面承载 UIView：在 layoutSubviews 里强制铺满父视图，避免 SwiftUI AutoLayout 把它压成 0×0 */
+final class VlcVideoContainer: UIView {
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        let sb = superview?.bounds ?? .zero
+        let target = (sb.width >= 1 && sb.height >= 1) ? sb : UIScreen.main.bounds
+        if bounds.size != target.size || bounds.width < 1 || bounds.height < 1 {
+            frame = target
+        }
+    }
+}
+
 final class VlcDrawableHolder {
     static let shared = VlcDrawableHolder()
-    let view = UIView(frame: UIScreen.main.bounds)
+    let view = VlcVideoContainer(frame: UIScreen.main.bounds)
     private init() {
         view.backgroundColor = .black
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
@@ -290,8 +307,21 @@ final class VlcDrawableHolder {
 }
 
 struct VlcDrawableView: UIViewRepresentable {
-    func makeUIView(context: Context) -> UIView { VlcDrawableHolder.shared.view }
-    func updateUIView(_ uiView: UIView, context: Context) {}
+    func makeUIView(context: Context) -> UIView {
+        let v = VlcDrawableHolder.shared.view
+        DispatchQueue.main.async { PlayerEngine.shared.attach(v) }
+        return v
+    }
+    func updateUIView(_ uiView: UIView, context: Context) {
+        DispatchQueue.main.async {
+            let sb = uiView.superview?.bounds ?? .zero
+            let target = (sb.width >= 1 && sb.height >= 1) ? sb : UIScreen.main.bounds
+            if uiView.frame.size != target.size { uiView.frame = target }
+            if PlayerEngine.shared.player.drawable !== uiView {
+                PlayerEngine.shared.attach(uiView)
+            }
+        }
+    }
 }
 
 /** 画质选择面板：列出 B 站全部档位（不依赖登录态裁剪，iDroid 上显示稳定） */
