@@ -63,6 +63,11 @@ final class PlayerEngine: NSObject {
     private var pendingSeek: Double?
     private var intendedPaused = false
     private var stateObs: NSObjectProtocol?
+    // 本地拖动进度：记录目标与开始时间，seek 生效前不把旧位置回调给 UI/同步层（否则进度条被 tick 拉回=「拖动没反应」）
+    private var seekTargetPos: Double?
+    private var seekStartedAt = Date.distantPast
+    var isSeeking: Bool { seekTargetPos != nil }
+    var seekingTarget: Double? { seekTargetPos }
 
     /// VLC 是否处于 opening/buffering（等价于安卓 pausedForCache/loading）
     var isBuffering: Bool {
@@ -104,6 +109,16 @@ final class PlayerEngine: NSObject {
         observePlayer(player)
         self.tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self = self, self.player.isPlaying else { return }
+            // 拖动 seek 生效前：VLC 仍会短时间返回旧位置，跳过回调避免进度条被拉回
+            if let tgt = self.seekTargetPos {
+                let cur = Double(self.player.time.intValue) / 1000.0
+                let elapsed = Date().timeIntervalSince(self.seekStartedAt)
+                if abs(cur - tgt) <= 1.5 || elapsed > 1.8 {
+                    self.seekTargetPos = nil
+                } else {
+                    return
+                }
+            }
             self.hasStarted = true
             let pos = Double(self.player.time.intValue) / 1000.0
             let dur = Double(self.player.media?.length.intValue ?? 0) / 1000.0
@@ -200,6 +215,8 @@ final class PlayerEngine: NSObject {
         watchdog?.cancel(); watchdog = nil
         playGeneration += 1
         suspended = true
+        seekTargetPos = nil
+        pendingSeek = nil
         if player.state == .playing || player.state == .opening || player.state == .buffering {
             player.pause()
         }
@@ -323,6 +340,7 @@ final class PlayerEngine: NSObject {
             media.addOption(":input-slave=\(au.absoluteString)")
         }
         pendingSeek = spec.startSec > 0.05 ? spec.startSec : nil
+        seekTargetPos = nil
         np.media = media
         np.rate = spec.speed
         np.play()
@@ -381,7 +399,19 @@ final class PlayerEngine: NSObject {
         let cur = position
         guard abs(cur - target) > 1.0 else { return }
         diag("apply pending seek \(target) (cur=\(cur))", force: true)
+        seekTargetPos = target
+        seekStartedAt = Date()
+        armSeekTimeout()
         player.time = VLCTime(int: Int32(max(0, target) * 1000))
+    }
+
+    /// 兜底：seek 标记最多保留 2s（暂停/卡死时 tick 不跑也要释放，避免永久屏蔽房间纠偏）
+    private func armSeekTimeout() {
+        let started = seekStartedAt
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self = self else { return }
+            if self.seekStartedAt == started { self.seekTargetPos = nil }
+        }
     }
 
     func seek(_ sec: Double) {
@@ -390,11 +420,20 @@ final class PlayerEngine: NSObject {
         let st = player.state
         if st == .opening || st == .buffering || st == .stopped {
             pendingSeek = sec
+            seekTargetPos = sec
+            seekStartedAt = Date()
+            armSeekTimeout()
             diag("seek deferred \(sec) (state=\(st.rawValue))")
             return
         }
         pendingSeek = nil
+        seekTargetPos = sec
+        seekStartedAt = Date()
+        armSeekTimeout()
         player.time = VLCTime(int: Int32(sec * 1000))
+        diag("seek \(sec) (state=\(st.rawValue))", force: true)
+        // 目标与当前已经很近时直接视为完成，避免无谓屏蔽 tick
+        if abs(position - sec) <= 1.0 { seekTargetPos = nil }
     }
 
     func setPaused(_ paused: Bool) {
@@ -465,7 +504,17 @@ final class PlayerEngine: NSObject {
         }
         // 关键：只在 playing/paused/stopped/ended/error 回调暂停态；buffering/opening 不代表用户暂停
         if state != .buffering && state != .opening {
-            onStateChange?(playing, position, duration)
+            // 拖动 seek 生效前屏蔽旧位置回调（否则 UI 进度条被拉回，表现为拖动没反应）
+            var staleAfterSeek = false
+            if let tgt = seekTargetPos {
+                let elapsed = Date().timeIntervalSince(seekStartedAt)
+                if abs(position - tgt) > 1.5 && elapsed <= 1.8 {
+                    staleAfterSeek = true
+                }
+            }
+            if !staleAfterSeek {
+                onStateChange?(playing, position, duration)
+            }
         }
         if state == .playing || state == .paused || state == .stopped || state == .ended {
             syncMediaCenter(playing: playing)

@@ -31,6 +31,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     // 对齐安卓 onRoomUsers：检测新成员加入，房主补发直链与房间倍速
     private var lastUsers: [String] = []
     private var roomUsersKnown = false
+    // 房间进度优先：进房后以第一条房间 State 的进度为准（先于本机上次退出的记忆进度），
+    // 对齐前不上报本机旧进度，避免把房间里正在播放的进度覆盖成上次退出位置。
+    private var hasSyncedRoomState = false
+    private var connectAt = Date.distantPast
 
     /// 本地播放/暂停/拖动/±10s 操作后调用：短时间内忽略远端状态覆盖（对齐安卓 lastLocalActionAt）
     func noteLocalAction() {
@@ -48,6 +52,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         lastLocalActionAt = Date.distantPast
         lastUsers = []
         roomUsersKnown = false
+        hasSyncedRoomState = false
+        connectAt = Date()
         state.roomListWithoutFile = false
         state.currentRoom = room
         state.connected = false
@@ -188,16 +194,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             && (ra.cid == 0 || rb.cid == 0 || ra.cid == rb.cid)
     }
 
-    /// 进房/跟随起播位置：优先房间 List/State 给出的有效进度(>0.5s)；
-    /// 房间进度为 0/未知时，若还是同一片源则沿用本机当前进度（修复「进房进度条被重置为 0」），
-    /// 换片源一律从 0 开始。
+    /// 进房/跟随起播位置：始终优先房间 List/State 给出的进度；
+    /// 房间尚未提供状态时从 0 起播，等第一条房间 State 到达后立即对齐到房间正在播放的进度，
+    /// 不再用「上次退出时的记忆进度」抢占房间进度。
     private func preferredStartPos(fileId: String = "") -> Double {
-        let roomPos = state.pendingRoomPos
-        let local = max(0, state.posSec)
-        let sameFile = !fileId.isEmpty && state.result?.roomFileId == fileId
-        if roomPos > 0.5 { return roomPos }
-        if sameFile, local > 1.0 { return local }
-        if roomPos >= 0 { return roomPos }
+        if state.pendingRoomPos >= 0 { return state.pendingRoomPos }
         return 0
     }
 
@@ -305,9 +306,44 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         guard state.syncEnabled else { return }
         let target = max(0, position + (paused ? 0 : messageAge))
         let now = Date()
+        let remoteSeek = doSeek && setBy != state.nickname
+
+        // 0) 进房后的第一条房间状态：房间实时进度是最高优先级（优先于上次退出的记忆进度）。
+        //    之前 apply 用记忆进度起播，且缓冲期每秒上报本机位置，会把房间进度覆盖成旧值，
+        //    结果 iOS 停在「上次退出的位置」而不是房间正在播放的位置。
+        if !hasSyncedRoomState {
+            hasSyncedRoomState = true
+            firstGlobalApplied = true
+            state.pendingRoomPos = target
+            state.pendingRoomPaused = paused
+            let localStarted = PlayerEngine.shared.hasStarted || PlayerEngine.shared.isPlaying || PlayerEngine.shared.isBuffering
+            let protectPausedZero = paused && target <= 0.5 && !remoteSeek && localStarted
+            if !protectPausedZero {
+                if abs(target - state.posSec) > 0.5 || remoteSeek {
+                    state.posSec = target
+                    PlayerEngine.shared.seek(target)
+                    lastCorrectAt = now
+                }
+                if paused != globalPaused {
+                    if !(paused && !PlayerEngine.shared.hasStarted && !PlayerEngine.shared.isPlaying) {
+                        PlayerEngine.shared.setPaused(paused)
+                        state.paused = paused
+                        globalPaused = paused
+                    }
+                } else if !paused {
+                    state.paused = false
+                }
+            } else {
+                // 房间初始 paused@0 但本机已在自动起播：保留起播并上报，避免开局被掐停
+                globalPaused = false
+                if !state.paused { client?.reportState(true) }
+            }
+            return
+        }
+
         // 别人主动拖动进度（doSeek）是明确的同步指令，优先执行：
         // 不受本地操作保护窗口、缓冲期、起播保护拦截，否则安卓拖动会被苹果的缓冲/保护吞掉。
-        if doSeek && setBy != state.nickname {
+        if remoteSeek {
             PlayerEngine.shared.seek(target)
             state.posSec = target
             lastCorrectAt = now
@@ -318,6 +354,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             }
             return
         }
+        // 本地正在拖动/等待 seek 生效：不做常规纠偏，避免把进度条拉回旧位置
+        if state.seekingByUser || PlayerEngine.shared.isSeeking { return }
         // 以下为常规状态纠偏，保留起播/缓冲防抖（修复进房反复暂停、拖动后播放→暂停→播放）
         // 1) 本地刚操作过（600ms）忽略远端覆盖，避免「一点播放就被房间 paused@0 拉停」
         if Date().timeIntervalSince(lastLocalActionAt) < 0.6 { return }
@@ -326,17 +364,6 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         if PlayerEngine.shared.isBuffering { return }
         if !PlayerEngine.shared.hasStarted && !PlayerEngine.shared.isPlaying {
             if paused && position <= 0.5 { return }
-        }
-        // 3) 服务器初始 paused@0 且本机已在播/有进度：保留本机继续播，并把本地状态上报房间（不从 0 拉回）
-        if !firstGlobalApplied {
-            firstGlobalApplied = true
-            if paused && position <= 0.5 && (PlayerEngine.shared.isPlaying || state.posSec > 1.0) {
-                PlayerEngine.shared.setPaused(false)
-                state.paused = false
-                globalPaused = false
-                client?.reportState(true)
-                return
-            }
         }
         // 房主本机是片源发布者：服务器的全局 paused 多为成员落队/未起播造成，不因普通 paused 拉停本机，
         // 但仍响应上面的 doSeek 拖动与下面的进度纠偏（对齐安卓房主行为）
@@ -357,6 +384,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     func getLocalState() -> (position: Double, paused: Bool, doSeek: Bool)? {
         guard state.result != nil || state.waitingForSource else { return nil }
+        // 进房对齐房间状态前不上报本机旧进度（最多等 2.5s），避免把房间正在播放的进度覆盖成上次退出的位置
+        if !hasSyncedRoomState && Date().timeIntervalSince(connectAt) < 2.5 {
+            return nil
+        }
+        // 本地拖动 seek 进行中：上报目标位置并带 doSeek，让房间跟着走、且不把进度条拉回
+        if let t = PlayerEngine.shared.seekingTarget {
+            return (t, state.paused, true)
+        }
         if PlayerEngine.shared.hasStarted || PlayerEngine.shared.isPlaying {
             return (state.posSec, state.paused, state.seekingByUser)
         }
@@ -521,8 +556,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             if !res.isQuark { loadDanmaku(res) }
             if pe.isActive { return }
             if autoPlay {
-                var target = max(0, startPos)
-                if target <= 1.0, state.posSec > 1.0 { target = state.posSec }
+                let target = max(0, startPos)
                 state.posSec = target
                 state.paused = false
                 globalPaused = false
@@ -538,9 +572,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         state.result = res
         state.waitingForSource = false
         state.showingPlayer = true
-        // 同一片源重复应用且没拿到有效房间进度时，保留当前进度，绝不把进度条拉回 0
+        // 同一片源正在播放中重复 apply 时，保留当前播放位置，避免播放中途被拉回；
+        // 进房/恢复场景（播放器未在播）则严格使用房间进度（无房间进度时从 0 开始，等第一条 State 对齐）
         var safeStart = max(0, startPos)
-        if sameSource, safeStart <= 1.0, state.posSec > 1.0 { safeStart = state.posSec }
+        if sameSource, safeStart <= 1.0, state.posSec > 1.0, pe.isActive { safeStart = state.posSec }
         state.posSec = safeStart
         state.durationSec = Double(res.durationSec)
         state.paused = !autoPlay

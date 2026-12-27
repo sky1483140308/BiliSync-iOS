@@ -24,6 +24,8 @@ struct PlayerView: View {
     @State private var showDanmaku = false
     @State private var seekValue: Double = 0
     @State private var dragging = false
+    // 拖动结束后的短暂保护窗口：期间不让 tick/房间同步把 seekValue 拉回旧位置（修复播放中拖动「没反应」）
+    @State private var seekHoldUntil: Date = Date.distantPast
     @State private var hideWork: DispatchWorkItem?
 
     var body: some View {
@@ -262,15 +264,15 @@ struct PlayerView: View {
                     .foregroundColor(.white).frame(width: 46)
                 Slider(value: $seekValue, in: 0...max(1, state.durationSec), onEditingChanged: { editing in
                     dragging = editing
-                    if !editing {
-                        PlayerEngine.shared.seek(seekValue)
-                        state.posSec = seekValue
+                    if editing {
                         state.seekingByUser = true
-                        sync.noteLocalAction()
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { state.seekingByUser = false }
+                    } else {
+                        seekTo(seekValue)
                     }
                 })
-                .onChange(of: state.posSec) { _ in if !dragging { seekValue = state.posSec } }
+                .onChange(of: state.posSec) { _ in
+                    if !dragging && Date() >= seekHoldUntil { seekValue = state.posSec }
+                }
                 .onAppear { seekValue = state.posSec }
                 .tint(.white)
                 Text(fmtTime(state.durationSec)).font(.system(size: 12, weight: .medium))
@@ -281,13 +283,13 @@ struct PlayerView: View {
                 barBtn { switchPage((state.result?.currentP ?? 1) - 1) } label: {
                     IconView(icon: .prev, size: 20)
                 }
-                barBtn { PlayerEngine.shared.seek(state.posSec - 10); sync.noteLocalAction() } label: {
+                barBtn { seekTo(state.posSec - 10) } label: {
                     IconView(icon: .back10, size: 24)
                 }
                 barBtn { togglePause() } label: {
                     IconView(icon: state.paused ? .play : .pause, size: 26)
                 }
-                barBtn { PlayerEngine.shared.seek(state.posSec + 10); sync.noteLocalAction() } label: {
+                barBtn { seekTo(state.posSec + 10) } label: {
                     IconView(icon: .fwd10, size: 24)
                 }
                 barBtn { switchPage((state.result?.currentP ?? 1) + 1) } label: {
@@ -387,6 +389,20 @@ struct PlayerView: View {
         }
         hideWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: w)
+    }
+
+    /// 进度拖动 / ±10s：乐观更新 UI + 1.8s 保护窗口，避免 VLC seek 生效前被旧位置回调或房间状态拉回
+    private func seekTo(_ target: Double) {
+        let t = max(0, min(target, max(1, state.durationSec)))
+        seekHoldUntil = Date().addingTimeInterval(1.8)
+        seekValue = t
+        state.posSec = t
+        state.seekingByUser = true
+        PlayerEngine.shared.seek(t)
+        sync.noteLocalAction()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+            if !PlayerEngine.shared.isSeeking { state.seekingByUser = false }
+        }
     }
 
     private func togglePause() {
