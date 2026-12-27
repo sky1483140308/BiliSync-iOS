@@ -15,11 +15,16 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var lastLocalReportAt: Date = Date()
     private var appliedRemoteLinkFor: String = ""
     private var followWork: DispatchWorkItem?
+    private var lastWaitToastRoom: String = ""
+    private var lastCorrectAt: Date = Date.distantPast
 
     // MARK: 连接
 
     func connect(room: String, fileId: String = "", durationSec: Double = 0) {
         disconnect()
+        lastWaitToastRoom = ""
+        firstGlobalApplied = false
+        state.roomListWithoutFile = false
         state.currentRoom = room
         state.connected = false
         state.syncStatus = "连接 \(state.syncHost):\(LocalStore.syncPort) ..."
@@ -150,6 +155,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     func onRoomListWithoutFile() {
         state.roomListWithoutFile = true
         state.pendingRoomFileId = ""
+        // 空房间等待提示：对同一房间去重，避免每轮 List 重复弹出；首页同步状态区也保留持久等待态
+        if state.currentRoom.isEmpty || lastWaitToastRoom != state.currentRoom {
+            lastWaitToastRoom = state.currentRoom
+            state.toast("已加入房间，等待房主发布片源…")
+        }
+        state.syncStatus = "已加入，等待房主发布片源…"
     }
 
     func onRoomListState(_ position: Double, _ paused: Bool) {
@@ -160,9 +171,17 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     func onGlobalState(_ position: Double, _ paused: Bool, _ doSeek: Bool, _ setBy: String?, _ messageAge: Double) {
         guard state.syncEnabled, !isPublisher else { return }
         let target = max(0, position + (paused ? 0 : messageAge))
-        if doSeek || !firstGlobalApplied || abs(target - state.posSec) > 1.2 {
+        // 夸克 HLS 为异步 seek（可能落到分片边界），阈值收紧到 0.7 秒并加最小纠偏间隔 1.5 秒；B 站源保持 1.2 秒
+        let isHls = state.result?.isQuark == true
+        let threshold = isHls ? 0.7 : 1.2
+        let now = Date()
+        if doSeek || !firstGlobalApplied {
             PlayerEngine.shared.seek(target)
             firstGlobalApplied = true
+            lastCorrectAt = now
+        } else if abs(target - state.posSec) > threshold && now.timeIntervalSince(lastCorrectAt) >= 1.5 {
+            PlayerEngine.shared.seek(target)
+            lastCorrectAt = now
         }
         PlayerEngine.shared.setPaused(paused)
         state.paused = paused
@@ -171,6 +190,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     func getLocalState() -> (position: Double, paused: Bool, doSeek: Bool)? {
         guard state.result != nil || state.waitingForSource else { return nil }
+        // 起播缓冲期间（尚未真正开始播放）不报告旧位置（如 0），避免把对端拉回起点；
+        // 一旦起播过，暂停时仍照常上报 paused 状态
+        guard PlayerEngine.shared.hasStarted || PlayerEngine.shared.isPlaying else { return nil }
         return (state.posSec, state.paused, state.seekingByUser)
     }
 

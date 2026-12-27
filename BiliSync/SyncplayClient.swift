@@ -162,7 +162,8 @@ final class SyncplayClient {
         DispatchQueue.main.async { [weak self] in
             guard let self = self else { return }
             let local = self.callbacks?.getLocalState()
-            self.sendState(local?.position ?? 0, local?.paused ?? true, local?.doSeek ?? false, nil, stateChange: false)
+            // 缓冲期无本地位置时只发 ping 保活，不报 playstate（避免把对端拉回 0）
+            self.sendState(local?.position, local?.paused, local?.doSeek ?? false, nil, stateChange: false)
         }
     }
 
@@ -189,17 +190,44 @@ final class SyncplayClient {
         }
         let s = Darwin.socket(AF_INET, SOCK_STREAM, 0)
         guard s >= 0 else { status("连接失败：无法创建 socket"); finish(); return }
-        let connected = withUnsafePointer(to: &addr) { ptr in
+        // P1：非阻塞 connect + 5 秒超时，避免服务器不可达时长期卡住且无提示
+        let flags = Darwin.fcntl(s, F_GETFL)
+        _ = Darwin.fcntl(s, F_SETFL, flags | O_NONBLOCK)
+        let rc = withUnsafePointer(to: &addr) { ptr in
             ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
                 Darwin.connect(s, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
             }
         }
-        if connected != 0 {
-            Darwin.close(s)
-            status("连接失败：\(host):\(port)（\(String(cString: strerror(errno)))）")
-            finish()
-            return
+        if rc != 0 {
+            if errno != EINPROGRESS && errno != EALREADY {
+                Darwin.close(s)
+                status("连接失败：\(host):\(port)（\(String(cString: strerror(errno)))）")
+                finish()
+                return
+            }
+            // 等待 socket 可写（连接完成或失败），最多 5 秒
+            var pfd = pollfd(fd: s, events: Int16(POLLOUT), revents: 0)
+            let ready = withUnsafeMutablePointer(to: &pfd) { Darwin.poll($0, 1, 5000) }
+            if ready <= 0 {
+                Darwin.close(s)
+                status("连接超时（5 秒）：\(host):\(port)，请检查服务器地址与网络")
+                finish()
+                return
+            }
+            var soErr: Int32 = 0
+            var soErrLen = socklen_t(MemoryLayout<Int32>.size)
+            let getErr = withUnsafeMutablePointer(to: &soErr) { ep in
+                getsockopt(s, SOL_SOCKET, SO_ERROR, ep, &soErrLen)
+            }
+            if getErr != 0 || soErr != 0 {
+                Darwin.close(s)
+                let why = soErr != 0 ? String(cString: strerror(soErr)) : "未知错误"
+                status("连接失败：\(host):\(port)（\(why)）")
+                finish()
+                return
+            }
         }
+        _ = Darwin.fcntl(s, F_SETFL, flags)
         fd = s
         status("已连接，进入房间 \(room)")
 

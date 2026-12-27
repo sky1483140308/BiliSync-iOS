@@ -6,7 +6,6 @@ struct PlayerView: View {
     @ObservedObject var state = AppState.shared
     @ObservedObject var sync = SyncController.shared
     @ObservedObject var danmaku = DanmakuStore.shared
-    @Environment(\.dismiss) var dismiss
     @State private var controlsVisible = true
     @State private var showMore = false
     @State private var showQuality = false
@@ -23,6 +22,7 @@ struct PlayerView: View {
             Color.black.ignoresSafeArea()
             // VLC 画面
             VlcDrawableView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
                 .onAppear { PlayerEngine.shared.attach(VlcDrawableHolder.shared.view) }
                 .onDisappear { PlayerEngine.shared.detach() }
@@ -65,6 +65,7 @@ struct PlayerView: View {
         .actionSheet(isPresented: $showQuality) { qualityActionSheet }
         .actionSheet(isPresented: $showSwitch) { switchActionSheet }
         .onAppear {
+            requestOrientation(landscape: true)
             PlayerEngine.shared.onStateChange = { playing, pos, dur in
                 state.paused = !playing
                 if !dragging { state.posSec = pos }
@@ -73,6 +74,7 @@ struct PlayerView: View {
             PlayerEngine.shared.onEnd = { /* 播放结束 */ }
         }
         .onDisappear {
+            requestOrientation(landscape: false)
             // 保存房间进度
             if !state.currentRoom.isEmpty, let res = state.result {
                 LocalStore.shared.setRoomPos(state.currentRoom, posMs: Int64(state.posSec * 1000),
@@ -84,9 +86,24 @@ struct PlayerView: View {
         }
     }
 
+    /// P0：状态退出替代 dismiss()（ZStack 条件叠加时 @Environment dismiss 无效）
+    private func closePlayer() {
+        PlayerEngine.shared.detach()
+        state.waitingForSource = false
+        state.showingPlayer = false
+        requestOrientation(landscape: false)
+    }
+
+    /// 进入播放页请求横屏，退出恢复竖屏
+    private func requestOrientation(landscape: Bool) {
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: landscape ? .landscapeRight : .portrait))
+        }
+    }
+
     var topBar: some View {
         HStack(spacing: 12) {
-            Button { dismiss() } label: { Image(systemName: "chevron.left").font(.system(size: 20)).foregroundColor(.white) }
+            Button { closePlayer() } label: { Image(systemName: "chevron.left").font(.system(size: 20)).foregroundColor(.white) }
             Text(state.result?.title ?? "BiliSync").font(.system(size: 15, weight: .semibold)).foregroundColor(.white).lineLimit(1)
             Spacer()
             if !state.currentRoom.isEmpty {
@@ -185,7 +202,7 @@ struct PlayerView: View {
             .default(Text(state.currentRoom.isEmpty ? "分享房间链接（先加入房间）" : "分享房间链接（邀请好友进房）")) { showInvite = true },
             .default(Text(state.currentRoom.isEmpty ? "更换视频（换源）" : "更换视频（换源并同步给房间）")) { showSwitch = true }
         ]
-        buttons.append(.cancel(Text("退出播放器")) { dismiss() })
+        buttons.append(.cancel(Text("退出播放器")) { closePlayer() })
         return ActionSheet(title: Text(state.result?.title ?? "播放器"), buttons: buttons)
     }
 
@@ -270,7 +287,10 @@ struct SwitchSourceSheet: View {
 final class VlcDrawableHolder {
     static let shared = VlcDrawableHolder()
     let view = UIView(frame: UIScreen.main.bounds)
-    private init() { view.backgroundColor = .black }
+    private init() {
+        view.backgroundColor = .black
+        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+    }
 }
 
 struct VlcDrawableView: UIViewRepresentable {

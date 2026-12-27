@@ -190,17 +190,23 @@ struct NicknameSheet: View {
 struct InviteLinkSheet: View {
     @Environment(\.dismiss) var dismiss
     @State private var text = ""
+    @State private var errorMsg = ""
     var body: some View {
         NavigationView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("粘贴邀请链接 / 视频直链").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+                Text("粘贴邀请链接 / 房间码").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
                 TextEditor(text: $text).foregroundColor(Theme.text1).font(.system(size: 13))
                     .frame(minHeight: 100).padding(8).background(Theme.surface2).cornerRadius(12)
+                if !errorMsg.isEmpty {
+                    Text(errorMsg).font(.system(size: 12)).foregroundColor(.red)
+                }
                 PrimaryButton(title: "加入房间") {
                     if let q = parseInvite(text) {
                         NotificationCenter.default.post(name: .bilisyncOpenJoin, object: q)
+                        dismiss()
+                    } else {
+                        errorMsg = "格式不正确：请粘贴 bilisync:// 邀请链接或 1–35 位房间码"
                     }
-                    dismiss()
                 }
                 Spacer()
             }.padding(20).background(Theme.bg)
@@ -209,12 +215,19 @@ struct InviteLinkSheet: View {
         }
     }
 
+    /// 先按 URL 解析 room 参数；失败时兼容纯房间码（去首尾空白、转大写、长度 1–35）
     func parseInvite(_ s: String) -> [String: String]? {
-        guard let url = URL(string: s.trimmingCharacters(in: .whitespaces)),
-              let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else { return nil }
-        var q: [String: String] = [:]
-        for i in items { q[i.name] = i.value }
-        return q["room"] != nil ? q : nil
+        let trimmed = s.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if trimmed.contains("://"), let url = URL(string: trimmed),
+           let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems {
+            var q: [String: String] = [:]
+            for i in items { q[i.name] = i.value }
+            if let room = q["room"], !room.isEmpty { return q }
+        }
+        let code = trimmed.trimmingCharacters(in: .whitespacesAndNewlines).uppercased()
+        guard (1...35).contains(code.count) else { return nil }
+        return ["room": code]
     }
 }
 

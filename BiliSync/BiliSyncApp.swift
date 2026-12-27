@@ -1,9 +1,16 @@
 import SwiftUI
+import AVFoundation
 
 @main
 struct BiliSyncApp: App {
     @ObservedObject var state = AppState.shared
     @UIApplicationDelegateAdaptor(AppDelegate.self) var delegate
+
+    init() {
+        // P1：配置音频会话，保证锁屏/切后台不被系统暂停
+        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+        try? AVAudioSession.sharedInstance().setActive(true)
+    }
 
     var body: some Scene {
         WindowGroup {

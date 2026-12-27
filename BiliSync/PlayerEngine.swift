@@ -12,6 +12,7 @@ final class PlayerEngine: NSObject {
     static let shared = PlayerEngine()
 
     private(set) var player: VLCMediaPlayer
+    private(set) var hasStarted = false  // 当前片源是否真正开始播放过（用于缓冲期不误报位置）
     var onStateChange: ((Bool, Double, Double) -> Void)?  // playing, position, duration
     var onEnd: (() -> Void)?
     private var tickTimer: Timer?
@@ -23,6 +24,7 @@ final class PlayerEngine: NSObject {
                                                name: Notification.Name("VLCMediaPlayerStateChanged"), object: player)
         self.tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self = self, self.player.isPlaying else { return }
+            self.hasStarted = true
             let pos = Double(self.player.time.intValue) / 1000.0
             let dur = Double(self.player.media?.length.intValue ?? 0) / 1000.0
             self.onStateChange?(true, pos, dur)
@@ -44,17 +46,22 @@ final class PlayerEngine: NSObject {
               cookie: String = "", referrer: String = "", userAgent: String = "",
               softOnly: Bool = false, isQuark: Bool = false) {
         player.stop()
-        var opts: [String] = []
-        opts.append(softOnly ? "--avcodec-hw=none" : "--avcodec-hw=videotoolbox")
-        opts.append("--network-caching=1500")
-        opts.append("--no-video-title-show")
-        if isQuark {
-            opts.append("--http-reconnect=0")
-            opts.append("--adaptive-logic=predictive")
+        hasStarted = false
+        // P0：先挂载 drawable，确保 VLC 初始化视频输出时已有有效视图（避免首次进入黑屏）
+        if player.drawable == nil {
+            player.drawable = VlcDrawableHolder.shared.view
         }
-        if !cookie.isEmpty { opts.append("--http-cookie=\(cookie)") }
-        if !referrer.isEmpty { opts.append("--http-referrer=\(referrer)") }
-        if !userAgent.isEmpty { opts.append("--http-user-agent=\(userAgent)") }
+        var opts: [String] = []
+        opts.append(softOnly ? "avcodec-hw=none" : "avcodec-hw=videotoolbox")
+        opts.append("network-caching=1500")
+        opts.append("no-video-title-show")
+        if isQuark {
+            opts.append("http-reconnect=0")
+            opts.append("adaptive-logic=predictive")
+        }
+        if !cookie.isEmpty { opts.append("http-cookie=\(cookie)") }
+        if !referrer.isEmpty { opts.append("http-referrer=\(referrer)") }
+        if !userAgent.isEmpty { opts.append("http-user-agent=\(userAgent)") }
 
         guard let u = URL(string: url) else { return }
         let media = VLCMedia(url: u)
@@ -95,6 +102,7 @@ final class PlayerEngine: NSObject {
     @objc private func stateChanged(_ notification: Notification) {
         let state = player.state
         let playing = (state == .playing)
+        if playing { hasStarted = true }
         onStateChange?(playing, position, duration)
         if state == .ended { onEnd?() }
     }

@@ -118,10 +118,29 @@ struct HomeView: View {
                         Circle().fill(state.connected ? Color.green : Color.orange).frame(width: 8, height: 8)
                         Text("房间 \(state.currentRoom) · \(state.syncStatus)").font(.system(size: 11)).foregroundColor(Theme.text2)
                         Spacer()
-                        Button("退出") { sync.disconnect(); state.currentRoom = ""; state.result = nil }
+                        Button("退出") {
+                            sync.disconnect()
+                            state.currentRoom = ""
+                            state.result = nil
+                            state.roomListWithoutFile = false
+                        }
                             .font(.system(size: 12)).foregroundColor(.red)
                     }
                     .padding(10).background(Theme.surface).cornerRadius(12)
+                }
+                // P1：加入空房间后的持久等待状态（不依赖会消失的 toast）
+                if state.connected && state.roomListWithoutFile && !state.showingPlayer {
+                    HStack(spacing: 10) {
+                        ProgressView().tint(Theme.accent)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("已加入房间 \(state.currentRoom)，等待房主发布片源…")
+                                .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text1)
+                            Text("房主在「＋开房间」或播放页「换源」选片后，本机会自动打开播放器")
+                                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                        }
+                        Spacer()
+                    }
+                    .padding(12).background(Theme.surface2).cornerRadius(14)
                 }
 
                 Text("我的房间").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.text1)
