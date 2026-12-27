@@ -20,7 +20,7 @@ final class SyncplayClient {
         func onChat(_ username: String, _ message: String)
         func onRemoteSpeed(_ speed: Float)
         func onRemoteDirectLink(_ json: String)
-        func onRemoteFile(_ fileId: String)
+        func onRemoteFile(_ fileId: String, fromList: Bool)
         func onRoomListWithoutFile()
         func onRoomListState(_ position: Double, _ paused: Bool)
         func onGlobalState(_ position: Double, _ paused: Bool, _ doSeek: Bool, _ setBy: String?, _ messageAge: Double)
@@ -109,6 +109,13 @@ final class SyncplayClient {
         guard logged else { return }
         sendFileMsg()
         requestList()
+    }
+
+    /// 仅在本地记录的片源与服务端不一致时才发送 Set.file（避免重复广播触发 List 风暴）
+    func ensureFile(_ fileId: String, durationSec: Double = 0) {
+        guard !fileId.isEmpty else { return }
+        if fileIdentity == fileId { return }
+        setFile(fileId, durationSec: durationSec)
     }
 
     func sendChat(_ message: String) {
@@ -522,13 +529,14 @@ final class SyncplayClient {
             let had = userList[name] != nil
             if joined && !had { userList[name] = file }
             else if !file.isEmpty || !had { userList[name] = file }
-            if candidate.isEmpty && !file.isEmpty && file != fileIdentity && file != lastReportedRemoteFile {
+            // 不用 lastReportedRemoteFile 做永久去重：否则换源后想切回之前用过的片源会被旧值挡住；
+            // 重复通知由上层 currentFileId/following/换源保护窗口负责
+            if candidate.isEmpty && !file.isEmpty && file != fileIdentity {
                 candidate = file
             }
         }
         if !candidate.isEmpty {
-            lastReportedRemoteFile = candidate
-            callbacks?.onRemoteFile(candidate)
+            callbacks?.onRemoteFile(candidate, fromList: false)
         }
     }
 
@@ -556,15 +564,14 @@ final class SyncplayClient {
                             if let p = info["position"] as? Double { remotePos = p }
                             if let paus = info["paused"] as? Bool { remotePaused = paus }
                         }
-                        if candidate.isEmpty && file != self.lastReportedRemoteFile { candidate = file }
+                        if candidate.isEmpty { candidate = file }
                     }
                 }
             }
             self.callbacks?.onUsers(Array(self.userList.keys))
             if remotePos >= 0 { self.callbacks?.onRoomListState(remotePos, remotePaused) }
             if !candidate.isEmpty {
-                self.lastReportedRemoteFile = candidate
-                self.callbacks?.onRemoteFile(candidate)
+                self.callbacks?.onRemoteFile(candidate, fromList: true)
             } else if self.fileIdentity.isEmpty {
                 // 本机就是片源发布者（List 里只有自己的 file，被上面 file != fileIdentity 过滤）时
                 // 不能误报「等待房主发布片源」，否则房主自己会看到等待提示

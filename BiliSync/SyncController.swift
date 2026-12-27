@@ -35,6 +35,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     // 对齐前不上报本机旧进度，避免把房间里正在播放的进度覆盖成上次退出位置。
     private var hasSyncedRoomState = false
     private var connectAt = Date.distantPast
+    // 片源切换保护窗口：本机换源(主动/跟随)后短时间内忽略 List 快照里其他成员残留的旧片源，
+    // 防止新旧片源来回跳（Set.file 广播的新切换不受影响）
+    private var lastLocalPublishAt = Date.distantPast
+    private var lastLocalPublishFile = ""
+    private var lastSourceSwitchAt = Date.distantPast
+    private var lastSourceSwitchFile = ""
 
     /// 本地播放/暂停/拖动/±10s 操作后调用：短时间内忽略远端状态覆盖（对齐安卓 lastLocalActionAt）
     func noteLocalAction() {
@@ -154,6 +160,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     func publish(_ res: BiliResult) {
         isPublisher = true
         state.result = res
+        lastLocalPublishAt = Date()
+        lastLocalPublishFile = res.roomFileId
+        markSourceSwitched(res.roomFileId)
         let dl = makeDirectLink(res)
         state.lastPublishedLink = dl
         state.directLink = dl
@@ -186,6 +195,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         client?.sendDirectLink(json)
     }
 
+    /// 记录本机片源刚切换（主动发布或跟随远端），用于 List 残留旧片源保护窗口
+    private func markSourceSwitched(_ fileId: String) {
+        guard !fileId.isEmpty else { return }
+        lastSourceSwitchAt = Date()
+        lastSourceSwitchFile = fileId
+    }
+
     /// 片源标识等价判断：兼容旧格式裸 BV 与 bili|BV|cid；cid 为 0 时视为通配
     private func sameFileId(_ a: String, _ b: String) -> Bool {
         if a == b { return true }
@@ -214,7 +230,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             SyncplayClient.sdiag("onConnection(true) room=\(state.currentRoom) publisher=\(isPublisher) hasResult=\(state.result != nil) hasLastLink=\(state.lastPublishedLink != nil)")
             if let res = state.result, isPublisher {
                 publish(res)
-            } else if let dl = state.lastPublishedLink, dl.fresh() {
+            } else if let dl = state.lastPublishedLink, dl.fresh(),
+                      dl.fileId == state.result?.roomFileId {
                 sendDirectLink(dl)
             }
             if let pending = state.pendingRoomFileId.isEmpty ? nil : state.pendingRoomFileId {
@@ -240,7 +257,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
                 guard let self = self, self.state.connected else { return }
                 self.client?.sendSpeed(self.state.userSpeed)
-                if let dl = self.state.lastPublishedLink, dl.fresh() {
+                if let dl = self.state.lastPublishedLink, dl.fresh(),
+                   dl.fileId == self.state.result?.roomFileId {
                     self.sendDirectLink(dl)
                 }
             }
@@ -264,14 +282,17 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             return
         }
         SyncplayClient.sdiag("onRemoteDirectLink file=\(dl.fileId) pending=\(state.pendingRoomFileId) cur=\(state.result?.roomFileId ?? "") publisher=\(isPublisher)")
-        // 只接受本房间当前片源的直链：多房间切换/延迟到达的旧房间直链直接丢弃，
-        // 否则会把正在播的视频切回上一个房间的片源（表现为「进新房间后画面/配乐不对」）
+        // 先缓存（只保留 sentAt 更新的直链，避免晚到的旧片源直链覆盖新直链）。
+        // 注意：安卓换源时「先发直链再发 Set.file」，直链到达瞬间 pending 还是旧片源，
+        // 不能丢弃缓存，否则随后 Set.file 到达时找不到新片源直链只能重新解析。
+        if state.directLink == nil || dl.sentAt >= (state.directLink?.sentAt ?? 0) {
+            state.directLink = dl
+        }
         let expected = state.pendingRoomFileId
         if !expected.isEmpty, !sameFileId(expected, dl.fileId) {
-            SyncplayClient.sdiag("drop direct link for other file expected=\(expected) got=\(dl.fileId)")
+            SyncplayClient.sdiag("defer direct link until Set arrives (cached) expected=\(expected) got=\(dl.fileId)")
             return
         }
-        state.directLink = dl
         if dl.fileId == state.pendingRoomFileId || dl.fileId == state.result?.roomFileId || sameFileId(state.result?.roomFileId ?? "", dl.fileId) || (!isPublisher && expected.isEmpty) {
             // 同一片源已应用过：只缓存直链，不再重复触发 apply（避免多路径 apply 风暴与进度被拉回）
             if dl.fileId == state.result?.roomFileId, appliedRemoteLinkFor == dl.fileId { return }
@@ -279,9 +300,16 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         }
     }
 
-    func onRemoteFile(_ fileId: String) {
+    func onRemoteFile(_ fileId: String, fromList: Bool) {
         if isPublisher && state.result?.roomFileId == fileId { return }
-        followRemoteFile(fileId)
+        // 刚换源(主动发布或跟随新片源)后 4 秒内：List 快照里可能还残留其他成员尚未刷新的旧片源，
+        // 忽略这些旧片源；Set.file 广播（fromList=false）是成员主动切换，立即接受。
+        if fromList, let cur = state.result?.roomFileId, cur != fileId,
+           Date().timeIntervalSince(lastSourceSwitchAt) < 4.0, lastSourceSwitchFile == cur {
+            SyncplayClient.sdiag("ignore stale list file during switch window file=\(fileId) cur=\(cur)")
+            return
+        }
+        followRemoteFile(fileId, fromList: fromList)
     }
 
     func onRoomListWithoutFile() {
@@ -405,7 +433,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     // MARK: 跟随片源
 
-    func followRemoteFile(_ fileId: String) {
+    func followRemoteFile(_ fileId: String, fromList: Bool = false) {
+        // 片源切换保护窗口：List 残留旧片源忽略；主动 Set.file / 进房恢复等入口允许
+        if fromList, let cur = state.result?.roomFileId, cur != fileId,
+           Date().timeIntervalSince(lastSourceSwitchAt) < 4.0, lastSourceSwitchFile == cur {
+            SyncplayClient.sdiag("ignore stale follow(list) during switch window file=\(fileId) cur=\(cur)")
+            return
+        }
         // onConnection 与 onRemoteFile 常对同一 fileId 连续触发；2s 内重复跟随同一片源
         // 会各自发起一次 BiliParser.parse → apply → play，制造起播风暴
         let now = Date()
@@ -470,10 +504,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 DispatchQueue.main.async {
                     // 旧记录可能是裸 BV 号：解析成功后用标准 bili|bvid|cid 重新 Set.file，
                     // 保证房间里两端 fileId 一致（否则安卓/iOS 会把同一视频当成两个片源）。
-                    if fileId != res.roomFileId {
-                        SyncplayClient.sdiag("follow normalize \(fileId) -> \(res.roomFileId)")
-                        self.client?.setFile(res.roomFileId, durationSec: Double(res.durationSec))
-                    }
+                    // 即使本身就是标准 fileId 也要 ensureFile：成员跟随新片源后必须把自己的
+                    // Set.file 同步到服务端，否则服务端用户表里该成员仍停留在旧片源，下一次
+                    // List 会把旧片源当成「别人的新片源」广播回来，导致房间内在新旧片源之间来回跳。
+                    self.client?.ensureFile(res.roomFileId, durationSec: Double(res.durationSec))
+                    self.markSourceSwitched(res.roomFileId)
                     self.apply(res, autoPlay: true, startPos: self.preferredStartPos(fileId: res.roomFileId))
                     // 本机解析出的直链也广播给房间：iOS 重启后以成员身份重进房间时只 Set.file 不 publish，
                     // 安卓会一直等不到直链（表现「安卓无法获取苹果下发的链接」）。
@@ -523,6 +558,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     private func applyDirectLink(_ dl: DirectLink) {
         if state.result?.roomFileId == dl.fileId && isPublisher { return }
+        // 跟随房主/成员直链后：把自己在服务端的片源也更新为新片源（否则下一次 List 会把
+        // 旧片源当成远端片源广播回来，出现新旧片源来回跳）；并记住当前片源直链，
+        // 后续新成员加入补发时用当前片源直链而不是上一个片源的旧直链。
+        state.directLink = dl
+        state.lastPublishedLink = dl
+        markSourceSwitched(dl.fileId)
+        client?.ensureFile(dl.fileId, durationSec: Double(dl.durationSec))
         let parsed = RoomFileId.parse(dl.fileId)
         // BiliResult.bvid 保持纯 BV 号（弹幕/切P/画质重载依赖它），夸克则维持 quark|fid
         let resBvid = parsed.isQuark ? dl.fileId : parsed.bvid
