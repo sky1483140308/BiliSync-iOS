@@ -26,12 +26,12 @@ typedef void (^MpvLogHandler)(int level, NSString *message);
 /// 倍速
 - (void)setSpeed:(double)speed;
 /// 当前位置/时长（秒）
-- (double)position;
-- (double)duration;
+@property (nonatomic, readonly) double position;
+@property (nonatomic, readonly) double duration;
 /// 是否正在播放/缓冲/暂停
-- (BOOL)isPlaying;
-- (BOOL)isBuffering;
-- (BOOL)isPaused;
+@property (nonatomic, readonly) BOOL isPlaying;
+@property (nonatomic, readonly) BOOL isBuffering;
+@property (nonatomic, readonly) BOOL isPaused;
 /// 终止并释放 mpv 句柄（可在后台线程安全调用）
 - (void)terminate;
 

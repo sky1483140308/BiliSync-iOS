@@ -17,7 +17,7 @@ final class PlayerEngine: NSObject {
     var onEnd: (() -> Void)?
     private var bridge: MpvBridge?
     private var attachedLayer: AVSampleBufferDisplayLayer?
-    private var hasStarted = false
+    private(set) var hasStarted = false
     private var lastReportAt = Date.distantPast
     private var lastReportedPos: Double = -1
     private let logLock = NSLock()
@@ -105,7 +105,7 @@ final class PlayerEngine: NSObject {
         // 兜底：动态创建一个 AVSampleBufferDisplayLayer 加到 view 上
         let l = AVSampleBufferDisplayLayer()
         l.frame = view.bounds
-        l.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        l.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         l.videoGravity = .resizeAspect
         view.layer.addSublayer(l)
         attachedLayer = l
