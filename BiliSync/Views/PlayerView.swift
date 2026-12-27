@@ -49,12 +49,12 @@ struct PlayerView: View {
         .sheet(isPresented: $showSwitchInput) { SwitchSourceSheet { input in
             handleSwitchSource(input)
         } }
-        .actionSheet(isPresented: $showMore) { moreActionSheet }
+        .sheet(isPresented: $showMore) { moreSettingsSheet }
         .sheet(isPresented: $showQuality) { QualityPanel { qn in
             state.currentQn = qn
             reloadQuality()
         } }
-        .actionSheet(isPresented: $showSwitch) { switchActionSheet }
+        .sheet(isPresented: $showSwitch) { switchSourceSheet }
         .onAppear {
             // 兜底：进房后强制收起首页残留键盘，避免遮挡画面与底部控件
             BiliSyncApp.dismissKeyboard()
@@ -234,9 +234,7 @@ struct PlayerView: View {
                     .padding(.horizontal, 9).padding(.vertical, 5)
                     .background(Color.white.opacity(0.28)).cornerRadius(12)
             }
-            // 小窗（PiP）
-            iconBtn(.pip, size: 20) { state.toast("小窗播放需系统 PiP 支持，请使用全屏观看") }
-            // 更多（齿轮）
+            // 更多（齿轮）；iOS 小窗不可用，已取消 PiP 按钮
             iconBtn(.gear, size: 19) { showMore = true }
         }
         .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 16)
@@ -259,7 +257,7 @@ struct PlayerView: View {
                         PlayerEngine.shared.seek(seekValue)
                         state.posSec = seekValue
                         state.seekingByUser = true
-                        sync.reportState(true)
+                        sync.noteLocalAction()
                         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { state.seekingByUser = false }
                     }
                 })
@@ -274,13 +272,13 @@ struct PlayerView: View {
                 barBtn { switchPage((state.result?.currentP ?? 1) - 1) } label: {
                     IconView(icon: .prev, size: 20)
                 }
-                barBtn { PlayerEngine.shared.seek(state.posSec - 10); sync.reportState(true) } label: {
+                barBtn { PlayerEngine.shared.seek(state.posSec - 10); sync.noteLocalAction() } label: {
                     IconView(icon: .back10, size: 24)
                 }
                 barBtn { togglePause() } label: {
                     IconView(icon: state.paused ? .play : .pause, size: 26)
                 }
-                barBtn { PlayerEngine.shared.seek(state.posSec + 10); sync.reportState(true) } label: {
+                barBtn { PlayerEngine.shared.seek(state.posSec + 10); sync.noteLocalAction() } label: {
                     IconView(icon: .fwd10, size: 24)
                 }
                 barBtn { switchPage((state.result?.currentP ?? 1) + 1) } label: {
@@ -386,7 +384,7 @@ struct PlayerView: View {
         let next = !state.paused
         PlayerEngine.shared.setPaused(next)
         state.paused = next
-        sync.reportState(true)
+        sync.noteLocalAction()
         if !next { scheduleAutoHide() } else { hideWork?.cancel() }
     }
 
@@ -429,35 +427,33 @@ struct PlayerView: View {
         state.toast("倍速 \(fmtSpeed(speed))x" + (state.currentRoom.isEmpty ? "" : "（已同步房间）"))
     }
 
-    var moreActionSheet: ActionSheet {
-        var buttons: [ActionSheet.Button] = [
-            .default(Text("切换画质（当前 \(BiliQuality.name(state.result?.quality ?? state.currentQn))）")) { showQuality = true },
-            .default(Text(state.danmakuOn ? "关闭弹幕" : "开启弹幕")) { state.danmakuOn.toggle() },
-            .default(Text("不遮挡底部字幕：\(state.danmakuBottomReserve ? "已开启" : "已关闭")")) {
+    /// 自定义 sheet 版「更多设置」：替代 ActionSheet，避免 iDroid 上弹窗不显示导致设置打不开
+    var moreSettingsSheet: some View {
+        SheetMenu(title: state.result?.title ?? "播放器", items: [
+            SheetMenuItem("切换画质（当前 \(BiliQuality.name(state.result?.quality ?? state.currentQn))）") { showQuality = true },
+            SheetMenuItem(state.danmakuOn ? "关闭弹幕" : "开启弹幕") { state.danmakuOn.toggle() },
+            SheetMenuItem("不遮挡底部字幕：\(state.danmakuBottomReserve ? "已开启" : "已关闭")") {
                 state.danmakuBottomReserve.toggle()
                 LocalStore.shared.setDanmakuBottomReserve(state.danmakuBottomReserve)
             },
-            .default(Text("解码：\(state.hwdecSoftOnly ? "软解（最稳）" : "硬解·VideoToolbox")（点击切换）")) {
+            SheetMenuItem("解码：\(state.hwdecSoftOnly ? "软解（最稳）" : "硬解·VideoToolbox")（点击切换）") {
                 state.hwdecSoftOnly.toggle()
                 LocalStore.shared.setHwdecSoftOnly(state.hwdecSoftOnly)
                 if let res = state.result { sync.apply(res, autoPlay: !state.paused, startPos: state.posSec) }
             },
-            .default(Text(state.syncEnabled ? "同步观看：开（点击切为独立播放）" : "同步观看：关（点击跟随房间）")) {
+            SheetMenuItem(state.syncEnabled ? "同步观看：开（点击切为独立播放）" : "同步观看：关（点击跟随房间）") {
                 sync.setSyncEnabled(!state.syncEnabled)
             },
-            .default(Text(state.currentRoom.isEmpty ? "分享房间链接（先加入房间）" : "分享房间链接（邀请好友进房）")) { showInvite = true },
-            .default(Text(state.currentRoom.isEmpty ? "更换视频（换源）" : "更换视频（换源并同步给房间）")) { showSwitch = true }
-        ]
-        buttons.append(.cancel(Text("退出播放器")) { closePlayer() })
-        return ActionSheet(title: Text(state.result?.title ?? "播放器"), buttons: buttons)
+            SheetMenuItem(state.currentRoom.isEmpty ? "分享房间链接（先加入房间）" : "分享房间链接（邀请好友进房）") { showInvite = true },
+            SheetMenuItem(state.currentRoom.isEmpty ? "更换视频（换源）" : "更换视频（换源并同步给房间）") { showSwitch = true }
+        ], cancelTitle: "退出播放器", cancelAction: { closePlayer() })
     }
 
-    var switchActionSheet: ActionSheet {
-        ActionSheet(title: Text("更换视频"), message: Text("粘贴 B 站链接或从夸克网盘选片"), buttons: [
-            .default(Text("从夸克网盘选片 · 会员满速")) { showQuark = true },
-            .default(Text("粘贴 B 站链接换源")) { showSwitchInput = true },
-            .cancel()
-        ])
+    var switchSourceSheet: some View {
+        SheetMenu(title: "更换视频", subtitle: "粘贴 B 站链接或从夸克网盘选片", items: [
+            SheetMenuItem("从夸克网盘选片 · 会员满速") { showQuark = true },
+            SheetMenuItem("粘贴 B 站链接换源") { showSwitchInput = true }
+        ], cancelTitle: "取消", cancelAction: { })
     }
 
     /// 切换分 P（对齐安卓 switchPage）
@@ -734,5 +730,59 @@ struct RoomInviteSheet: View {
             }
             SecondaryButton(title: "关闭") { dismiss() }
         }.padding(20).background(Theme.bg)
+    }
+}
+
+struct SheetMenuItem {
+    let title: String
+    let action: () -> Void
+    init(_ title: String, _ action: @escaping () -> Void) { self.title = title; self.action = action }
+}
+
+/** 通用底部菜单 sheet：替代 UIAlertController(.actionSheet) 在 iDroid 上弹不出的兼容问题 */
+struct SheetMenu: View {
+    let title: String
+    var subtitle: String? = nil
+    let items: [SheetMenuItem]
+    let cancelTitle: String
+    let cancelAction: () -> Void
+    @Environment(\.dismiss) var dismiss
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Text(title).font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text2)
+                .frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.vertical, 12)
+            if let sub = subtitle {
+                Text(sub).font(.system(size: 12)).foregroundColor(Theme.text3)
+                    .frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.bottom, 8)
+            }
+            Divider().background(Theme.surface2)
+            ScrollView {
+                VStack(spacing: 0) {
+                    ForEach(Array(items.indices), id: \.self) { i in
+                        Button {
+                            dismiss()
+                            items[i].action()
+                        } label: {
+                            Text(items[i].title).font(.system(size: 15)).foregroundColor(Theme.text1)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 18).padding(.vertical, 13)
+                        }
+                        Divider().background(Theme.surface2).padding(.leading, 18)
+                    }
+                }
+            }
+            Button {
+                dismiss()
+                cancelAction()
+            } label: {
+                Text(cancelTitle).font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.accent)
+                    .frame(maxWidth: .infinity).padding(.vertical, 14)
+            }
+        }
+        .background(Theme.surface)
+        .cornerRadius(18)
+        .padding(.horizontal, 10)
+        .padding(.bottom, 10)
     }
 }

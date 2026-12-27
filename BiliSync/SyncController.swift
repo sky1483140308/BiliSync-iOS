@@ -18,6 +18,15 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var followWork: DispatchWorkItem?
     private var lastWaitToastRoom: String = ""
     private var lastCorrectAt: Date = Date.distantPast
+    // 对齐安卓 applyGlobalState：本地操作保护窗口 + 全局暂停态记忆，避免刚点播放就被房间 paused@0 拉停
+    private var lastLocalActionAt: Date = Date.distantPast
+    private var globalPaused: Bool = false  // 跟随片源默认 autoPlay 起播
+
+    /// 本地播放/暂停/拖动/±10s 操作后调用：短时间内忽略远端状态覆盖（对齐安卓 lastLocalActionAt）
+    func noteLocalAction() {
+        lastLocalActionAt = Date()
+        client?.reportState(true)
+    }
 
     // MARK: 连接
 
@@ -25,12 +34,23 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         disconnect()
         lastWaitToastRoom = ""
         firstGlobalApplied = false
+        globalPaused = false
+        lastLocalActionAt = Date.distantPast
         state.roomListWithoutFile = false
         state.currentRoom = room
         state.connected = false
         state.syncStatus = "连接 \(state.syncHost):\(LocalStore.syncPort) ..."
-        let name = state.nickname.isEmpty ? (state.uname.isEmpty ? "观众" : state.uname) : state.nickname
-        state.nickname = name
+        // 默认昵称带随机后缀并持久化：与安卓「观众1234」区分，避免同名被 Syncplay 服务端
+        // 当作同一用户覆盖（表现：房间只显示 1 人 / 双方互相顶掉）
+        let name: String
+        if !state.nickname.isEmpty {
+            name = state.nickname
+        } else {
+            let generated = "iOS\(Int.random(in: 1000...9999))"
+            state.nickname = generated
+            LocalStore.shared.setNickname(generated)
+            name = generated
+        }
         let c = SyncplayClient(host: state.syncHost, port: LocalStore.syncPort,
                                username: name, room: room, callbacks: self)
         client = c
@@ -175,30 +195,56 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     func onGlobalState(_ position: Double, _ paused: Bool, _ doSeek: Bool, _ setBy: String?, _ messageAge: Double) {
         guard state.syncEnabled, !isPublisher else { return }
+        // 对齐安卓 applyGlobalState：
+        // 1) 本地刚操作过（600ms）忽略远端覆盖，避免「一点播放就被房间 paused@0 拉停」
+        if Date().timeIntervalSince(lastLocalActionAt) < 0.6 { return }
+        // 2) 缓冲/起播中（尚未真正起播）不做纠偏，避免 seek 丢缓冲、paused@0 把刚起的播掐死
+        if !PlayerEngine.shared.hasStarted && !PlayerEngine.shared.isPlaying {
+            if paused && position <= 0.5 { return }
+        }
+        // 3) 服务器初始 paused@0 且本机已在播/有进度：保留本机继续播，并把本地状态上报房间（不从 0 拉回）
+        if !firstGlobalApplied {
+            firstGlobalApplied = true
+            if paused && position <= 0.5 && (PlayerEngine.shared.isPlaying || state.posSec > 1.0) {
+                PlayerEngine.shared.setPaused(false)
+                state.paused = false
+                globalPaused = false
+                client?.reportState(true)
+                return
+            }
+        }
         let target = max(0, position + (paused ? 0 : messageAge))
         // 夸克 HLS 为异步 seek（可能落到分片边界），阈值收紧到 0.7 秒并加最小纠偏间隔 1.5 秒；B 站源保持 1.2 秒
         let isHls = state.result?.isQuark == true
         let threshold = isHls ? 0.7 : 1.2
         let now = Date()
-        if doSeek || !firstGlobalApplied {
+        if doSeek && setBy != state.nickname {
             PlayerEngine.shared.seek(target)
-            firstGlobalApplied = true
             lastCorrectAt = now
         } else if abs(target - state.posSec) > threshold && now.timeIntervalSince(lastCorrectAt) >= 1.5 {
             PlayerEngine.shared.seek(target)
             lastCorrectAt = now
         }
-        PlayerEngine.shared.setPaused(paused)
-        state.paused = paused
+        // 暂停态变化时才真正调用 setPaused（避免每秒重复 pause 打断 VLC 起播）
+        if paused != globalPaused {
+            PlayerEngine.shared.setPaused(paused)
+            state.paused = paused
+            globalPaused = paused
+        }
         state.posSec = target
     }
 
     func getLocalState() -> (position: Double, paused: Bool, doSeek: Bool)? {
         guard state.result != nil || state.waitingForSource else { return nil }
-        // 起播缓冲期间（尚未真正开始播放）不报告旧位置（如 0），避免把对端拉回起点；
-        // 一旦起播过，暂停时仍照常上报 paused 状态
-        guard PlayerEngine.shared.hasStarted || PlayerEngine.shared.isPlaying else { return nil }
-        return (state.posSec, state.paused, state.seekingByUser)
+        if PlayerEngine.shared.hasStarted || PlayerEngine.shared.isPlaying {
+            return (state.posSec, state.paused, state.seekingByUser)
+        }
+        // 起播缓冲期：本机明确处于播放 intent 时上报期望状态，避免房间一直停留在 paused@0、
+        // 反复下发暂停把刚点播放的 VLC 掐死（对齐安卓 applyResult 后 reportLocal(false)）
+        if !state.paused && state.result != nil {
+            return (state.posSec, false, state.seekingByUser)
+        }
+        return nil
     }
 
     // MARK: 跟随片源
@@ -234,17 +280,26 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             return
         }
 
-        // B 站片源：优先用缓存直链，否则本机解析
+        // B 站片源：优先用缓存直链，否则本机解析（fileId = bili|bvid|cid，需拆出 bvid/cid）
         if let dl = state.directLink, dl.fileId == fileId, dl.fresh() {
             applyDirectLink(dl)
             return
         }
+        let parsed = RoomFileId.parse(fileId)
+        guard !parsed.bvid.isEmpty else { return }
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
             do {
-                let res = try BiliParser.parse(fileId, pageIndex: 1, qn: self.state.currentQn,
+                var res = try BiliParser.parse(parsed.bvid, pageIndex: 1, qn: self.state.currentQn,
                                                cookie: self.state.biliCookie,
                                                maxAllowedQn: BiliQuality.maxQn(loggedIn: self.state.isLoggedIn, isVip: self.state.isVip))
+                // 对齐安卓 loadRemoteSource：若房主给的是具体 cid 且不是第 1 P，定位到对应分 P
+                if parsed.cid > 0, parsed.cid != res.cid,
+                   let hit = res.pages.first(where: { $0.cid == parsed.cid }), hit.page != 1 {
+                    res = try BiliParser.parse(parsed.bvid, pageIndex: hit.page, qn: self.state.currentQn,
+                                               cookie: self.state.biliCookie,
+                                               maxAllowedQn: BiliQuality.maxQn(loggedIn: self.state.isLoggedIn, isVip: self.state.isVip))
+                }
                 DispatchQueue.main.async { self.apply(res, autoPlay: true, startPos: max(0, self.state.pendingRoomPos)) }
             } catch {
                 DispatchQueue.main.async { self.state.toast("跟随片源失败：\(error.localizedDescription)") }
@@ -290,13 +345,16 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     private func applyDirectLink(_ dl: DirectLink) {
         if state.result?.roomFileId == dl.fileId && isPublisher { return }
+        let parsed = RoomFileId.parse(dl.fileId)
+        // BiliResult.bvid 保持纯 BV 号（弹幕/切P/画质重载依赖它），夸克则维持 quark|fid
+        let resBvid = parsed.isQuark ? dl.fileId : parsed.bvid
         let res = BiliResult(
-            bvid: dl.fileId, cid: 0, title: dl.title.isEmpty ? "房间片源" : dl.title,
-            pages: [BiliPage(cid: 0, page: 1, part: dl.title, duration: dl.durationSec)],
+            bvid: resBvid, cid: parsed.cid, title: dl.title.isEmpty ? "房间片源" : dl.title,
+            pages: [BiliPage(cid: parsed.cid, page: 1, part: dl.title, duration: dl.durationSec)],
             playUrl: dl.playUrl, videoUrl: dl.videoUrl.isEmpty ? nil : dl.videoUrl,
             audioUrl: dl.audioUrl.isEmpty ? nil : dl.audioUrl, isDash: dl.isDash,
             quality: dl.quality, acceptQuality: [dl.quality], durationSec: dl.durationSec,
-            sourceKind: dl.sourceKind, sourceFid: dl.fileId.hasPrefix("quark|") ? String(dl.fileId.dropFirst("quark|".count)) : "",
+            sourceKind: dl.sourceKind, sourceFid: parsed.fid,
             httpCookie: dl.cookie, httpReferrer: dl.referrer, httpUserAgent: dl.userAgent
         )
         appliedRemoteLinkFor = dl.fileId
@@ -312,6 +370,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         state.posSec = safeStart
         state.durationSec = Double(res.durationSec)
         state.paused = !autoPlay
+        globalPaused = !autoPlay
+        firstGlobalApplied = false
+        lastLocalActionAt = Date()  // 起播保护窗口：避免开局瞬间房间 paused@0 把起播掐停
         let url = res.isDash ? (res.videoUrl ?? res.playUrl) : res.playUrl
         guard !url.isEmpty else { return }
         PlayerEngine.shared.play(url: url, audioUrl: res.isDash ? res.audioUrl : nil,
@@ -322,6 +383,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         if !res.isQuark {
             loadDanmaku(res)
         }
+        // 起播即主动上报一次播放态，让房间全局状态从 paused@0 切到「播放中」，避免成员被拉停
+        if autoPlay { client?.reportState(true) }
     }
 
     func loadDanmaku(_ res: BiliResult) {

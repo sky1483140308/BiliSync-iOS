@@ -80,7 +80,7 @@ final class MediaCenter {
     private func setPlaying(_ playing: Bool) {
         PlayerEngine.shared.setPaused(!playing)
         AppState.shared.paused = !playing
-        SyncController.shared.reportState(true)
+        SyncController.shared.noteLocalAction()
         pushState(playing: playing)
     }
 

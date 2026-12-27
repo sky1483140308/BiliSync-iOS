@@ -35,9 +35,33 @@ struct BiliResult: Codable, Equatable {
     var fileIdentity: String {
         isQuark ? "quark|\(sourceFid)" : "\(bvid)|p\(currentP)"
     }
-    // 房间片源标识：B 站用 bvid，夸克用 quark|fid（与 Android 一致）
-    var roomFileId: String { isQuark ? "quark|\(sourceFid)" : bvid }
+    // 房间片源标识：与 Android 完全一致 —— B 站 bili|bvid|cid，夸克 quark|fid
+    // 安卓 onRemoteFile 只接受 bili| / quark| 前缀，裸 bvid 会被直接丢弃（表现为安卓进 iOS 房间没视频、只见 1 人）
+    var roomFileId: String { isQuark ? "quark|\(sourceFid)" : "bili|\(bvid)|\(cid)" }
     var currentP: Int = 1
+}
+
+/// 房间片源标识解析（与 Android MainActivity.onRemoteFile 一致）
+struct RoomFileId {
+    let raw: String
+    let isQuark: Bool
+    let bvid: String
+    let cid: Int64
+    let fid: String
+
+    static func parse(_ raw: String) -> RoomFileId {
+        if raw.hasPrefix("quark|") {
+            return RoomFileId(raw: raw, isQuark: true, bvid: "", cid: 0, fid: String(raw.dropFirst("quark|".count)))
+        }
+        if raw.hasPrefix("bili|") {
+            let p = raw.split(separator: "|")
+            let bvid = p.count > 1 ? String(p[1]) : ""
+            let cid = p.count > 2 ? Int64(p[2]) ?? 0 : 0
+            return RoomFileId(raw: raw, isQuark: false, bvid: bvid, cid: cid, fid: "")
+        }
+        // 兼容旧格式裸 BV 号
+        return RoomFileId(raw: raw, isQuark: false, bvid: raw, cid: 0, fid: "")
+    }
 }
 
 // MARK: - 直链下发（Chat 分片重组后的 JSON）
