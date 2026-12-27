@@ -240,7 +240,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 let res = try BiliParser.parse(fileId, pageIndex: 1, qn: self.state.currentQn,
                                                cookie: self.state.biliCookie,
                                                maxAllowedQn: BiliQuality.maxQn(loggedIn: self.state.isLoggedIn, isVip: self.state.isVip))
-                DispatchQueue.main.async { self.apply(res, autoPlay: true, startPos: self.state.pendingRoomPos) }
+                DispatchQueue.main.async { self.apply(res, autoPlay: true, startPos: max(0, self.state.pendingRoomPos)) }
             } catch {
                 DispatchQueue.main.async { self.state.toast("跟随片源失败：\(error.localizedDescription)") }
             }
@@ -303,13 +303,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         state.result = res
         state.waitingForSource = false
         state.showingPlayer = true
-        state.posSec = startPos
+        let safeStart = max(0, startPos)
+        state.posSec = safeStart
         state.durationSec = Double(res.durationSec)
         state.paused = !autoPlay
         let url = res.isDash ? (res.videoUrl ?? res.playUrl) : res.playUrl
         guard !url.isEmpty else { return }
         PlayerEngine.shared.play(url: url, audioUrl: res.isDash ? res.audioUrl : nil,
-                                  startSec: startPos, paused: !autoPlay, speed: state.userSpeed,
+                                  startSec: safeStart, paused: !autoPlay, speed: state.userSpeed,
                                   cookie: res.httpCookie, referrer: res.httpReferrer,
                                   userAgent: res.httpUserAgent, softOnly: state.hwdecSoftOnly,
                                   isQuark: res.isQuark)

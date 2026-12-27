@@ -119,7 +119,6 @@ struct PlayerView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture { revealControls() }
-                .onDisappear { PlayerEngine.shared.detach() }
 
             if state.danmakuOn {
                 DanmakuView(items: danmaku.items, coverage: CGFloat(state.danmakuCoverage),
@@ -490,41 +489,39 @@ struct SwitchSourceSheet: View {
     }
 }
 
-/** VLC 画面承载 UIView：在 layoutSubviews 里强制铺满父视图，避免 SwiftUI AutoLayout 把它压成 0×0 */
+/** VLC 画面承载 UIView：完全服从 SwiftUI 分配的 bounds，绝不自行改 frame。
+ *  之前强行撑成全屏(390×864)会越界盖住下方聊天面板并拦截全部触摸，导致触控失效；
+ *  SwiftUI 通过 AutoLayout 设置本视图尺寸，layoutSubviews 里只做「尺寸有效时 attach」。 */
 final class VlcVideoContainer: UIView {
     override func layoutSubviews() {
         super.layoutSubviews()
-        let sb = superview?.bounds ?? .zero
-        let target = (sb.width >= 1 && sb.height >= 1) ? sb : UIScreen.main.bounds
-        if bounds.size != target.size || bounds.width < 1 || bounds.height < 1 {
-            frame = target
+        // 不做任何 frame 赋值，避免与 SwiftUI AutoLayout 打架、越界遮挡下方聊天区
+        if bounds.width >= 1 && bounds.height >= 1 {
+            PlayerEngine.shared.attach(self)
         }
     }
 }
 
 final class VlcDrawableHolder {
     static let shared = VlcDrawableHolder()
-    let view = VlcVideoContainer(frame: UIScreen.main.bounds)
+    // 初始 .zero，由 SwiftUI 布局决定真实尺寸；不再预设 UIScreen.main.bounds
+    let view = VlcVideoContainer(frame: .zero)
     private init() {
         view.backgroundColor = .black
         view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        // 触摸交给 SwiftUI 层（revealControls / 控件按钮），避免 UIKit 视图拦截点击
+        view.isUserInteractionEnabled = false
     }
 }
 
 struct VlcDrawableView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
-        let v = VlcDrawableHolder.shared.view
-        DispatchQueue.main.async { PlayerEngine.shared.attach(v) }
-        return v
+        VlcDrawableHolder.shared.view
     }
     func updateUIView(_ uiView: UIView, context: Context) {
+        // 只确保 drawable 绑定，绝不改 frame
         DispatchQueue.main.async {
-            let sb = uiView.superview?.bounds ?? .zero
-            let target = (sb.width >= 1 && sb.height >= 1) ? sb : UIScreen.main.bounds
-            if uiView.frame.size != target.size { uiView.frame = target }
-            if let cur = PlayerEngine.shared.player.drawable as? UIView, cur !== uiView {
-                PlayerEngine.shared.attach(uiView)
-            } else if PlayerEngine.shared.player.drawable == nil {
+            if uiView.bounds.width >= 1 && uiView.bounds.height >= 1 {
                 PlayerEngine.shared.attach(uiView)
             }
         }

@@ -22,25 +22,43 @@ final class PlayerEngine: NSObject {
         .first?.appendingPathComponent("player_i.log")
     private let vlcLogURL: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
         .first?.appendingPathComponent("vlc_i.log")
-    // 防止 handleList / onConnection / onRemoteDirectLink 多路径在 1.5s 内对同一 URL 重复 stop+play，
-    // 把刚起播的 VLC 不断打断在 opening/buffering，永远进不了稳定播放
+    // 防止 handleList / onConnection / onRemoteDirectLink 多路径在短时间内对同一片源重复 stop+play，
+    // 把刚起播的 VLC 不断打断在 opening/buffering，永远进不了稳定播放。
+    // 关键：B 站每次解析/CDN 调度给同一视频的域名与签名都不同，必须按「片源标识」去重而非完整 URL。
     private var lastPlayURL: String = ""
+    private var lastPlayMediaKey: String = ""
     private var lastPlayAt: Date = Date.distantPast
+    private var vlcLogEnabled = false
+
+    /// 提取片源标识：忽略 CDN 域名与签名 query，只保留路径里的资源文件名（如 44720720149-1-192.mp4）
+    private func mediaKey(_ url: String) -> String {
+        guard let u = URL(string: url), let last = u.path.split(separator: "/").last else { return url }
+        return String(last)
+    }
 
     override init() {
         self.player = VLCMediaPlayer()
         super.init()
         diag("=== PlayerEngine init ===")
         // 官方落盘 API：per-media 的 :file-logging 在 MobileVLCKit 中无效，
-        // 必须用 VLCLibrary.setDebugLoggingToFile 才能拿到 vout/aout/decoder 真实报错。
-        // 用 ObjC 反射调用，规避 Swift 对 +sharedLibrary 导入名（shared / sharedLibrary）的版本差异。
-        if let vp = vlcLogURL?.path,
-           let cls = NSClassFromString("VLCLibrary") as? NSObject.Type,
-           let lib = cls.perform(Selector("sharedLibrary")) as? NSObject {
-            _ = lib.perform(Selector("setDebugLoggingToFile:"), with: vp as NSString)
-            diag("VLC debug log file=\(vp) set=yes")
-        } else {
-            diag("VLC debug log: VLCLibrary reflection failed")
+        // 需用 VLCLibrary 单例的 setDebugLoggingToFile: 才能拿到 vout/aout/decoder 真实报错。
+        // +sharedLibrary 是类方法，perform 返回 Unmanaged，需 takeUnretainedValue 桥接；
+        // 逐一尝试常见导入名，全部失败则退回 per-media 日志选项。
+        self.vlcLogEnabled = false
+        if let vp = vlcLogURL?.path {
+            for sel in ["sharedLibrary", "shared", "sharedInstance"] {
+                guard let cls = NSClassFromString("VLCLibrary") as? NSObject.Type,
+                      cls.responds(to: Selector(sel)),
+                      let unmanaged = cls.perform(Selector(sel)),
+                      let lib = unmanaged.takeUnretainedValue() as? NSObject else { continue }
+                _ = lib.perform(Selector("setDebugLoggingToFile:"), with: vp as NSString)
+                self.vlcLogEnabled = true
+                diag("VLC debug log file=\(vp) via \(sel) set=yes")
+                break
+            }
+            if !self.vlcLogEnabled {
+                diag("VLC debug log: VLCLibrary reflection failed")
+            }
         }
         NotificationCenter.default.addObserver(self, selector: #selector(stateChanged(_:)),
                                                name: Notification.Name("VLCMediaPlayerStateChanged"), object: player)
@@ -92,15 +110,9 @@ final class PlayerEngine: NSObject {
     }
 
     func attach(_ view: UIView) {
-        // iDroid / SwiftUI 布局完成前可能把承载 view 压成 0×0，VLC 无有效输出尺寸即黑屏。
-        // 兜底强制铺满全屏，并触发布局后再绑定 drawable。
-        if view.bounds.width < 1 || view.bounds.height < 1 {
-            let sb = view.superview?.bounds ?? .zero
-            let full = (sb.width >= 1 && sb.height >= 1) ? sb : UIScreen.main.bounds
-            view.frame = full
-            view.setNeedsLayout()
-            view.layoutIfNeeded()
-        }
+        // 绝不修改 view.frame：SwiftUI AutoLayout 负责尺寸，强行撑全屏会越界盖住聊天区并致触控失效。
+        // 布局完成前 bounds 可能是 0×0，此时跳过，等 VlcVideoContainer.layoutSubviews 拿到有效尺寸再绑定。
+        guard view.bounds.width >= 1 && view.bounds.height >= 1 else { return }
         // 同一个 UIView 反复赋给 player.drawable 会让 VLC 重建 vout（表现为起播一秒后卡顿/黑屏）
         if let cur = player.drawable as? UIView, cur === view {
             return
@@ -120,15 +132,23 @@ final class PlayerEngine: NSObject {
               paused: Bool = false, speed: Float = 1.0,
               cookie: String = "", referrer: String = "", userAgent: String = "",
               softOnly: Bool = false, isQuark: Bool = false) {
-        // 多路径可能同时触发对同一 URL 的 play，1.5s 内重复且正在起播则忽略，
-        // 避免 player.stop() 把刚 opening/buffering 的 VLC 反复打断，永远卡在 buffering
+        // 多路径会同时触发对同一片源的 play，且 B 站 CDN 域名/签名每次都变，
+        // 因此按 mediaKey 在 6s 内去重且正在起播/播放中则忽略，避免 player.stop() 反复打断 VLC。
+        // 注意：换画质/换源时资源文件名会变（192.mp4 → 30080.m4s），不会被误拦；
+        // 用户手动 seek 走 seek() 不经 play，也不受影响。
         let now = Date()
-        if url == lastPlayURL, now.timeIntervalSince(lastPlayAt) < 1.5,
-           (player.state == .opening || player.state == .buffering || player.state == .playing) {
-            diag("skip dup play (same url within 1.5s, state=\(player.state.rawValue))")
+        let mkey = mediaKey(url)
+        let sameMedia = (mkey == lastPlayMediaKey) || (url == lastPlayURL)
+        // 含 .stopped：多条同步回调可能形成 play→stop→play 循环（每轮 play 开头 player.stop() 产生 stopped），
+        // 只在明确 error/ended 时允许重试，避免起播期被同步风暴反复掐断
+        let busy = (player.state == .opening || player.state == .buffering ||
+                    player.state == .playing || player.state == .stopped)
+        if sameMedia, now.timeIntervalSince(lastPlayAt) < 6.0, busy {
+            diag("skip dup play (same media within 6s, state=\(player.state.rawValue))")
             return
         }
         lastPlayURL = url
+        lastPlayMediaKey = mkey
         lastPlayAt = now
         diag("play url=\(url.prefix(160)) audio=\(audioUrl?.prefix(80) ?? "nil") start=\(startSec) softOnly=\(softOnly) isQuark=\(isQuark)")
         player.stop()
