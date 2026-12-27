@@ -18,6 +18,7 @@ workflows:
           pod install --repo-update
       - name: Build unsigned .app
         script: |
+          set -o pipefail
           xcodebuild -workspace BiliSync.xcworkspace \
             -scheme BiliSync \
             -configuration Release \
@@ -25,7 +26,7 @@ workflows:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            clean build
+            clean build 2>&1 | tee build_err.txt
       - name: Package unsigned IPA
         script: |
           mkdir -p Payload
@@ -35,3 +36,4 @@ workflows:
     artifacts:
       - BiliSync-unsigned.ipa
       - /tmp/xcodebuild_logs/*.log
+      - build_err.txt
