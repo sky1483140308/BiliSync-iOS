@@ -30,8 +30,13 @@ final class PlayerEngine: NSObject {
     private var lastPlayAt: Date = Date.distantPast
     private var vlcLogEnabled = false
 
+    /// VLC 是否处于 opening/buffering（等价于安卓 pausedForCache/loading）
+    var isBuffering: Bool {
+        player.state == .opening || player.state == .buffering
+    }
+
     /// 提取片源标识：忽略 CDN 域名与签名 query，只保留路径里的资源文件名（如 44720720149-1-192.mp4）
-    private func mediaKey(_ url: String) -> String {
+    func mediaKey(_ url: String) -> String {
         guard let u = URL(string: url), let last = u.path.split(separator: "/").last else { return url }
         return String(last)
     }
@@ -136,6 +141,17 @@ final class PlayerEngine: NSObject {
         player.stop()
         player.drawable = nil
         MediaCenter.shared.clear()
+        // 关键：退出播放器后清空去重记忆，否则重进房间时 6s 内同一片源的 play 会被
+        // 「skip dup play」拦掉，VLC 停在 .stopped 永远起不来（表现：第二次进房无法播放）。
+        lastPlayURL = ""
+        lastPlayMediaKey = ""
+        lastPlayAt = Date.distantPast
+        hasStarted = false
+    }
+
+    /// VLC 是否处于起播/播放中（用于同步层幂等判断，不含 .stopped）
+    var isActive: Bool {
+        player.state == .opening || player.state == .buffering || player.state == .playing
     }
 
     /** 播放：主 URL（或 DASH 视频轨）+ 可选音频副轨 + 请求头 */
@@ -150,12 +166,13 @@ final class PlayerEngine: NSObject {
         let now = Date()
         let mkey = mediaKey(url)
         let sameMedia = (mkey == lastPlayMediaKey) || (url == lastPlayURL)
-        // 含 .stopped：多条同步回调可能形成 play→stop→play 循环（每轮 play 开头 player.stop() 产生 stopped），
-        // 只在明确 error/ended 时允许重试，避免起播期被同步风暴反复掐断
-        let busy = (player.state == .opening || player.state == .buffering ||
-                    player.state == .playing || player.state == .stopped)
-        if sameMedia, now.timeIntervalSince(lastPlayAt) < 6.0, busy {
-            diag("skip dup play (same media within 6s, state=\(player.state.rawValue))")
+        // 只在 VLC 真正起播/播放中（opening/buffering/playing）才去重；
+        // 绝不含 .stopped！否则 detach() 或 player.stop() 之后同一片源的重新 play 会被拦掉，
+        // VLC 停在 stopped 永远起不来（日志铁证：skip dup play (state=0) → 第二次进房无法播放）。
+        // 起播期的重复 apply 由 SyncController 层的幂等保护吸收，不靠把 stopped 也算 busy 来掩盖。
+        let busy = isActive
+        if sameMedia, now.timeIntervalSince(lastPlayAt) < 3.0, busy {
+            diag("skip dup play (same media within 3s, state=\(player.state.rawValue))")
             return
         }
         lastPlayURL = url
@@ -254,7 +271,13 @@ final class PlayerEngine: NSObject {
         }
         diag("state=\(sname) pos=\(position) dur=\(duration) drawable=\(player.drawable != nil)")
         if playing { hasStarted = true }
-        onStateChange?(playing, position, duration)
+        // 关键：VLC 起播期会在 playing↔buffering 间反复抖动，buffering/opening 并不代表用户暂停。
+        // 若把 buffering 当 playing=false 回调，PlayerView 会把 state.paused 置 true 并上报房间，
+        // 房间再下发 paused 把刚起的播掐停 → 「进房反复暂停/播放」的正反馈抖动。
+        // 只在 playing/paused/stopped/ended/error 回调暂停态；进度仍由 tickTimer 持续刷新。
+        if state != .buffering && state != .opening {
+            onStateChange?(playing, position, duration)
+        }
         // 状态切换（起播/暂停/停止/结束）即时刷新系统媒体中心
         if state == .playing || state == .paused || state == .stopped || state == .ended {
             syncMediaCenter(playing: playing)

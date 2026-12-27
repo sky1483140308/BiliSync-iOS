@@ -21,6 +21,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     // 对齐安卓 applyGlobalState：本地操作保护窗口 + 全局暂停态记忆，避免刚点播放就被房间 paused@0 拉停
     private var lastLocalActionAt: Date = Date.distantPast
     private var globalPaused: Bool = false  // 跟随片源默认 autoPlay 起播
+    // 幂等保护：多路径（onConnection/onRemoteFile/onRemoteDirectLink）短时间内会对同一片源
+    // 反复触发 followRemoteFile/apply，每次重新解析 CDN → play(start=0) 造成状态机风暴
+    private var lastAppliedFileId: String = ""
+    private var lastAppliedMediaKey: String = ""
+    private var lastAppliedAt: Date = Date.distantPast
+    private var lastFollowedFileId: String = ""
+    private var lastFollowedAt: Date = Date.distantPast
 
     /// 本地播放/暂停/拖动/±10s 操作后调用：短时间内忽略远端状态覆盖（对齐安卓 lastLocalActionAt）
     func noteLocalAction() {
@@ -198,7 +205,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 对齐安卓 applyGlobalState：
         // 1) 本地刚操作过（600ms）忽略远端覆盖，避免「一点播放就被房间 paused@0 拉停」
         if Date().timeIntervalSince(lastLocalActionAt) < 0.6 { return }
-        // 2) 缓冲/起播中（尚未真正起播）不做纠偏，避免 seek 丢缓冲、paused@0 把刚起的播掐死
+        // 2) 缓冲/起播中（含拖动进度条 seek 后的重新缓冲）完全不做纠偏或暂停，
+        //    对齐安卓 applyGlobalState 的 `if (pausedForCache || loading) return`。
+        //    否则 seek 引起的 buffering 会被房间 paused 状态打断，出现「播放→暂停→播放」抖动。
+        if PlayerEngine.shared.isBuffering { return }
         if !PlayerEngine.shared.hasStarted && !PlayerEngine.shared.isPlaying {
             if paused && position <= 0.5 { return }
         }
@@ -250,6 +260,15 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     // MARK: 跟随片源
 
     func followRemoteFile(_ fileId: String) {
+        // onConnection 与 onRemoteFile 常对同一 fileId 连续触发；2s 内重复跟随同一片源
+        // 会各自发起一次 BiliParser.parse → apply → play，制造起播风暴
+        let now = Date()
+        if fileId == lastFollowedFileId, now.timeIntervalSince(lastFollowedAt) < 2.0,
+           state.result?.roomFileId == fileId {
+            return
+        }
+        lastFollowedFileId = fileId
+        lastFollowedAt = now
         state.pendingRoomFileId = fileId
         state.roomListWithoutFile = false
         isPublisher = false
@@ -363,6 +382,22 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     /// 应用到播放器（VLC）
     func apply(_ res: BiliResult, autoPlay: Bool, startPos: Double = 0) {
+        let url = res.isDash ? (res.videoUrl ?? res.playUrl) : res.playUrl
+        // 幂等保护：多路径短时间内对同一片源同一资源的重复 apply 不再重建 VLC（不再 play(start=0)），
+        // 避免把已起播的进度拉回 0、反复 stop+play。注意换画质/换源时资源文件名会变，不会被误拦。
+        let mkey = PlayerEngine.shared.mediaKey(url)
+        let now = Date()
+        if res.roomFileId == lastAppliedFileId, mkey == lastAppliedMediaKey,
+           now.timeIntervalSince(lastAppliedAt) < 3.0, PlayerEngine.shared.isActive {
+            state.result = res
+            state.waitingForSource = false
+            state.showingPlayer = true
+            if !res.isQuark { loadDanmaku(res) }
+            return
+        }
+        lastAppliedFileId = res.roomFileId
+        lastAppliedMediaKey = mkey
+        lastAppliedAt = now
         state.result = res
         state.waitingForSource = false
         state.showingPlayer = true
@@ -373,7 +408,6 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         globalPaused = !autoPlay
         firstGlobalApplied = false
         lastLocalActionAt = Date()  // 起播保护窗口：避免开局瞬间房间 paused@0 把起播掐停
-        let url = res.isDash ? (res.videoUrl ?? res.playUrl) : res.playUrl
         guard !url.isEmpty else { return }
         PlayerEngine.shared.play(url: url, audioUrl: res.isDash ? res.audioUrl : nil,
                                   startSec: safeStart, paused: !autoPlay, speed: state.userSpeed,
