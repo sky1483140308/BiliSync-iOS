@@ -320,7 +320,8 @@ final class PlayerEngine: NSObject {
         diag("play url=\(spec.url.prefix(160)) audio=\(spec.audioUrl?.prefix(80) ?? "nil") start=\(spec.startSec) softOnly=\(spec.softOnly) isQuark=\(spec.isQuark) fresh#\(gen) retry=\(retry)", force: true)
         var opts: [String] = []
         opts.append(spec.softOnly ? "avcodec-hw=none" : "avcodec-hw=videotoolbox")
-        opts.append("network-caching=600")
+        // 对齐早期「随拖随放」日志的 network-caching=1500（600 在 iDroid 容器下 seek 缓冲更不稳）
+        opts.append("network-caching=1500")
         opts.append("no-video-title-show")
         opts.append("avcodec-threads=2")
         if spec.isQuark {

@@ -203,6 +203,7 @@ final class AppState: ObservableObject {
     }
 
     func reloadLocalSettings() {
+        LocalStore.shared.migrateHwdecSoftOnce()
         syncHost = LocalStore.shared.syncHost
         shareDirectLink = LocalStore.shared.shareDirectLink
         quarkCookie = LocalStore.shared.quarkCookie

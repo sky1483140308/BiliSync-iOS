@@ -182,6 +182,16 @@ final class LocalStore {
     func setDanmakuFontScale(_ v: Float) { defs.set(v, forKey: "danmaku_font_scale") }
     var hwdecSoftOnly: Bool { defs.object(forKey: "hwdec_soft_only") as? Bool ?? true }
     func setHwdecSoftOnly(_ v: Bool) { defs.set(v, forKey: "hwdec_soft_only") }
+    /// 一次性迁移：iDroid 上 VideoToolbox 硬解在 seek 时不可靠，把历史遗留的硬解设置重置回软解
+    /// （对齐早期「随拖随放」的 avcodec-hw=none + network-caching=1500）；之后用户仍可手动切硬解。
+    func migrateHwdecSoftOnce() {
+        let key = "hwdec_soft_migrated_v1"
+        guard !defs.bool(forKey: key) else { return }
+        defs.set(true, forKey: key)
+        if !(defs.object(forKey: "hwdec_soft_only") as? Bool ?? true) {
+            defs.set(true, forKey: "hwdec_soft_only")
+        }
+    }
 }
 
 
