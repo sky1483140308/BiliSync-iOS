@@ -86,7 +86,8 @@ struct PlayerView: View {
             playerStage(landscape: false)
                 .frame(width: size.width, height: vh)
             RoomChatDock()
-                .frame(width: size.width, maxHeight: .infinity)
+                .frame(width: size.width)
+                .frame(maxHeight: .infinity)
         }
     }
 
@@ -510,7 +511,9 @@ struct VlcDrawableView: UIViewRepresentable {
             let sb = uiView.superview?.bounds ?? .zero
             let target = (sb.width >= 1 && sb.height >= 1) ? sb : UIScreen.main.bounds
             if uiView.frame.size != target.size { uiView.frame = target }
-            if PlayerEngine.shared.player.drawable !== uiView {
+            if let cur = PlayerEngine.shared.player.drawable as? UIView, cur !== uiView {
+                PlayerEngine.shared.attach(uiView)
+            } else if PlayerEngine.shared.player.drawable == nil {
                 PlayerEngine.shared.attach(uiView)
             }
         }
