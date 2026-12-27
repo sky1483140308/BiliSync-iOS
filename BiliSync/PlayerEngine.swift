@@ -415,32 +415,19 @@ final class PlayerEngine: NSObject {
         }
     }
 
-    /// 与早期「安卓无法控制苹果进度条、但苹果随拖随放」版本一致的直接 seek：
-    /// 播放态直接设 player.time，不暂停、不重建、不轮询状态机。历史日志证明播放态直接设 time
-    /// 会即时跳到目标（0.0 -> 301.1），后来加的 pause/状态机/看门狗反而把这条可靠路径破坏了。
+    /// 与早期「随拖随放」版本一致：任何状态下都第一时间直接设 player.time，
+    /// 不暂停、不 defer、不重建、不轮询状态机。VLC 播放中一 seek 就进 buffering，
+    /// 若在 buffering/opening 时把拖动推迟(seek deferred)，连续拖动会全被吞掉=「拖了没反应」；
+    /// 直接设 time 则 VLC 带着新起点缓冲播放，真机与 iDroid 均即时生效。
+    /// seekTargetPos/isSeeking 仅作为同步层与 UI 的防回弹保护窗口标记，不干预播放器本身。
     func seek(_ sec: Double) {
         guard sec >= 0 else { return }
-        let st = player.state
-        // 尚未起播成功时 seek 无效，记为待定 seek，等 playing 再执行
-        if st == .opening || st == .buffering || st == .stopped {
-            pendingSeek = sec
-            seekTargetPos = sec
-            seekStartedAt = Date()
-            armSeekTimeout()
-            diag("seek deferred \(sec) (state=\(st.rawValue))")
-            return
-        }
         pendingSeek = nil
-        // 先记录设置前的真实位置：VLC 的 player.time 在 set 后会立刻返回新目标值，
-        // 若用 set 之后的位置判断「已接近目标」会把 seek 保护误判为完成而立刻清掉，
-        // 随后 tick/状态回调把旧位置写回 state.posSec 并上报房间（表现为拖不动/弹回）。
-        let beforeSet = position
         seekTargetPos = sec
         seekStartedAt = Date()
         armSeekTimeout()
         player.time = VLCTime(int: Int32(sec * 1000))
-        diag("seek \(sec) (state=\(st.rawValue) before=\(beforeSet))", force: true)
-        if abs(beforeSet - sec) <= 1.0 { seekTargetPos = nil }
+        diag("seek \(sec) (state=\(player.state.rawValue))", force: true)
     }
 
     func setPaused(_ paused: Bool) {
