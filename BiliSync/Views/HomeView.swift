@@ -14,7 +14,6 @@ struct HomeView: View {
     @State private var showNickname = false
     @State private var showInviteLink = false
     @State private var showSettings = false
-    @State private var showOwnerExitConfirm = false
     @State private var rooms: [LocalStore.RoomEntry] = LocalStore.shared.rooms()
     @State private var joined: [LocalStore.JoinedRoom] = LocalStore.shared.joinedRooms()
     @State private var history: [LocalStore.HistoryEntry] = LocalStore.shared.history()
@@ -42,12 +41,6 @@ struct HomeView: View {
         .sheet(isPresented: $showNickname) { NicknameSheet() }
         .sheet(isPresented: $showInviteLink) { InviteLinkSheet() }
         .sheet(isPresented: $showSettings) { MoreSettingsSheet() }
-        .alert("解散房间？", isPresented: $showOwnerExitConfirm) {
-            Button("取消", role: .cancel) {}
-            Button("解散房间", role: .destructive) { doLeaveRoom() }
-        } message: {
-            Text("你是房主，退出会立即销毁房间并让所有成员退出，之后无法再用该房间码重建。")
-        }
         .onAppear {
             state.reloadLocalSettings()
             state.reloadAccount()
@@ -80,18 +73,6 @@ struct HomeView: View {
                 roomCode = room
                 handleInvite(room: room, bvid: q["bvid"], page: Int(q["page"] ?? "1") ?? 1)
             }
-        }
-    }
-
-    private func doLeaveRoom() {
-        if sync.isOwner {
-            sync.leaveAsOwner()
-        } else {
-            sync.disconnect()
-            state.currentRoom = ""
-            state.roomOwner = ""
-            state.result = nil
-            state.roomListWithoutFile = false
         }
     }
 
@@ -149,11 +130,6 @@ struct HomeView: View {
                         LocalStore.shared.setShareDirectLink(state.shareDirectLink)
                         state.toast(state.shareDirectLink ? "已开启房主代取链下发" : "已关闭，成员各自解析")
                     }
-                    SettingRow(title: "房主退出二次确认", subtitle: state.ownerExitConfirm ? "开（退出会解散房间并踢出成员，防误触）" : "关（房主退出直接解散房间）", chevron: false) {
-                        state.ownerExitConfirm.toggle()
-                        LocalStore.shared.setOwnerExitConfirm(state.ownerExitConfirm)
-                        state.toast(state.ownerExitConfirm ? "已开启房主退出二次确认" : "已关闭房主退出二次确认")
-                    }
                     SettingRow(title: "夸克网盘", subtitle: state.quarkCookie.isEmpty ? "填 Cookie 浏览我的网盘 · 会员满速" : "已填 Cookie · 点击浏览我的网盘 · 会员满速") { showQuark = true }
                     SettingRow(title: "更多设置", subtitle: "画质 / 解码 / 弹幕 / 账号") { showSettings = true }
                 }
@@ -165,12 +141,11 @@ struct HomeView: View {
                         Circle().fill(state.connected ? Color.green : Color.orange).frame(width: 8, height: 8)
                         Text("房间 \(state.currentRoom) · \(state.syncStatus)").font(.system(size: 11)).foregroundColor(Theme.text2)
                         Spacer()
-                        Button(sync.isOwner ? "解散房间" : "退出") {
-                            if sync.isOwner && state.ownerExitConfirm {
-                                showOwnerExitConfirm = true
-                            } else {
-                                doLeaveRoom()
-                            }
+                        Button("退出") {
+                            sync.disconnect()
+                            state.currentRoom = ""
+                            state.result = nil
+                            state.roomListWithoutFile = false
                         }
                             .font(.system(size: 12)).foregroundColor(.red)
                     }

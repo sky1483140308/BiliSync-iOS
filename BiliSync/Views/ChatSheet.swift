@@ -18,16 +18,9 @@ struct ChatSheet: View {
                     ScrollView(.horizontal, showsIndicators: false) {
                         HStack {
                             ForEach(state.users, id: \.self) { u in
-                                HStack(spacing: 4) {
-                                    Text(u).font(.system(size: 12)).foregroundColor(Theme.text1)
-                                    if !state.roomOwner.isEmpty && u == state.roomOwner {
-                                        Text("房主").font(.system(size: 9, weight: .semibold))
-                                            .foregroundColor(.white).padding(.horizontal, 4).padding(.vertical, 1)
-                                            .background(Theme.accent).cornerRadius(4)
-                                    }
-                                }
-                                .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(Theme.surface2).cornerRadius(12)
+                                Text(u).font(.system(size: 12)).foregroundColor(Theme.text1)
+                                    .padding(.horizontal, 10).padding(.vertical, 6)
+                                    .background(Theme.surface2).cornerRadius(12)
                             }
                         }
                     }.padding(10)
