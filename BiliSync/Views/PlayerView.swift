@@ -599,8 +599,10 @@ struct PlayerView: View {
         isLandscape = landscape
         let mask: UIInterfaceOrientationMask = landscape ? .landscapeRight : .portrait
         let target: UIInterfaceOrientation = landscape ? .landscapeRight : .portrait
-        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+        if #available(iOS 16.0, *) {
+            if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+                scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+            }
         }
         DispatchQueue.main.async {
             UIDevice.current.setValue(NSNumber(value: target.rawValue), forKey: "orientation")
@@ -1136,8 +1138,6 @@ struct SwitchSourceSheet: View {
  *  之前强行撑成全屏(390×864)会越界盖住下方聊天面板并拦截全部触摸，导致触控失效；
  *  SwiftUI 通过 AutoLayout 设置本视图尺寸，layoutSubviews 里只做「尺寸有效时 attach」。 */
 final class VlcVideoContainer: UIView {
-    /// libmpv 的 vo=avfoundation 直接写入 AVSampleBufferDisplayLayer
-    override class var layerClass: AnyClass { AVSampleBufferDisplayLayer.self }
     override func layoutSubviews() {
         super.layoutSubviews()
         // 不做任何 frame 赋值，避免与 SwiftUI AutoLayout 打架、越界遮挡下方聊天区

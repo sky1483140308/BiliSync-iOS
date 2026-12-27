@@ -29,7 +29,7 @@ struct CreateRoomSheet: View {
                 }
                 if source == 0 {
                     TextField("粘贴 BV 号 / B站链接 / 分享文案", text: $url)
-                        .foregroundColor(Theme.text1).autocorrectionDisabled()
+                        .foregroundColor(Theme.text1).disableAutocorrection(true)
                         .padding(12).background(Theme.surface2).cornerRadius(12)
                     Text("留空则建房后等待选片，或粘贴邀请链接加入").font(.system(size: 11)).foregroundColor(Theme.text3)
                 } else {

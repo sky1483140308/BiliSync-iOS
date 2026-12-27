@@ -109,7 +109,7 @@ struct HomeView: View {
                     TextField("粘贴链接 / 输入房间码", text: $roomCode)
                         .foregroundColor(Theme.text1)
                         .focused($focusedField, equals: .roomCode)
-                        .autocorrectionDisabled()
+                        .disableAutocorrection(true)
                         .onSubmit { focusedField = nil; applyInviteText(roomCode) }
                     Button("加入") { focusedField = nil; applyInviteText(roomCode) }
                         .font(.system(size: 14, weight: .semibold))
@@ -239,7 +239,7 @@ struct HomeView: View {
                     Text("B 站视频").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text1)
                     HStack {
                         TextField("粘贴 B 站链接 / BV 号 / 分享文案", text: $urlText)
-                            .foregroundColor(Theme.text1).autocorrectionDisabled()
+                            .foregroundColor(Theme.text1).disableAutocorrection(true)
                             .focused($focusedField, equals: .urlText)
                         Button(parsing ? "解析中…" : "解析播放") { parseAndPlay() }
                             .disabled(parsing || urlText.isEmpty)

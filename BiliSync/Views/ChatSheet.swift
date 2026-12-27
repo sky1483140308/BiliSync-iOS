@@ -151,7 +151,7 @@ struct ServerSheet: View {
                     .font(.system(size: 12)).foregroundColor(Theme.text3)
                 TextField("syncplay.pl 或 电脑局域网 IP", text: $host)
                     .foregroundColor(Theme.text1).padding(12).background(Theme.surface2).cornerRadius(12)
-                    .autocorrectionDisabled()
+                    .disableAutocorrection(true)
                 PrimaryButton(title: "保存") {
                     LocalStore.shared.setSyncHost(host)
                     state.syncHost = LocalStore.shared.syncHost

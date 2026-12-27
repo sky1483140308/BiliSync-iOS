@@ -2,7 +2,7 @@ name: BiliSync
 options:
   bundleIdPrefix: top
   deploymentTarget:
-    iOS: "16.0"
+    iOS: "15.0"
   generateEmptyDirectories: true
 settings:
   base:
@@ -11,8 +11,7 @@ settings:
     CURRENT_PROJECT_VERSION: "48"
     SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1,2"
-    IPHONEOS_DEPLOYMENT_TARGET: "16.0"
-    SWIFT_OBJC_BRIDGING_HEADER: "BiliSync/BiliSync-Bridging-Header.h"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
     GENERATE_INFOPLIST_FILE: NO
     INFOPLIST_FILE: BiliSync/Info.plist
     ENABLE_BITCODE: NO
