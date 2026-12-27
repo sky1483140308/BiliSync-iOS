@@ -66,8 +66,6 @@ final class PlayerEngine: NSObject {
     // 本地拖动进度：记录目标与开始时间，seek 生效前不把旧位置回调给 UI/同步层（否则进度条被 tick 拉回=「拖动没反应」）
     private var seekTargetPos: Double?
     private var seekStartedAt = Date.distantPast
-    // seek 代次：每次 seek 递增，用于取消过期的兜底校验（不再依赖 seekTargetPos 是否被超时清掉）
-    private var seekGen = 0
     var isSeeking: Bool { seekTargetPos != nil }
     var seekingTarget: Double? { seekTargetPos }
 
@@ -419,8 +417,6 @@ final class PlayerEngine: NSObject {
 
     func seek(_ sec: Double) {
         guard sec >= 0 else { return }
-        seekGen += 1
-        let gen = seekGen
         let st = player.state
         // opening/buffering：VLC 还没准备好，记为待定 seek，进入 playing 时自动应用
         if st == .opening || st == .buffering {
@@ -446,44 +442,19 @@ final class PlayerEngine: NSObject {
             }
             return
         }
+        // playing / paused：直接设置 player.time，伴随拖动即时跳转缓冲播放（与安卓 mpv 行为一致），
+        // 不暂停、不重建。上一版「暂停→设位置→恢复→校验失败重建」会在 iDroid 上制造反复黑屏缓冲，
+        // 且远端 doSeek 也会被迫先暂停；实机日志证明 playing 态直接设 time 是生效的。
         pendingSeek = nil
+        let beforeSet = position
         seekTargetPos = sec
         seekStartedAt = Date()
         armSeekTimeout()
-        let wantPaused = intendedPaused || st == .paused
-        if st == .paused {
-            // 暂停态：直接定位即可（iDroid 上暂停时 seek 是可靠的）
-            let before = position
-            player.time = VLCTime(int: Int32(sec * 1000))
-            diag("seek paused \(sec) (before=\(before))", force: true)
-            if abs(before - sec) <= 1.0 { seekTargetPos = nil }
-            return
-        }
-        // 播放中：iDroid 的 VLC 在 playing 状态直接设 player.time 经常不生效（必须暂停后才会更新）。
-        // 因此统一走「暂停 → 设位置 → 恢复播放」，再在 1.2s 后校验，未到位则重建全新实例从目标起播。
-        diag("seek playing \(sec) -> pause/seek/play", force: true)
-        player.pause()
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-            guard let self = self, self.seekGen == gen, !self.suspended else { return }
-            self.player.time = VLCTime(int: Int32(sec * 1000))
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
-                guard let self = self, self.seekGen == gen, !self.suspended else { return }
-                if !wantPaused && self.player.state != .playing { self.player.play() }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
-                    guard let self = self, self.seekGen == gen, !self.suspended else { return }
-                    let cur = self.position
-                    if abs(cur - sec) > 3.0, let spec = self.lastSpec {
-                        self.diag("seek verify failed cur=\(cur) target=\(sec) -> rebuild", force: true)
-                        var next = spec
-                        next.startSec = sec
-                        next.paused = wantPaused
-                        self.startFresh(spec: next, retry: 1)
-                    } else {
-                        self.seekTargetPos = nil
-                    }
-                }
-            }
-        }
+        player.time = VLCTime(int: Int32(sec * 1000))
+        diag("seek \(sec) (state=\(st.rawValue) before=\(beforeSet))", force: true)
+        // VLC 的 player.time 在设置后会立即返回目标值，必须用「设置前」位置判断是否已在目标附近；
+        // 否则保护窗口会被误清，tick 把旧位置写回 state.posSec 并上报房间（表现为拖不动/弹回）。
+        if abs(beforeSet - sec) <= 1.0 { seekTargetPos = nil }
     }
 
     func setPaused(_ paused: Bool) {

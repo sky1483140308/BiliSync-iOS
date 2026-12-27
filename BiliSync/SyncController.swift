@@ -114,7 +114,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         lastAppliedAt = Date.distantPast
         lastFollowedFileId = ""
         lastFollowedAt = Date.distantPast
-        state.syncStatus = "连接 \(state.syncHost):\(LocalStore.syncPort) ..."
+        state.syncStatus = "正在连接房间…"
         // 默认昵称带随机后缀并持久化：与安卓「观众1234」区分，避免同名被 Syncplay 服务端
         // 当作同一用户覆盖（表现：房间只显示 1 人 / 双方互相顶掉）
         let name: String

@@ -231,7 +231,7 @@ final class SyncplayClient {
             clearOutLines()
             if stopped.value || !running.value { break }
             failStreak = ok ? 1 : failStreak + 1
-            status("同步连接已断开，自动重连中（当前片源保持不变）…")
+            uiStatus("同步连接已断开，自动重连中…")
             DispatchQueue.main.async { [weak self] in self?.callbacks?.onConnection(false) }
             Thread.sleep(forTimeInterval: failStreak >= 3 ? 4.0 : 1.5)
         }
@@ -333,7 +333,8 @@ final class SyncplayClient {
                 if lineData.last == 13 { lineData.removeLast() }
                 guard let line = String(data: lineData, encoding: .utf8), !line.isEmpty else { continue }
                 rxCount += 1
-                if diag { status("RX " + String(line.prefix(220))) }
+                // 原始协议 JSON 只写文件诊断日志，绝不刷到界面（避免「软件代码」外露）
+                SyncplayClient.sdiag("RX " + String(line.prefix(220)))
                 if let obj = try? JSONSerialization.jsonObject(with: lineData) as? [String: Any] {
                     handleMessages(obj)
                 }
@@ -356,7 +357,12 @@ final class SyncplayClient {
         return line
     }
 
+    /// 技术诊断状态：只写文件日志，不刷到界面（避免 IP、端口、rx/tx、socket 等技术信息外露）
     private func status(_ text: String) {
+        SyncplayClient.sdiag("STATUS " + text)
+    }
+    /// 仅友好中文状态才展示到界面
+    private func uiStatus(_ text: String) {
         DispatchQueue.main.async { [weak self] in self?.callbacks?.onStatus(text) }
     }
 
@@ -432,9 +438,9 @@ final class SyncplayClient {
                         self.userList.removeAll()
                         self.lastReportedRemoteFile = ""
                         if let motd = hello["motd"] as? String, !motd.isEmpty {
-                            self.callbacks?.onStatus("服务器公告：\(motd)")
+                            self.status("服务器公告：\(motd)")
                         }
-                        self.callbacks?.onStatus("已加入房间 \(self.room)")
+                        self.uiStatus("已加入房间 \(self.room)")
                         self.callbacks?.onConnection(true)
                         self.sendFileMsg()
                         self.requestList()
@@ -528,7 +534,7 @@ final class SyncplayClient {
                 self.callbacks?.onUsers(Array(self.userList.keys))
             }
             if let name = ((set["room"] as? [String: Any])?["name"] as? String) {
-                self.callbacks?.onStatus("房间：\(name)")
+                self.status("房间：\(name)")
             }
         }
     }
