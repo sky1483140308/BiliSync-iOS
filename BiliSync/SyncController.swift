@@ -14,6 +14,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var isPublisher = false
     private var firstGlobalApplied = false
     private var lastLocalReportAt: Date = Date()
+    // 自身聊天回显去重：Syncplay 会把 Chat 广播回发送者，SyncplayClient 已按 username 过滤；
+    // 这里再按「本机刚发过的相同文案」兜底，彻底避免显示重复/灰色回文
+    private var lastLocalChatText: String = ""
+    private var lastLocalChatAt: Date = Date.distantPast
     private var appliedRemoteLinkFor: String = ""
     private var followWork: DispatchWorkItem?
     private var lastWaitToastRoom: String = ""
@@ -197,7 +201,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     func sendChat(_ text: String) {
         client?.sendChat(text)
-        if !text.trimmingCharacters(in: .whitespaces).isEmpty {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        if !t.isEmpty {
+            // 记录本机刚发送的内容，供 onChat 兜底去除服务器回显的自身消息
+            lastLocalChatText = t
+            lastLocalChatAt = Date()
             state.chat.append(ChatMessage(user: state.nickname, text: text, mine: true))
         }
     }
@@ -380,6 +388,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     }
 
     func onChat(_ username: String, _ message: String) {
+        // 兜底去重：服务器回显的自身消息（相同文案且 2s 内本机刚发过）直接丢弃
+        let t = message.trimmingCharacters(in: .whitespaces)
+        if username == state.nickname, t == lastLocalChatText,
+           Date().timeIntervalSince(lastLocalChatAt) < 2.0 { return }
         state.chat.append(ChatMessage(user: username, text: message, mine: false))
         if state.chat.count > 200 { state.chat.removeFirst(state.chat.count - 200) }
     }
