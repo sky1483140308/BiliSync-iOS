@@ -221,7 +221,7 @@ struct HomeView: View {
         }
         // 占满剩余高度并允许纵向滚动：房间超过 4 个时列表可顺畅滑到底部选择后面的房间
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .scrollDismissesKeyboard(.immediately)
+        .dismissKeyboardOnScroll()
     }
 
     // MARK: 片源页
@@ -477,4 +477,15 @@ struct HomeView: View {
 extension Notification.Name {
     static let bilisyncOpenJoin = Notification.Name("bilisyncOpenJoin")
     static let bilisyncRoomChanged = Notification.Name("bilisyncRoomChanged")
+}
+
+extension View {
+    @ViewBuilder
+    func dismissKeyboardOnScroll() -> some View {
+        if #available(iOS 16.0, *) {
+            self.scrollDismissesKeyboard(.immediately)
+        } else {
+            self
+        }
+    }
 }
