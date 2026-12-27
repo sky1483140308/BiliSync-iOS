@@ -123,6 +123,134 @@ final class DanmakuCanvas: UIView {
     }
 }
 
+/// 弹幕设置面板（对齐 Android PlayerActivity.showDanmakuPanel）
+/// - 覆盖区域：20% / 50% / 全屏（chips）
+/// - 底部字幕避让开关
+/// - 字体大小：小 / 标准 / 大 / 特大（chips）+ 细调滑杆（约 10~30sp）
+/// 修改立即写入 AppState（实时驱动 DanmakuCanvas 重排）并持久化到 LocalStore
+struct DanmakuSettingsPanel: View {
+    @ObservedObject var state = AppState.shared
+    @Environment(\.dismiss) private var dismiss
+
+    private let coverageOpts: [(Float, String)] = [(0.2, "20%"), (0.5, "50%"), (1.0, "全屏")]
+    private let fontOpts: [(Float, String)] = [(0.8, "小"), (1.0, "标准"), (1.3, "大"), (1.55, "特大")]
+
+    var body: some View {
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack {
+                    Text("弹幕设置").font(.system(size: 17, weight: .semibold)).foregroundColor(Theme.text1)
+                    Spacer()
+                    Button { dismiss() } label: {
+                        Text("关闭").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.accent)
+                    }
+                }
+                .padding(.horizontal, 18).padding(.vertical, 14)
+                Divider().background(Theme.surface2)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 18) {
+                        // 显示弹幕
+                        HStack {
+                            Text("显示弹幕").font(.system(size: 15)).foregroundColor(Theme.text1)
+                            Spacer()
+                            Toggle("", isOn: $state.danmakuOn).labelsHidden()
+                        }
+                        // 覆盖区域
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("覆盖区域").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text2)
+                            HStack(spacing: 10) {
+                                ForEach(coverageOpts.indices, id: \.self) { i in
+                                    chip(coverageOpts[i].1, selected: isCoverageSelected(coverageOpts[i].0)) {
+                                        setCoverage(coverageOpts[i].0)
+                                    }
+                                }
+                            }
+                        }
+                        // 底部字幕避让
+                        HStack {
+                            Text("不遮挡底部字幕").font(.system(size: 15)).foregroundColor(Theme.text1)
+                            Spacer()
+                            Toggle("", isOn: Binding(
+                                get: { state.danmakuBottomReserve },
+                                set: { v in
+                                    state.danmakuBottomReserve = v
+                                    LocalStore.shared.setDanmakuBottomReserve(v)
+                                }
+                            )).labelsHidden()
+                        }
+                        // 字体大小
+                        VStack(alignment: .leading, spacing: 10) {
+                            HStack {
+                                Text("字体大小").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text2)
+                                Spacer()
+                                Text("≈\(Int(round(17 * state.danmakuFontScale)))sp")
+                                    .font(.system(size: 12)).foregroundColor(Theme.text2)
+                            }
+                            HStack(spacing: 10) {
+                                ForEach(fontOpts.indices, id: \.self) { i in
+                                    chip(fontOpts[i].1, selected: isFontSelected(fontOpts[i].0)) {
+                                        setFont(fontOpts[i].0)
+                                    }
+                                }
+                            }
+                            Slider(value: Binding(
+                                get: { Double(state.danmakuFontScale) },
+                                set: { v in setFont(Float((v * 20).rounded() / 20)) }
+                            ), in: 0.6...1.8, step: 0.05)
+                            .accentColor(Theme.accent)
+                            HStack {
+                                Text("小").font(.system(size: 11)).foregroundColor(Theme.text2)
+                                Spacer()
+                                Text("大").font(.system(size: 11)).foregroundColor(Theme.text2)
+                            }
+                        }
+                        Text("覆盖区域 20% 只占画面顶部一条；全屏会铺满整个播放器。字体大小按 17sp 为「标准」基准。")
+                            .font(.system(size: 12)).foregroundColor(Theme.text2)
+                    }
+                    .padding(.horizontal, 18).padding(.vertical, 16)
+                }
+                Divider().background(Theme.surface2)
+                Button { dismiss() } label: {
+                    Text("完成").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                        .frame(maxWidth: .infinity).padding(.vertical, 14)
+                        .background(Theme.accent).cornerRadius(12)
+                        .padding(.horizontal, 18).padding(.vertical, 10)
+                }
+            }
+        }
+    }
+
+    private func isCoverageSelected(_ v: Float) -> Bool {
+        abs(state.danmakuCoverage - v) < 0.06
+    }
+    private func isFontSelected(_ v: Float) -> Bool {
+        abs(state.danmakuFontScale - v) < 0.04
+    }
+    private func setCoverage(_ v: Float) {
+        state.danmakuCoverage = v
+        state.danmakuOn = true
+        LocalStore.shared.setDanmakuCoverage(v)
+    }
+    private func setFont(_ v: Float) {
+        state.danmakuFontScale = v
+        state.danmakuOn = true
+        LocalStore.shared.setDanmakuFontScale(v)
+    }
+
+    private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundColor(selected ? .white : Theme.text1)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 10)
+                .background(selected ? Theme.accent : Theme.surface2)
+                .cornerRadius(10)
+        }
+    }
+}
+
 struct DanmakuView: UIViewRepresentable {
     let items: [DanmakuCanvas.DItem]
     let coverage: CGFloat

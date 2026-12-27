@@ -21,6 +21,7 @@ struct PlayerView: View {
     @State private var showSwitchInput = false
     @State private var showQuark = false
     @State private var showInvite = false
+    @State private var showDanmaku = false
     @State private var seekValue: Double = 0
     @State private var dragging = false
     @State private var hideWork: DispatchWorkItem?
@@ -28,6 +29,7 @@ struct PlayerView: View {
     var body: some View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
+            let safeTop = max(geo.safeAreaInsets.top, systemStatusBarHeight())
             ZStack {
                 Theme.bg.ignoresSafeArea()
                 if landscape {
@@ -36,7 +38,11 @@ struct PlayerView: View {
                 } else {
                     // 竖屏：留白取 safeAreaInsets 与 UIKit 状态栏高度的较大值，
                     // 确保播放器顶边始终在系统状态栏下方（iDroid / 真机均稳）
-                    portraitLayout(geo.size, safeTop: max(geo.safeAreaInsets.top, systemStatusBarHeight()))
+                    portraitLayout(geo.size, safeTop: safeTop)
+                }
+                // 齿轮设置：右侧弹出浮层（不再整页 bottom sheet 全屏弹出）
+                if showMore {
+                    settingsPanel(size: geo.size, safeTop: safeTop)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -49,7 +55,7 @@ struct PlayerView: View {
         .sheet(isPresented: $showSwitchInput) { SwitchSourceSheet { input in
             handleSwitchSource(input)
         } }
-        .sheet(isPresented: $showMore) { moreSettingsSheet }
+        .sheet(isPresented: $showDanmaku) { DanmakuSettingsPanel() }
         .sheet(isPresented: $showQuality) { QualityPanel { qn in
             state.currentQn = qn
             reloadQuality()
@@ -126,7 +132,10 @@ struct PlayerView: View {
             if showChatOverlay {
                 HStack {
                     Spacer()
-                    RoomChatDock(compact: true)
+                    RoomChatDock(compact: true, onClose: {
+                        withAnimation(.easeInOut(duration: 0.18)) { showChatOverlay = false }
+                        BiliSyncApp.dismissKeyboard()
+                    })
                         .frame(width: min(330, size.width * 0.42))
                         .padding(.trailing, 10).padding(.vertical, 10)
                         .background(Theme.surface.opacity(0.96)).cornerRadius(18)
@@ -235,7 +244,7 @@ struct PlayerView: View {
                     .background(Color.white.opacity(0.28)).cornerRadius(12)
             }
             // 更多（齿轮）；iOS 小窗不可用，已取消 PiP 按钮
-            iconBtn(.gear, size: 19) { showMore = true }
+            iconBtn(.gear, size: 19) { withAnimation(.easeInOut(duration: 0.18)) { showMore = true } }
         }
         .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 16)
         .background(LinearGradient(colors: [Color.black.opacity(0.78), Color.black.opacity(0)],
@@ -288,13 +297,13 @@ struct PlayerView: View {
                 barBtn { cycleSpeed() } label: {
                     Text("\(fmtSpeed(state.userSpeed))x").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
                 }
-                // 评论：横屏才显示（对齐安卓 btnComment 默认 GONE，横屏全屏可见）
+                // 评论：横屏可见，点一下展开、再点一下关闭（对齐安卓 toggle 浮层，界面内必须能再次收起）
                 if landscape {
                     barBtn {
-                        withAnimation { showChatOverlay = true }
-                        BiliSyncApp.dismissKeyboard()
+                        withAnimation(.easeInOut(duration: 0.18)) { showChatOverlay.toggle() }
+                        if !showChatOverlay { BiliSyncApp.dismissKeyboard() }
                     } label: {
-                        IconView(icon: .comment, size: 22)
+                        IconView(icon: .comment, size: 22, color: showChatOverlay ? Theme.accent : .white)
                     }
                 }
                 // 换源
@@ -305,8 +314,8 @@ struct PlayerView: View {
                 barBtn { sync.syncProgressToRoom() } label: {
                     Text("同步").font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
                 }
-                // 弹幕
-                barBtn { state.danmakuOn.toggle() } label: {
+                // 弹幕：点击弹出弹幕设置（覆盖区域 20%/50%/全屏 + 字体大小，对齐安卓 showDanmakuPanel）
+                barBtn { showDanmaku = true } label: {
                     IconView(icon: .danmaku, size: 22, color: state.danmakuOn ? .white : .white.opacity(0.5))
                 }
                 // 全屏 / 竖屏
@@ -427,26 +436,91 @@ struct PlayerView: View {
         state.toast("倍速 \(fmtSpeed(speed))x" + (state.currentRoom.isEmpty ? "" : "（已同步房间）"))
     }
 
-    /// 自定义 sheet 版「更多设置」：替代 ActionSheet，避免 iDroid 上弹窗不显示导致设置打不开
-    var moreSettingsSheet: some View {
-        SheetMenu(title: state.result?.title ?? "播放器", items: [
-            SheetMenuItem("切换画质（当前 \(BiliQuality.name(state.result?.quality ?? state.currentQn))）") { showQuality = true },
-            SheetMenuItem(state.danmakuOn ? "关闭弹幕" : "开启弹幕") { state.danmakuOn.toggle() },
-            SheetMenuItem("不遮挡底部字幕：\(state.danmakuBottomReserve ? "已开启" : "已关闭")") {
-                state.danmakuBottomReserve.toggle()
-                LocalStore.shared.setDanmakuBottomReserve(state.danmakuBottomReserve)
-            },
-            SheetMenuItem("解码：\(state.hwdecSoftOnly ? "软解（最稳）" : "硬解·VideoToolbox")（点击切换）") {
-                state.hwdecSoftOnly.toggle()
-                LocalStore.shared.setHwdecSoftOnly(state.hwdecSoftOnly)
-                if let res = state.result { sync.apply(res, autoPlay: !state.paused, startPos: state.posSec) }
-            },
-            SheetMenuItem(state.syncEnabled ? "同步观看：开（点击切为独立播放）" : "同步观看：关（点击跟随房间）") {
-                sync.setSyncEnabled(!state.syncEnabled)
-            },
-            SheetMenuItem(state.currentRoom.isEmpty ? "分享房间链接（先加入房间）" : "分享房间链接（邀请好友进房）") { showInvite = true },
-            SheetMenuItem(state.currentRoom.isEmpty ? "更换视频（换源）" : "更换视频（换源并同步给房间）") { showSwitch = true }
-        ], cancelTitle: "退出播放器", cancelAction: { closePlayer() })
+    /// 齿轮「更多设置」：右侧弹出浮层面板（不整页全屏弹出），底部按钮只关闭该页面、不退出播放器
+    private func settingsPanel(size: CGSize, safeTop: CGFloat) -> some View {
+        let panelW = min(320, size.width - 48)
+        let panelMaxH = min(520, size.height - safeTop - 28)
+        return ZStack(alignment: .trailing) {
+            Color.black.opacity(0.35).ignoresSafeArea()
+                .onTapGesture { withAnimation(.easeInOut(duration: 0.18)) { showMore = false } }
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    Text(state.result?.title ?? "播放器")
+                        .font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1).lineLimit(1)
+                    Spacer()
+                    Button { withAnimation(.easeInOut(duration: 0.18)) { showMore = false } } label: {
+                        Text("关闭").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 12)
+                Divider().background(Theme.surface2)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        settingsRow("切换画质（当前 \(BiliQuality.name(state.result?.quality ?? state.currentQn))）") {
+                            closeSettingsPanel()
+                            showQuality = true
+                        }
+                        settingsRow(state.danmakuOn ? "关闭弹幕" : "开启弹幕") {
+                            state.danmakuOn.toggle()
+                        }
+                        settingsRow("不遮挡底部字幕：\(state.danmakuBottomReserve ? "已开启" : "已关闭")") {
+                            state.danmakuBottomReserve.toggle()
+                            LocalStore.shared.setDanmakuBottomReserve(state.danmakuBottomReserve)
+                        }
+                        settingsRow("弹幕设置（覆盖区域 / 字体大小）") {
+                            closeSettingsPanel()
+                            showDanmaku = true
+                        }
+                        settingsRow("解码：\(state.hwdecSoftOnly ? "软解（最稳）" : "硬解·VideoToolbox")（点击切换）") {
+                            state.hwdecSoftOnly.toggle()
+                            LocalStore.shared.setHwdecSoftOnly(state.hwdecSoftOnly)
+                            if let res = state.result { sync.apply(res, autoPlay: !state.paused, startPos: state.posSec) }
+                        }
+                        settingsRow(state.syncEnabled ? "同步观看：开（点击切为独立播放）" : "同步观看：关（点击跟随房间）") {
+                            sync.setSyncEnabled(!state.syncEnabled)
+                        }
+                        settingsRow(state.currentRoom.isEmpty ? "分享房间链接（先加入房间）" : "分享房间链接（邀请好友进房）") {
+                            closeSettingsPanel()
+                            showInvite = true
+                        }
+                        settingsRow(state.currentRoom.isEmpty ? "更换视频（换源）" : "更换视频（换源并同步给房间）") {
+                            closeSettingsPanel()
+                            showSwitch = true
+                        }
+                    }
+                }
+                Divider().background(Theme.surface2)
+                // 底部：只关闭当前设置浮层（不再直接退出播放器，退出走左上角「返回」）
+                Button {
+                    closeSettingsPanel()
+                } label: {
+                    Text("关闭该页面").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.accent)
+                        .frame(maxWidth: .infinity).padding(.vertical, 14)
+                }
+            }
+            .frame(width: panelW)
+            .frame(maxHeight: panelMaxH, alignment: .top)
+            .background(Theme.surface)
+            .cornerRadius(18)
+            .shadow(color: Color.black.opacity(0.35), radius: 14, x: -4, y: 2)
+            .padding(.trailing, 10)
+            .padding(.top, safeTop + 8)
+            .padding(.bottom, 8)
+            .transition(.move(edge: .trailing).combined(with: .opacity))
+        }
+    }
+
+    private func closeSettingsPanel() {
+        withAnimation(.easeInOut(duration: 0.18)) { showMore = false }
+    }
+
+    private func settingsRow(_ title: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title).font(.system(size: 14)).foregroundColor(Theme.text1)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 16).padding(.vertical, 12)
+        }
+        .overlay(Divider().background(Theme.surface2).opacity(0.6), alignment: .bottom)
     }
 
     var switchSourceSheet: some View {
@@ -517,6 +591,8 @@ struct RoomChatDock: View {
     @ObservedObject var sync = SyncController.shared
     @State private var input = ""
     var compact: Bool = false
+    /// 横屏浮层：面板内也能关闭（与底栏评论按钮 toggle 双向一致）
+    var onClose: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -527,6 +603,13 @@ struct RoomChatDock: View {
                 Spacer()
                 if !state.syncStatus.isEmpty {
                     Text(state.syncStatus).font(.system(size: 10)).foregroundColor(Theme.text3).lineLimit(1)
+                }
+                if let onClose = onClose {
+                    Button { onClose() } label: {
+                        IconView(icon: .close, size: 14, color: Theme.text2)
+                            .frame(width: 26, height: 26)
+                            .background(Theme.surface2).clipShape(Circle())
+                    }
                 }
             }
             .padding(.horizontal, 14).padding(.vertical, 9)
