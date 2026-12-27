@@ -42,12 +42,6 @@ struct HomeView: View {
         .sheet(isPresented: $showNickname) { NicknameSheet() }
         .sheet(isPresented: $showInviteLink) { InviteLinkSheet() }
         .sheet(isPresented: $showSettings) { MoreSettingsSheet() }
-        .alert("解散房间？", isPresented: $showOwnerExitConfirm) {
-            Button("取消", role: .cancel) {}
-            Button("解散房间", role: .destructive) { doLeaveRoom() }
-        } message: {
-            Text("你是房主，退出会立即销毁房间并让所有成员退出，之后无法再用该房间码重建。")
-        }
         .onAppear {
             state.reloadLocalSettings()
             state.reloadAccount()
