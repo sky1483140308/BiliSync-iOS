@@ -573,6 +573,10 @@ final class SyncplayClient {
     }
 
     private func handleUsers(_ users: [String: Any]) {
+        // Set.user 只包含「发生变化的单个用户」：这是明确的主动换源/回广播指令，
+        // 必须直接跟随该用户的 file，不参与众数投票。否则 A 主动换到 X 时，
+        // 服务端其他人还停在旧片源 Y，众数仍是 Y，会把 A 又拉回 Y（换源变难）。
+        var candidate = ""
         for (name, u) in users {
             guard let obj = u as? [String: Any] else { continue }
             let file = fileNameOf(obj["file"])
@@ -583,10 +587,11 @@ final class SyncplayClient {
             let had = userList[name] != nil
             if joined && !had { userList[name] = file }
             else if !file.isEmpty || !had { userList[name] = file }
+            if candidate.isEmpty && !file.isEmpty && file != fileIdentity {
+                candidate = file
+            }
         }
-        // 众数权威：与本机当前片源不同才通知上层跟随（上层有幂等保护，不会自己跟随自己）
-        let candidate = majorityFile()
-        if !candidate.isEmpty && candidate != fileIdentity {
+        if !candidate.isEmpty {
             callbacks?.onRemoteFile(candidate, fromList: false)
         }
     }

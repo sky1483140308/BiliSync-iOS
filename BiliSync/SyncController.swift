@@ -706,10 +706,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     }
                 }
                 DispatchQueue.main.async {
-                    // 跟随远端片源：只更新本机 fileIdentity（让 List 过滤/握手补发正确），
-                    // 不回广播 Set.file。跟随者回广播是多人进房片源来回对调的震荡源；
-                    // 选源已改为众数权威，无需靠跟随者 Set.file 收敛服务端用户表。
-                    self.client?.adoptFile(res.roomFileId, durationSec: Double(res.durationSec))
+                    // 跟随远端片源后回广播 Set.file，让服务端用户表全体收敛到新片源，
+                    // 这样主动换源才不会被 List 里残留的旧片源多数票否决（换源变难）。
+                    // 多人进房震荡由 List 快照的众数选源解决，不再需要「跟随者不回广播」。
+                    self.client?.ensureFile(res.roomFileId, durationSec: Double(res.durationSec))
                     self.markSourceSwitched(res.roomFileId)
                     let pv = usePreview
                     self.apply(res, autoPlay: !pv, startPos: self.preferredStartPos(fileId: res.roomFileId),
@@ -762,12 +762,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     private func applyDirectLink(_ dl: DirectLink, previewPause: Bool = false) {
         if state.result?.roomFileId == dl.fileId && isPublisher { return }
-        // 跟随房主/成员直链后：只更新本机 fileIdentity，不回广播 Set.file（避免多人进房震荡）；
+        // 跟随房主/成员直链后回广播 Set.file，服务端用户表收敛到新片源（换源不被旧片源否决）；
         // 并记住当前片源直链，后续新成员加入补发时用当前片源直链而不是上一个片源的旧直链。
         state.directLink = dl
         state.lastPublishedLink = dl
         markSourceSwitched(dl.fileId)
-        client?.adoptFile(dl.fileId, durationSec: Double(dl.durationSec))
+        client?.ensureFile(dl.fileId, durationSec: Double(dl.durationSec))
         let parsed = RoomFileId.parse(dl.fileId)
         // BiliResult.bvid 保持纯 BV 号（弹幕/切P/画质重载依赖它），夸克则维持 quark|fid
         let resBvid = parsed.isQuark ? dl.fileId : parsed.bvid
