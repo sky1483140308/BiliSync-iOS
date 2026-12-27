@@ -76,7 +76,7 @@ struct HomeView: View {
 
     // MARK: 房间页
     var roomsPage: some View {
-        ScrollView {
+        ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 14) {
                 HStack {
                     Text("BiliSync").font(.system(size: 26, weight: .black, design: .rounded)).italic().foregroundColor(Theme.text1)
@@ -217,6 +217,9 @@ struct HomeView: View {
             }
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 90)
         }
+        // 占满剩余高度并允许纵向滚动：房间超过 4 个时列表可顺畅滑到底部选择后面的房间
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .scrollDismissesKeyboard(.immediately)
     }
 
     // MARK: 片源页
