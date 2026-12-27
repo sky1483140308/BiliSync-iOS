@@ -29,6 +29,8 @@ struct PlayerView: View {
     @State private var hideWork: DispatchWorkItem?
     // 根视图 .ignoresSafeArea(.keyboard) 禁止了系统自动避让：手动跟键盘高度给聊天输入框让位
     @State private var keyboardHeight: CGFloat = 0
+    // 播放器下方横向历史记录条（左→右：新→旧）
+    @State private var historyItems: [LocalStore.HistoryEntry] = LocalStore.shared.history()
 
     var body: some View {
         GeometryReader { geo in
@@ -78,7 +80,11 @@ struct PlayerView: View {
             }
             PlayerEngine.shared.onEnd = { /* 播放结束 */ }
             controlsVisible = true
+            historyItems = LocalStore.shared.history()
             scheduleAutoHide()
+        }
+        .onChange(of: state.result?.roomFileId) { _ in
+            historyItems = LocalStore.shared.history()
         }
         .onDisappear {
             hideWork?.cancel()
@@ -120,6 +126,90 @@ struct PlayerView: View {
         return longSide >= 812 ? 47 : 20
     }
 
+    // MARK: - 播放器下方：历史播放记录横向滑动条（左→右 新→旧，点击切回）
+
+    private func historyStrip(width: CGFloat) -> some View {
+        Group {
+            if !historyItems.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(historyItems.prefix(15), id: \.bvid) { h in
+                            historyCard(h)
+                        }
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
+                }
+                .frame(width: width, height: 108)
+                .background(Theme.bg)
+            }
+        }
+    }
+
+    private func historyCard(_ h: LocalStore.HistoryEntry) -> some View {
+        var coverStr = h.cover
+        if coverStr.hasPrefix("//") { coverStr = "https:" + coverStr }
+        let coverURL = URL(string: coverStr)
+        return Button {
+            switchToHistory(h)
+        } label: {
+            ZStack(alignment: .bottomLeading) {
+                AsyncImage(url: coverURL) { phase in
+                    switch phase {
+                    case .success(let img):
+                        img.resizable().aspectRatio(contentMode: .fill)
+                    default:
+                        Theme.surface2
+                    }
+                }
+                .frame(width: 158, height: 92)
+                .clipped()
+                LinearGradient(colors: [Color.black.opacity(0.0), Color.black.opacity(0.82)],
+                               startPoint: .center, endPoint: .bottom)
+                VStack(alignment: .leading, spacing: 2) {
+                    Spacer(minLength: 0)
+                    Text(h.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(.white)
+                        .lineLimit(2)
+                        .multilineTextAlignment(.leading)
+                }
+                .padding(.horizontal, 8).padding(.bottom, 7)
+                .frame(width: 158, height: 92, alignment: .bottomLeading)
+                // 左上角时长徽标（类似截图的集数角标）
+                Text(histDur(h.durationSec))
+                    .font(.system(size: 10, weight: .bold))
+                    .foregroundColor(.white)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(Color.black.opacity(0.62))
+                    .cornerRadius(6)
+                    .padding(.leading, 7).padding(.top, 7)
+                    .frame(width: 158, height: 92, alignment: .topLeading)
+            }
+            .frame(width: 158, height: 92)
+            .clipShape(RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12)
+                .stroke(state.result?.bvid == h.bvid ? Theme.accent : Color.white.opacity(0.08), lineWidth: 1.2))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func histDur(_ sec: Int) -> String {
+        if sec <= 0 { return "B站" }
+        let h = sec / 3600, m = (sec % 3600) / 60
+        if h > 0 { return "\(h)h \(m)m" }
+        return "\(max(1, m))m"
+    }
+
+    private func switchToHistory(_ h: LocalStore.HistoryEntry) {
+        if state.result?.bvid == h.bvid { return }
+        LocalStore.shared.addHistory(LocalStore.HistoryEntry(
+            bvid: h.bvid, title: h.title, cover: h.cover, owner: h.owner,
+            durationSec: h.durationSec, ts: Int64(Date().timeIntervalSince1970 * 1000)))
+        historyItems = LocalStore.shared.history()
+        handleSwitchSource("https://www.bilibili.com/video/\(h.bvid)")
+    }
+
     // MARK: - 竖屏：上 16:9 播放器 + 下房间/聊天面板
 
     private func portraitLayout(_ size: CGSize, safeTop: CGFloat) -> some View {
@@ -129,6 +219,7 @@ struct PlayerView: View {
             Spacer(minLength: 0).frame(height: safeTop)
             playerStage(landscape: false)
                 .frame(width: size.width, height: vh)
+            historyStrip(width: size.width)
             RoomChatDock()
                 .frame(width: size.width)
                 .frame(maxHeight: .infinity)

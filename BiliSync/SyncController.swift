@@ -49,10 +49,15 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     // 同一房间首次握手才主动发布本机片源；断线自动重连后先等 List/Set 对齐房间当前片源，
     // 不再盲目重发旧片源（否则 iOS 作为创房者重连会把房间最新片源覆盖回创房旧链接）
     private var hasConnectedOnce = false
+    // 新加入房间的成员先暂停在房间当前进度上（进度条自动对齐），用户点播放后才真正开始并参与同步上报
+    private var previewPaused = false
+    private var joinPreviewPending = false
 
     /// 本地播放/暂停/拖动/±10s 操作后调用：短时间内忽略远端状态覆盖（对齐安卓 lastLocalActionAt）
     func noteLocalAction() {
         lastLocalActionAt = Date()
+        // 预览暂停中用户主动点播放：解除预览暂停，恢复正常同步上报
+        if previewPaused && !state.paused { previewPaused = false }
         client?.reportState(true)
     }
 
@@ -79,6 +84,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         fallbackTried = false
         fallbackToken += 1
         hasConnectedOnce = false
+        previewPaused = false
+        joinPreviewPending = true
         lastSourceSwitchAt = Date.distantPast
         lastSourceSwitchFile = ""
         appliedRemoteLinkFor = ""
@@ -185,6 +192,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         state.result = res
         lastLocalPublishAt = Date()
         lastLocalPublishFile = res.roomFileId
+        joinPreviewPending = false
+        previewPaused = false
         markSourceSwitched(res.roomFileId)
         let dl = makeDirectLink(res)
         state.lastPublishedLink = dl
@@ -226,6 +235,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         fallbackToken += 1
     }
 
+    /// 新加入房间后的第一次远端片源应用：消费「预览暂停」标记
+    private func consumeJoinPreview() -> Bool {
+        let v = joinPreviewPending
+        joinPreviewPending = false
+        return v
+    }
+
     /// 片源标识等价判断：兼容旧格式裸 BV 与 bili|BV|cid；cid 为 0 时视为通配
     private func sameFileId(_ a: String, _ b: String) -> Bool {
         if a == b { return true }
@@ -238,8 +254,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     /// 房间尚未提供状态时从 0 起播，等第一条房间 State 到达后立即对齐到房间正在播放的进度，
     /// 不再用「上次退出时的记忆进度」抢占房间进度。
     private func preferredStartPos(fileId: String = "") -> Double {
-        if state.pendingRoomPos >= 0 { return state.pendingRoomPos }
-        return 0
+        let roomPos = state.pendingRoomPos
+        guard roomPos >= 0 else { return 0 }
+        // 房间记录的位置属于上一个片源时（切换片源瞬间的旧进度）不能套到新片源上，
+        // 否则会把 260s 这类超出新视频时长(如 132s)的位置传给新片源，VLC 直接卡死缓冲
+        if let cur = state.result?.roomFileId, !fileId.isEmpty, cur != fileId {
+            return 0
+        }
+        return roomPos
     }
 
     // MARK: SyncplayClient.Callbacks
@@ -340,7 +362,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             SyncplayClient.sdiag("ignore stale list file during switch window file=\(fileId) cur=\(cur)")
             return
         }
-        followRemoteFile(fileId, fromList: fromList)
+        followRemoteFile(fileId, fromList: fromList, joinPreview: true)
     }
 
     func onRoomListWithoutFile() {
@@ -362,6 +384,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     return
                 }
                 SyncplayClient.sdiag("room list empty -> restore local fallback file=\(fb) pos=\(fbPos)")
+                self.joinPreviewPending = false
                 if fbPos >= 0 { self.state.pendingRoomPos = fbPos }
                 self.followRemoteFile(fb)
             }
@@ -388,6 +411,19 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         let now = Date()
         let remoteSeek = doSeek && setBy != state.nickname
 
+        // 新加入预览暂停态：只把进度条对齐到房间当前进度（本地暂停、不上报房间，避免把房间其他人暂停/拉回），
+        // 用户点播放后才真正开始播放并参与同步
+        if previewPaused {
+            hasSyncedRoomState = true
+            firstGlobalApplied = true
+            state.pendingRoomPos = target
+            state.pendingRoomPaused = paused
+            state.posSec = target
+            state.paused = true
+            PlayerEngine.shared.seek(target)
+            lastCorrectAt = now
+            return
+        }
         // 0) 进房后的第一条房间状态：房间实时进度是最高优先级（优先于上次退出的记忆进度）。
         //    之前 apply 用记忆进度起播，且缓冲期每秒上报本机位置，会把房间进度覆盖成旧值，
         //    结果 iOS 停在「上次退出的位置」而不是房间正在播放的位置。
@@ -424,6 +460,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 别人主动拖动进度（doSeek）是明确的同步指令，优先执行：
         // 不受本地操作保护窗口、缓冲期、起播保护拦截，否则安卓拖动会被苹果的缓冲/保护吞掉。
         if remoteSeek {
+            SyncplayClient.sdiag("remoteSeek target=\(target) setBy=\(setBy ?? "nil") my=\(state.nickname) state=\(PlayerEngine.shared.isBuffering ? "buf" : "ok")")
             PlayerEngine.shared.seek(target)
             state.posSec = target
             lastCorrectAt = now
@@ -464,6 +501,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     func getLocalState() -> (position: Double, paused: Bool, doSeek: Bool)? {
         guard state.result != nil || state.waitingForSource else { return nil }
+        // 预览暂停等待用户点播放：不上报任何 playstate，避免把房间其他人的播放暂停或进度拉回
+        if previewPaused { return nil }
         // 进房对齐房间状态前不上报本机旧进度（最多等 2.5s），避免把房间正在播放的进度覆盖成上次退出的位置
         if !hasSyncedRoomState && Date().timeIntervalSince(connectAt) < 2.5 {
             return nil
@@ -488,7 +527,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     // MARK: 跟随片源
 
-    func followRemoteFile(_ fileId: String, fromList: Bool = false) {
+    func followRemoteFile(_ fileId: String, fromList: Bool = false, joinPreview: Bool = false) {
         // 片源切换保护窗口：List 残留旧片源忽略；主动 Set.file / 进房恢复等入口允许
         if fromList, let cur = state.result?.roomFileId, cur != fileId,
            Date().timeIntervalSince(lastSourceSwitchAt) < 4.0, lastSourceSwitchFile == cur {
@@ -514,7 +553,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             let cookie = state.quarkCookie
             // 成员先用缓存的房主直链
             if let dl = state.directLink, dl.fileId == fileId, dl.fresh() {
-                applyDirectLink(dl)
+                let pv = joinPreview && consumeJoinPreview()
+                applyDirectLink(dl, previewPause: pv)
                 return
             }
             // 房主本机有登录 Cookie：短暂等房主直链，等不到自取链发布
@@ -536,7 +576,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
         // B 站片源：优先用缓存直链，否则本机解析（fileId = bili|bvid|cid，需拆出 bvid/cid）
         if let dl = state.directLink, dl.fileId == fileId, dl.fresh() {
-            applyDirectLink(dl)
+            let pv = joinPreview && consumeJoinPreview()
+            applyDirectLink(dl, previewPause: pv)
             // 重进房间/本机先解析出直链时补发一次，房间里的安卓端才能拿到直链（幂等，重复发无副作用）
             sendDirectLink(dl)
             return
@@ -564,8 +605,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     // List 会把旧片源当成「别人的新片源」广播回来，导致房间内在新旧片源之间来回跳。
                     self.client?.ensureFile(res.roomFileId, durationSec: Double(res.durationSec))
                     self.markSourceSwitched(res.roomFileId)
-                    self.apply(res, autoPlay: true, startPos: self.preferredStartPos(fileId: res.roomFileId))
-                    // 本机解析出的直链也广播给房间：iOS 重启后以成员身份重进房间时只 Set.file 不 publish，
+                    let pv = joinPreview && self.consumeJoinPreview()
+                    self.apply(res, autoPlay: !pv, startPos: self.preferredStartPos(fileId: res.roomFileId),
+                               previewPause: pv)
+                    // 本机解析出的直链也广播给房间：iOS 重启后以成员身份重进房间时只 SetFile 不 publish，
                     // 安卓会一直等不到直链（表现「安卓无法获取苹果下发的链接」）。
                     self.shareResolvedLink(res)
                 }
@@ -611,7 +654,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         }
     }
 
-    private func applyDirectLink(_ dl: DirectLink) {
+    private func applyDirectLink(_ dl: DirectLink, previewPause: Bool = false) {
         if state.result?.roomFileId == dl.fileId && isPublisher { return }
         // 跟随房主/成员直链后：把自己在服务端的片源也更新为新片源（否则下一次 List 会把
         // 旧片源当成远端片源广播回来，出现新旧片源来回跳）；并记住当前片源直链，
@@ -633,11 +676,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             httpCookie: dl.cookie, httpReferrer: dl.referrer, httpUserAgent: dl.userAgent
         )
         appliedRemoteLinkFor = dl.fileId
-        apply(res, autoPlay: true, startPos: preferredStartPos(fileId: dl.fileId))
+        apply(res, autoPlay: !previewPause, startPos: preferredStartPos(fileId: dl.fileId),
+              previewPause: previewPause)
     }
 
     /// 应用到播放器（VLC）
-    func apply(_ res: BiliResult, autoPlay: Bool, startPos: Double = 0) {
+    func apply(_ res: BiliResult, autoPlay: Bool, startPos: Double = 0, previewPause: Bool = false) {
         let url = res.isDash ? (res.videoUrl ?? res.playUrl) : res.playUrl
         // 幂等保护：多路径短时间内对同一片源的重复 apply 不再重建 VLC、不重置进度。
         // 仅当播放器被暂停/停住而期望自动播放时才触发恢复（含看门狗重建），避免「暂停后再点播放罢工」。
@@ -673,7 +717,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 进房/恢复场景（播放器未在播）则严格使用房间进度（无房间进度时从 0 开始，等第一条 State 对齐）
         var safeStart = max(0, startPos)
         if sameSource, safeStart <= 1.0, state.posSec > 1.0, pe.isActive { safeStart = state.posSec }
+        // 超出/接近片尾的位置无效（常见于切换片源瞬间拿到旧片源进度）：从 0 开始，等房间新 State 对齐
+        if res.durationSec > 0, safeStart >= Double(res.durationSec) - 1.0 { safeStart = 0 }
         state.posSec = safeStart
+        previewPaused = previewPause
+        if previewPause { joinPreviewPending = false }
         // 持久化房间最新片源：即使 App 被杀/没走 onDisappear，下次进房回退用的也是最新片源而不是创房旧片源；
         // 同时更新「我的房间」标题并通知首页刷新（不进房间/不重进播放页也立刻显示新片源）
         if !state.currentRoom.isEmpty {
@@ -689,14 +737,21 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             LocalStore.shared.addJoinedRoom(state.currentRoom, title: res.title)
             NotificationCenter.default.post(name: .bilisyncRoomChanged, object: nil)
         }
+        // 写入播放历史（最新在前）：播放器下方历史条与首页历史都从这里刷新
+        if !res.isQuark, !res.bvid.isEmpty {
+            LocalStore.shared.addHistory(LocalStore.HistoryEntry(
+                bvid: res.bvid, title: res.title, cover: res.cover,
+                owner: res.owner, durationSec: res.durationSec,
+                ts: Int64(Date().timeIntervalSince1970 * 1000)))
+        }
         state.durationSec = Double(res.durationSec)
-        state.paused = !autoPlay
-        globalPaused = !autoPlay
+        state.paused = !autoPlay || previewPause
+        globalPaused = !autoPlay || previewPause
         firstGlobalApplied = false
         lastLocalActionAt = Date()  // 起播保护窗口：避免开局瞬间房间 paused@0 把起播掐停
         guard !url.isEmpty else { return }
         PlayerEngine.shared.play(url: url, audioUrl: res.isDash ? res.audioUrl : nil,
-                                  startSec: safeStart, paused: !autoPlay, speed: state.userSpeed,
+                                  startSec: safeStart, paused: (!autoPlay || previewPause), speed: state.userSpeed,
                                   cookie: res.httpCookie, referrer: res.httpReferrer,
                                   userAgent: res.httpUserAgent, softOnly: state.hwdecSoftOnly,
                                   isQuark: res.isQuark)
@@ -722,6 +777,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     /// 手动进度同步（播放页「同步」按钮）
     func syncProgressToRoom() {
+        previewPaused = false
         client?.reportState(true)
         state.toast("已将当前进度同步给房间")
     }
