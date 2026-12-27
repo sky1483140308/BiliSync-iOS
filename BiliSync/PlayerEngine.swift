@@ -29,6 +29,10 @@ final class PlayerEngine: NSObject {
     private var lastPlayMediaKey: String = ""
     private var lastPlayAt: Date = Date.distantPast
     private var vlcLogEnabled = false
+    // 当前已装载到 VLC 的媒体标识（用于「同片源复播」：退出播放器后再进同一房间时只 seek+play，绝不 stop）
+    private var loadedMediaKey: String = ""
+    // 退出播放器后的待命态：VLC 仅暂停、保留实例与 drawable，期间忽略一切恢复播放请求
+    private var suspended = false
 
     /// VLC 是否处于 opening/buffering（等价于安卓 pausedForCache/loading）
     var isBuffering: Bool {
@@ -137,19 +141,21 @@ final class PlayerEngine: NSObject {
     }
 
     func detach() {
-        diag("detach (stop)")
-        // 注意：绝不在 detach 里同步重建 VLCMediaPlayer()！iDroid 上在退出播放器的主线程
-        // 同步 stop + 重建 libvlc 实例会死锁/ANR（表现：点返回整个应用卡死）。
-        // 二次进房无画面无声的真正根因是去重记忆把重播拦死，下面清空去重记忆即可解决。
-        player.stop()
-        player.drawable = nil
+        diag("detach (pause, keep instance)")
+        // iDroid 日志铁证：同一个 VLCMediaPlayer 一旦 stop() + drawable=nil，之后每次 play() 只有
+        // probe OK 而 VLC 不再产生任何 state 事件（opening/buffering/playing 全无），必须杀进程才恢复
+        // ——这就是「第二次进入房间无法播放」。而在主线程同步重建 VLCMediaPlayer() 又会把主线程卡死
+        // （上一版「点返回整个应用卡死」的回归）。
+        // 所以退出播放器只暂停、保留已装载媒体与 drawable；再次进房同片源直接 seek+play 复用同一实例。
+        suspended = true
+        if player.state == .playing || player.state == .opening || player.state == .buffering {
+            player.pause()
+        }
+        // pause() 的状态回调在待命态被忽略，这里同步把 UI 侧暂停态置上，避免同步心跳继续上报「播放中」
+        AppState.shared.paused = true
         MediaCenter.shared.clear()
-        // 退出播放器后清空去重记忆，否则重进房间时同一片源的 play 会被
-        // 「skip dup play」拦掉，VLC 停在 .stopped 永远起不来（表现：第二次进房无法播放）。
-        lastPlayURL = ""
-        lastPlayMediaKey = ""
-        lastPlayAt = Date.distantPast
         hasStarted = false
+        lastPlayAt = Date.distantPast
     }
 
     /// VLC 是否处于起播/播放中（用于同步层幂等判断，不含 .stopped）
@@ -163,27 +169,59 @@ final class PlayerEngine: NSObject {
               cookie: String = "", referrer: String = "", userAgent: String = "",
               softOnly: Bool = false, isQuark: Bool = false) {
         // 多路径会同时触发对同一片源的 play，且 B 站 CDN 域名/签名每次都变，
-        // 因此按 mediaKey 在 6s 内去重且正在起播/播放中则忽略，避免 player.stop() 反复打断 VLC。
+        // 因此按 mediaKey 在 3s 内去重且正在起播/播放中则忽略，避免反复打断 VLC。
         // 注意：换画质/换源时资源文件名会变（192.mp4 → 30080.m4s），不会被误拦；
         // 用户手动 seek 走 seek() 不经 play，也不受影响。
         let now = Date()
         let mkey = mediaKey(url)
         let sameMedia = (mkey == lastPlayMediaKey) || (url == lastPlayURL)
-        // 只在 VLC 真正起播/播放中（opening/buffering/playing）才去重；
-        // 绝不含 .stopped！否则 detach() 或 player.stop() 之后同一片源的重新 play 会被拦掉，
-        // VLC 停在 stopped 永远起不来（日志铁证：skip dup play (state=0) → 第二次进房无法播放）。
-        // 起播期的重复 apply 由 SyncController 层的幂等保护吸收，不靠把 stopped 也算 busy 来掩盖。
         let busy = isActive
         if sameMedia, now.timeIntervalSince(lastPlayAt) < 3.0, busy {
             diag("skip dup play (same media within 3s, state=\(player.state.rawValue))")
             return
         }
+        // 同片源复播（退出播放器后再进同一房间 / 重连后再次 apply）：
+        // 复用已装载的媒体，只做 seek+恢复播放；绝不 stop()、不重设 media、不动 drawable。
+        let reusableState = suspended || (player.state == .paused) || (player.state == .playing)
+            || (player.state == .opening) || (player.state == .buffering)
+        if !loadedMediaKey.isEmpty, mkey == loadedMediaKey, player.media != nil, reusableState {
+            lastPlayURL = url
+            lastPlayMediaKey = mkey
+            lastPlayAt = now
+            if !suspended, player.isPlaying {
+                diag("already playing same media, ignore play (paused=\(paused))")
+                if paused { player.pause() }
+                return
+            }
+            suspended = false
+            diag("resume same media (no stop) start=\(startSec) paused=\(paused) state=\(player.state.rawValue)")
+            if player.drawable == nil {
+                attach(VlcDrawableHolder.shared.view)
+            }
+            player.rate = speed
+            player.play()
+            let startAt = max(0, startSec)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                guard let self = self, self.loadedMediaKey == mkey else { return }
+                self.seek(startAt)
+            }
+            if paused {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+                    guard let self = self, self.loadedMediaKey == mkey else { return }
+                    self.player.pause()
+                }
+            }
+            return
+        }
         lastPlayURL = url
         lastPlayMediaKey = mkey
         lastPlayAt = now
-        diag("play url=\(url.prefix(160)) audio=\(audioUrl?.prefix(80) ?? "nil") start=\(startSec) softOnly=\(softOnly) isQuark=\(isQuark)")
-        player.stop()
+        loadedMediaKey = mkey
+        suspended = false
         hasStarted = false
+        diag("play url=\(url.prefix(160)) audio=\(audioUrl?.prefix(80) ?? "nil") start=\(startSec) softOnly=\(softOnly) isQuark=\(isQuark)")
+        // 注意：不再调用 player.stop()（iDroid 上 stop 后的实例可能再也起不来）；
+        // 直接替换 media 再 play，libvlc 设置新媒体时会自行停止旧输入。
         // P0：先挂载 drawable，确保 VLC 初始化视频输出时已有有效视图（避免首次进入黑屏）
         if player.drawable == nil {
             attach(VlcDrawableHolder.shared.view)
@@ -240,6 +278,11 @@ final class PlayerEngine: NSObject {
     }
 
     func setPaused(_ paused: Bool) {
+        // 已退出播放器（只是暂停待命）：禁止同步层/系统媒体中心把播放恢复起来（否则回到首页还在放声音）
+        if suspended {
+            diag("ignore setPaused(\(paused)) while suspended")
+            return
+        }
         // 缓冲期（尚未真正起播）忽略房间同步下发的 pause，避免把刚 opening/buffering 的 VLC 卡死在 pos=0
         if paused && !hasStarted && !player.isPlaying {
             diag("ignore pause while buffering (hasStarted=false)")
@@ -273,6 +316,8 @@ final class PlayerEngine: NSObject {
         @unknown default: sname = "unknown(\(state.rawValue))"
         }
         diag("state=\(sname) pos=\(position) dur=\(duration) drawable=\(player.drawable != nil)")
+        // 待命态（已退出播放器）：pause() 触发的状态回调不再向上抛，避免影响已离开的播放页与媒体中心
+        if suspended { return }
         if playing { hasStarted = true }
         // 关键：VLC 起播期会在 playing↔buffering 间反复抖动，buffering/opening 并不代表用户暂停。
         // 若把 buffering 当 playing=false 回调，PlayerView 会把 state.paused 置 true 并上报房间，

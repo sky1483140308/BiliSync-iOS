@@ -51,6 +51,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         state.roomListWithoutFile = false
         state.currentRoom = room
         state.connected = false
+        // 进新房间重置房间进度与跟随/应用幂等记忆，避免跨房间串用旧进度/旧片源
+        state.pendingRoomPos = -1
+        state.pendingRoomPaused = false
+        lastAppliedFileId = ""
+        lastAppliedMediaKey = ""
+        lastAppliedAt = Date.distantPast
+        lastFollowedFileId = ""
+        lastFollowedAt = Date.distantPast
         state.syncStatus = "连接 \(state.syncHost):\(LocalStore.syncPort) ..."
         // 默认昵称带随机后缀并持久化：与安卓「观众1234」区分，避免同名被 Syncplay 服务端
         // 当作同一用户覆盖（表现：房间只显示 1 人 / 双方互相顶掉）
@@ -117,11 +125,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     // MARK: 房主发布片源与直链
 
-    /// 本机解析出片源后：Set.file + 下发 DirectLink（若开关开或是夸克片源）
-    func publish(_ res: BiliResult) {
-        isPublisher = true
-        state.result = res
-        let dl = DirectLink(
+    private func makeDirectLink(_ res: BiliResult) -> DirectLink {
+        DirectLink(
             fileId: res.roomFileId,
             videoUrl: res.videoUrl ?? "",
             audioUrl: res.audioUrl ?? "",
@@ -136,18 +141,52 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             userAgent: res.httpUserAgent,
             sourceKind: res.sourceKind
         )
+    }
+
+    /// 本机解析出片源后：Set.file + 下发 DirectLink（若开关开或是夸克片源）
+    func publish(_ res: BiliResult) {
+        isPublisher = true
+        state.result = res
+        let dl = makeDirectLink(res)
         state.lastPublishedLink = dl
         state.directLink = dl
+        // 顺序关键：先 Set.file 再发直链分片（同一连接保序）。安卓 PlayerActivity.onRemoteDirectLink
+        // 只在 dl.fileId == followingFile 时接受直链（followingFile 由跟随 Set.file/List 才赋值），
+        // 之前 setFile 被丢进主队列 async、直链却同步 emit，导致安卓永远先收到直链而丢弃。
         client?.setFile(res.roomFileId, durationSec: Double(res.durationSec))
         sendDirectLink(dl)
+        SyncplayClient.sdiag("publish file=\(res.roomFileId) isPublisher=true")
+    }
+
+    /// 本机（成员/重进房时）自行解析出直链后也向房间广播一次：
+    /// iOS 重启后以成员身份重进房间只会 Set.file 不再 publish，安卓会一直等不到房主直链。
+    private func shareResolvedLink(_ res: BiliResult) {
+        let dl = makeDirectLink(res)
+        state.lastPublishedLink = dl
+        state.directLink = dl
+        sendDirectLink(dl)
+        SyncplayClient.sdiag("shareResolvedLink file=\(res.roomFileId)")
     }
 
     /// 下发直链（开关开或夸克片源强制下发）；重发时也走这里
     private func sendDirectLink(_ dl: DirectLink) {
-        guard state.shareDirectLink || dl.sourceKind == "quark" else { return }
-        if let d = try? JSONEncoder().encode(dl), let json = String(data: d, encoding: .utf8) {
-            client?.sendDirectLink(json)
+        guard state.shareDirectLink || dl.sourceKind == "quark" else {
+            SyncplayClient.sdiag("sendDirectLink skipped shareDirectLink=false file=\(dl.fileId)")
+            return
         }
+        guard let d = try? JSONEncoder().encode(dl), let json = String(data: d, encoding: .utf8) else { return }
+        SyncplayClient.sdiag("sendDirectLink file=\(dl.fileId) jsonLen=\(json.count) clientNil=\(client == nil) room=\(state.currentRoom)")
+        client?.sendDirectLink(json)
+    }
+
+    /// 进房/跟随起播位置：优先房间 List/State 给的进度；房间还没进度时，
+    /// 仅「同一片源再次进房」沿用本机当前位置续播，换片源一律从 0 开始。
+    private func preferredStartPos(fileId: String = "") -> Double {
+        if state.pendingRoomPos >= 0 { return state.pendingRoomPos }
+        if !fileId.isEmpty, state.result?.roomFileId == fileId {
+            return max(0, state.posSec)
+        }
+        return 0
     }
 
     // MARK: SyncplayClient.Callbacks
@@ -157,13 +196,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     func onConnection(_ connected: Bool) {
         state.connected = connected
         if connected {
-            // 握手后补发本机片源与直链
+            // 握手后补发本机片源与直链：publish 内部按「先 Set.file 再直链分片」顺序只发一次；
+            // 非发布者但有缓存直链（重进房间 / 收到过房主直链）时再补发一次
+            SyncplayClient.sdiag("onConnection(true) room=\(state.currentRoom) publisher=\(isPublisher) hasResult=\(state.result != nil) hasLastLink=\(state.lastPublishedLink != nil)")
             if let res = state.result, isPublisher {
                 publish(res)
-            }
-            // 对齐安卓 onConnection：握手成功后无条件补发一次最近发布的直链，
-            // 确保进房的安卓成员在收到 Set.file 前缓存已就位
-            if let dl = state.lastPublishedLink, dl.fresh() {
+            } else if let dl = state.lastPublishedLink, dl.fresh() {
                 sendDirectLink(dl)
             }
             if let pending = state.pendingRoomFileId.isEmpty ? nil : state.pendingRoomFileId {
@@ -178,17 +216,19 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         lastUsers = users
         roomUsersKnown = true
         state.users = users
-        // 对齐安卓 onRoomUsers：新成员加入时补发房间倍速；本机是片源发布者时补发直链，
-        // 否则第三方后加入收不到历史 Chat 里的直链（Syncplay 不重放历史消息）→ 找不到直链无法播放。
-        // 注意：首次 onUsers（first=true）时房间里可能已有安卓成员（List 快照先于 Set.user），
-        // 因此只要当前房间有发布链接且成员列表非空，首次也补发，避免错失补发时机。
+        // 对齐安卓 onRoomUsers：新成员加入时补发房间倍速与直链（Syncplay 不重放历史 Chat，
+        // 后加入的成员否则永远收不到直链 → 找不到直链无法播放）。
         let joined = users.filter { !old.contains($0) && $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         let hasOther = users.contains { $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         if (!first && !joined.isEmpty) || (first && hasOther) {
-            if !state.currentRoom.isEmpty {
-                client?.sendSpeed(state.userSpeed)
-                if let dl = state.lastPublishedLink, dl.fresh() {
-                    sendDirectLink(dl)
+            guard !state.currentRoom.isEmpty else { return }
+            // 稍等 0.2s 再补发：让新成员的客户端先处理完 Set.file/List（安卓跟随该 fileId 后才接收直链），
+            // 同时仍落在安卓「跟随片源后等直链」的 600ms 窗口内。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { [weak self] in
+                guard let self = self, self.state.connected else { return }
+                self.client?.sendSpeed(self.state.userSpeed)
+                if let dl = self.state.lastPublishedLink, dl.fresh() {
+                    self.sendDirectLink(dl)
                 }
             }
         }
@@ -206,7 +246,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     func onRemoteDirectLink(_ json: String) {
         guard let d = json.data(using: .utf8),
-              let dl = try? JSONDecoder().decode(DirectLink.self, from: d), dl.fresh() else { return }
+              let dl = try? JSONDecoder().decode(DirectLink.self, from: d), dl.fresh() else {
+            SyncplayClient.sdiag("onRemoteDirectLink dropped (decode failed or stale)")
+            return
+        }
+        SyncplayClient.sdiag("onRemoteDirectLink file=\(dl.fileId) pending=\(state.pendingRoomFileId) cur=\(state.result?.roomFileId ?? "") publisher=\(isPublisher)")
         state.directLink = dl
         if dl.fileId == state.pendingRoomFileId || dl.fileId == state.result?.roomFileId || !isPublisher {
             applyDirectLink(dl)
@@ -348,6 +392,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // B 站片源：优先用缓存直链，否则本机解析（fileId = bili|bvid|cid，需拆出 bvid/cid）
         if let dl = state.directLink, dl.fileId == fileId, dl.fresh() {
             applyDirectLink(dl)
+            // 重进房间/本机先解析出直链时补发一次，房间里的安卓端才能拿到直链（幂等，重复发无副作用）
+            sendDirectLink(dl)
             return
         }
         let parsed = RoomFileId.parse(fileId)
@@ -365,7 +411,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                                                cookie: self.state.biliCookie,
                                                maxAllowedQn: BiliQuality.maxQn(loggedIn: self.state.isLoggedIn, isVip: self.state.isVip))
                 }
-                DispatchQueue.main.async { self.apply(res, autoPlay: true, startPos: max(0, self.state.pendingRoomPos)) }
+                DispatchQueue.main.async {
+                    self.apply(res, autoPlay: true, startPos: self.preferredStartPos(fileId: fileId))
+                    // 本机解析出的直链也广播给房间：iOS 重启后以成员身份重进房间时只 Set.file 不 publish，
+                    // 安卓会一直等不到直链（表现「安卓无法获取苹果下发的链接」）。
+                    self.shareResolvedLink(res)
+                }
             } catch {
                 DispatchQueue.main.async { self.state.toast("跟随片源失败：\(error.localizedDescription)") }
             }
@@ -423,7 +474,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             httpCookie: dl.cookie, httpReferrer: dl.referrer, httpUserAgent: dl.userAgent
         )
         appliedRemoteLinkFor = dl.fileId
-        apply(res, autoPlay: true, startPos: state.pendingRoomPos >= 0 ? state.pendingRoomPos : 0)
+        apply(res, autoPlay: true, startPos: preferredStartPos(fileId: dl.fileId))
     }
 
     /// 应用到播放器（VLC）

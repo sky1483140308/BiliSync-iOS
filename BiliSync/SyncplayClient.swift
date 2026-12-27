@@ -60,7 +60,7 @@ final class SyncplayClient {
     private static let diagLock = NSLock()
     private static let diagURL: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
         .first?.appendingPathComponent("sync_i.log")
-    private static func sdiag(_ msg: String) {
+    static func sdiag(_ msg: String) {
         guard let url = diagURL else { return }
         let line = "\(Date().timeIntervalSince1970) \(msg)\n"
         diagLock.lock(); defer { diagLock.unlock() }
@@ -101,11 +101,14 @@ final class SyncplayClient {
     func setFile(_ fileId: String, durationSec: Double = 0) {
         fileIdentity = fileId
         fileDuration = durationSec
-        DispatchQueue.main.async { [weak self] in
-            guard let self = self, self.logged else { return }
-            self.sendFileMsg()
-            self.requestList()
-        }
+        // 同步发送（不再 async 丢到主队列）：必须保证线上顺序是 Set.file 在前、直链分片在后。
+        // 安卓 PlayerActivity.onRemoteDirectLink 要求 dl.fileId == followingFile（跟随 Set/List 后才赋值），
+        // 先到直链会被丢弃 → 表现「安卓拿不到苹果下发的链接」。
+        // 若尚未握手，fileIdentity 已记下，Hello 后会自动补发 Set。
+        SyncplayClient.sdiag("setFile file=\(fileId) dur=\(durationSec) logged=\(logged)")
+        guard logged else { return }
+        sendFileMsg()
+        requestList()
     }
 
     func sendChat(_ message: String) {
@@ -121,7 +124,13 @@ final class SyncplayClient {
     }
 
     func sendDirectLink(_ json: String) {
-        if !logged { pendingDirectLinkJson = json; return }
+        if !logged {
+            pendingDirectLinkJson = json
+            SyncplayClient.sdiag("sendDirectLink queued until hello len=\(json.count)")
+            return
+        }
+        // 已握手后直接发送；同时清掉握手前排队的旧直链，避免 onConnection 补发 + pending 再发一遍
+        pendingDirectLinkJson = nil
         emitDirectLink(json)
     }
 
@@ -540,7 +549,9 @@ final class SyncplayClient {
             if !candidate.isEmpty {
                 self.lastReportedRemoteFile = candidate
                 self.callbacks?.onRemoteFile(candidate)
-            } else {
+            } else if self.fileIdentity.isEmpty {
+                // 本机就是片源发布者（List 里只有自己的 file，被上面 file != fileIdentity 过滤）时
+                // 不能误报「等待房主发布片源」，否则房主自己会看到等待提示
                 self.callbacks?.onRoomListWithoutFile()
             }
         }
