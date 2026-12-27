@@ -64,6 +64,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     // MARK: 连接
 
     func connect(room: String, fileId: String = "", durationSec: Double = 0) {
+        // 房间码规范化：去掉全部空白并转大写（「RZ RW4R」与「RZRW4R」必须是同一个房间）
+        let room = LocalStore.normRoom(room)
+        if room.isEmpty { return }
         disconnect()
         lastWaitToastRoom = ""
         firstGlobalApplied = false
@@ -742,7 +745,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             LocalStore.shared.addHistory(LocalStore.HistoryEntry(
                 bvid: res.bvid, title: res.title, cover: res.cover,
                 owner: res.owner, durationSec: res.durationSec,
-                ts: Int64(Date().timeIntervalSince1970 * 1000)))
+                ts: Int64(Date().timeIntervalSince1970 * 1000),
+                room: state.currentRoom))
         }
         state.durationSec = Double(res.durationSec)
         state.paused = !autoPlay || previewPause

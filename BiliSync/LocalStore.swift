@@ -22,6 +22,13 @@ final class LocalStore {
         var owner: String
         var durationSec: Int
         var ts: Int64
+        /// 归属房间码：空字符串=单人/未进房；按房间隔绝历史（旧数据无此字段时视为空）
+        var room: String? = nil
+    }
+
+    /// 房间码统一规范化：去掉全部空白并转大写（避免「RZ RW4R」与「RZRW4R」被当成两个房间）
+    static func normRoom(_ raw: String) -> String {
+        raw.filter { !$0.isWhitespace }.uppercased()
     }
 
     /// 历史加入过的房间（别人开的房 / 自己加入过的房）
@@ -82,15 +89,32 @@ final class LocalStore {
         if let d = try? JSONEncoder().encode(e) { defs.set(String(data: d, encoding: .utf8), forKey: k) }
     }
 
-    // MARK: 播放历史（最多 24 条）
-    func history() -> [HistoryEntry] {
+    // MARK: 播放历史（按房间隔绝；每个房间最多 24 条）
+    /// room == nil 返回全部历史；传入房间码只返回该房间播放过的内容（"" 表示单人/未进房）
+    func history(room: String? = nil) -> [HistoryEntry] {
         guard let s = defs.string(forKey: "history"), let d = s.data(using: .utf8) else { return [] }
-        return (try? JSONDecoder().decode([HistoryEntry].self, from: d)) ?? []
+        let all = (try? JSONDecoder().decode([HistoryEntry].self, from: d)) ?? []
+        guard let room = room else { return all }
+        let r = LocalStore.normRoom(room)
+        return all.filter { LocalStore.normRoom($0.room ?? "") == r }
     }
     func addHistory(_ e: HistoryEntry) {
-        var list = history().filter { $0.bvid != e.bvid }
-        list.insert(e, at: 0)
-        if let d = try? JSONEncoder().encode(Array(list.prefix(24))) {
+        let r = LocalStore.normRoom(e.room ?? "")
+        var entry = e
+        entry.room = r
+        // 同一房间内同一片源去重，其他房间的历史互不影响
+        var list = history().filter { !($0.bvid == e.bvid && LocalStore.normRoom($0.room ?? "") == r) }
+        list.insert(entry, at: 0)
+        // 每个房间最多保留 24 条，总上限 120 条防止无限增长
+        var counts: [String: Int] = [:]
+        var kept: [HistoryEntry] = []
+        for it in list {
+            let key = LocalStore.normRoom(it.room ?? "")
+            let c = counts[key] ?? 0
+            if c < 24 { kept.append(it); counts[key] = c + 1 }
+            if kept.count >= 120 { break }
+        }
+        if let d = try? JSONEncoder().encode(kept) {
             defs.set(String(data: d, encoding: .utf8), forKey: "history")
         }
     }

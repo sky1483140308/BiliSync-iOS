@@ -32,7 +32,8 @@ struct PlayerView: View {
     // 根视图 .ignoresSafeArea(.keyboard) 禁止了系统自动避让：手动跟键盘高度给聊天输入框让位
     @State private var keyboardHeight: CGFloat = 0
     // 播放器下方横向历史记录条（左→右：新→旧）
-    @State private var historyItems: [LocalStore.HistoryEntry] = LocalStore.shared.history()
+    // 播放器下方横向历史记录条：只显示当前房间播放过的内容（房间隔绝）
+    @State private var historyItems: [LocalStore.HistoryEntry] = []
 
     var body: some View {
         GeometryReader { geo in
@@ -86,11 +87,14 @@ struct PlayerView: View {
             }
             PlayerEngine.shared.onEnd = { /* 播放结束 */ }
             controlsVisible = true
-            historyItems = LocalStore.shared.history()
+            reloadHistory()
             scheduleAutoHide()
         }
         .onChange(of: state.result?.roomFileId) { _ in
-            historyItems = LocalStore.shared.history()
+            reloadHistory()
+        }
+        .onChange(of: state.currentRoom) { _ in
+            reloadHistory()
         }
         .onDisappear {
             hideWork?.cancel()
@@ -207,12 +211,18 @@ struct PlayerView: View {
         return "\(max(1, m))m"
     }
 
+    /// 只加载当前房间的历史（房间隔绝；未进房时为单人历史）
+    private func reloadHistory() {
+        historyItems = LocalStore.shared.history(room: state.currentRoom)
+    }
+
     private func switchToHistory(_ h: LocalStore.HistoryEntry) {
         if state.result?.bvid == h.bvid { return }
         LocalStore.shared.addHistory(LocalStore.HistoryEntry(
             bvid: h.bvid, title: h.title, cover: h.cover, owner: h.owner,
-            durationSec: h.durationSec, ts: Int64(Date().timeIntervalSince1970 * 1000)))
-        historyItems = LocalStore.shared.history()
+            durationSec: h.durationSec, ts: Int64(Date().timeIntervalSince1970 * 1000),
+            room: state.currentRoom))
+        reloadHistory()
         handleSwitchSource("https://www.bilibili.com/video/\(h.bvid)")
     }
 

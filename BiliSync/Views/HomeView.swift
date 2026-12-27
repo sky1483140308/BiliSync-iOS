@@ -311,7 +311,7 @@ struct HomeView: View {
     func joinByCode(code override: String? = nil) {
         focusedField = nil
         BiliSyncApp.dismissKeyboard()
-        let code = (override ?? roomCode).trimmingCharacters(in: .whitespaces).uppercased()
+        let code = LocalStore.normRoom(override ?? roomCode)
         guard !code.isEmpty else { return }
         roomCode = code
         LocalStore.shared.addJoinedRoom(code)
@@ -329,8 +329,8 @@ struct HomeView: View {
     func enterRoom(_ r: LocalStore.RoomEntry) {
         focusedField = nil
         BiliSyncApp.dismissKeyboard()
-        roomCode = r.code
-        LocalStore.shared.addJoinedRoom(r.code, title: r.title)
+        roomCode = LocalStore.normRoom(r.code)
+        LocalStore.shared.addJoinedRoom(roomCode, title: r.title)
         joined = LocalStore.shared.joinedRooms()
         sync.connect(room: r.code)
         // 同样以房间当前片源为准，本机记录仅作空房间回退
@@ -365,9 +365,12 @@ struct HomeView: View {
         joinByCode(code: text)
     }
 
-    func handleInvite(room: String, bvid: String?, page: Int) {
+    func handleInvite(room rawRoom: String, bvid: String?, page: Int) {
         focusedField = nil
         BiliSyncApp.dismissKeyboard()
+        // 统一规范化房间码：去空白+大写，避免带空格的房间码连到另一个空房间（双方互相看不到）
+        let room = LocalStore.normRoom(rawRoom)
+        guard !room.isEmpty else { return }
         roomCode = room
         tab = 0
         LocalStore.shared.addJoinedRoom(room)
@@ -434,7 +437,8 @@ struct HomeView: View {
                     saveRoom(state.currentRoom, res)
                     LocalStore.shared.addHistory(LocalStore.HistoryEntry(bvid: res.bvid, title: res.title, cover: res.cover,
                                                                         owner: res.owner, durationSec: res.durationSec,
-                                                                        ts: Int64(Date().timeIntervalSince1970 * 1000)))
+                                                                        ts: Int64(Date().timeIntervalSince1970 * 1000),
+                                                                        room: state.currentRoom))
                     history = LocalStore.shared.history()
                 }
             } catch {
