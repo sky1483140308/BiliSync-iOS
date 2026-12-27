@@ -474,6 +474,10 @@ final class SyncplayClient {
                         if u == self.username { continue }
                         handleLinkChunk(String(m.dropFirst(SyncplayClient.linkPrefix.count)))
                     } else {
+                        // Syncplay 会把普通 Chat 广播回发送者自身：自己的消息已在 sendChat 本地插入
+                        // 一条 mine=true（蓝色），若再接收回显会多插一条 mine=false（灰色），表现为
+                        // 「自己发 3 条却显示 6 条、且带灰色回文」，对方只看到 3 条。这里过滤自身回显。
+                        if u == self.username { continue }
                         let user = u, text = m
                         DispatchQueue.main.async { [weak self] in
                             guard let self = self, self.running.value else { return }

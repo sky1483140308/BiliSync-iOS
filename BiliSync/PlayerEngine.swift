@@ -116,11 +116,13 @@ final class PlayerEngine: NSObject {
             guard let self = self, self.player.isPlaying else { return }
             // 待定 seek 还没应用时别把旧位置报给 UI/同步层
             if self.pendingSeek != nil { return }
-            // 拖动 seek 生效前：VLC 仍会短时间返回旧位置，跳过回调避免进度条被拉回
+            // 拖动 seek 生效前：iDroid 的 VLC 在 buffering 期间会长时间（7~10s）返回旧位置，
+            // 必须一直屏蔽旧位置回调，否则进度条被拉回、房间收到旧位置，表现为「拖动时跳时不跳」。
+            // 只有真正到位（位置接近目标）或超时兜底才解除保护。
             if let tgt = self.seekTargetPos {
                 let cur = Double(self.player.time.intValue) / 1000.0
                 let elapsed = Date().timeIntervalSince(self.seekStartedAt)
-                if abs(cur - tgt) <= 1.5 || elapsed > 1.8 {
+                if abs(cur - tgt) <= 2.5 || elapsed > 15.0 {
                     self.seekTargetPos = nil
                 } else {
                     return
@@ -413,11 +415,13 @@ final class PlayerEngine: NSObject {
         seek(target)
     }
 
-    /// 兜底：seek 标记最多保留 2s（暂停/卡死时 tick 不跑也要释放，避免永久屏蔽房间纠偏）
+    /// 兜底：seek 标记最多保留 12s（与 iDroid VLC 缓冲耗时匹配；暂停/卡死时 tick 不跑也要释放，
+    /// 避免永久屏蔽房间纠偏；超时后由 armSeekStallWatchdog 重建自愈）
     private func armSeekTimeout() {
         let started = seekStartedAt
-        DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) { [weak self] in
-            guard let self = self else { return }
+        let gen = playGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 15.0) { [weak self] in
+            guard let self = self, self.playGeneration == gen else { return }
             if self.seekStartedAt == started { self.seekTargetPos = nil }
         }
     }
@@ -480,8 +484,8 @@ final class PlayerEngine: NSObject {
         }
     }
 
-    /// seek 缓冲卡死自愈：6s 后若仍卡在 buffering/opening 且位置远未到目标，重建全新实例从目标起播。
-    /// 正常拖动/起播会在这 6s 内恢复 playing 或已缓冲到目标附近，看门狗随之失效，不会误打断正常播放。
+    /// seek 缓冲卡死自愈：12s 后若仍卡在 buffering/opening 且非 playing/paused，重建全新实例从目标起播。
+    /// iDroid 上正常 seek 缓冲需 7~10s，故阈值设为 12s，避免误打断正常缓冲（6s 会误判重建）。
     private func armSeekStallWatchdog(target: Double) {
         seekStallWork?.cancel()
         seekStallGen += 1
@@ -503,7 +507,7 @@ final class PlayerEngine: NSObject {
             self.startFresh(spec: next, retry: 1)
         }
         seekStallWork = w
-        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: w)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12.0, execute: w)
     }
 
     func setPaused(_ paused: Bool) {
