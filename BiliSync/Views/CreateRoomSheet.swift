@@ -18,7 +18,7 @@ struct CreateRoomSheet: View {
                             .foregroundColor(Theme.text1).font(.system(size: 18, weight: .semibold))
                             .padding(12).background(Theme.surface2).cornerRadius(12)
                         Button { room = String(format: "%06d", Int.random(in: 100000...999999)) } label: {
-                            Image(systemName: "arrow.clockwise").foregroundColor(Theme.accent).padding(12)
+                            Text(Theme.sym("arrow.clockwise")).foregroundColor(Theme.accent).padding(12)
                         }
                     }
                 }

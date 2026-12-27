@@ -15,8 +15,11 @@ struct HomeView: View {
     @State private var showInviteLink = false
     @State private var showSettings = false
     @State private var rooms: [LocalStore.RoomEntry] = LocalStore.shared.rooms()
+    @State private var joined: [LocalStore.JoinedRoom] = LocalStore.shared.joinedRooms()
     @State private var history: [LocalStore.HistoryEntry] = LocalStore.shared.history()
     @State private var parsing = false
+    @FocusState private var focusedField: Field?
+    enum Field: Hashable { case roomCode, urlText }
     @Environment(\.openURL) var openURL
 
     var body: some View {
@@ -42,9 +45,16 @@ struct HomeView: View {
             state.reloadLocalSettings()
             state.reloadAccount()
             rooms = LocalStore.shared.rooms()
+            joined = LocalStore.shared.joinedRooms()
             history = LocalStore.shared.history()
         }
-        .onChange(of: state.currentRoom) { _ in rooms = LocalStore.shared.rooms() }
+        .onChange(of: state.showingPlayer) { showing in
+            if showing { focusedField = nil; BiliSyncApp.dismissKeyboard() }
+        }
+        .onChange(of: state.currentRoom) { _ in
+            rooms = LocalStore.shared.rooms()
+            joined = LocalStore.shared.joinedRooms()
+        }
         .onReceive(NotificationCenter.default.publisher(for: .bilisyncOpenJoin)) { note in
             if let q = note.object as? [String: String], let room = q["room"], !room.isEmpty {
                 roomCode = room
@@ -82,13 +92,14 @@ struct HomeView: View {
 
                 // 房间码输入
                 HStack(spacing: 8) {
-                    Image(systemName: "number").foregroundColor(Theme.text3)
+                    Text(Theme.sym("number")).foregroundColor(Theme.text3)
                     TextField("输入房间码", text: $roomCode)
                         .foregroundColor(Theme.text1)
+                        .focused($focusedField, equals: .roomCode)
                         .textInputAutocapitalization(.characters)
                         .autocorrectionDisabled()
-                        .onSubmit { joinByCode() }
-                    Button("加入") { joinByCode() }
+                        .onSubmit { focusedField = nil; joinByCode() }
+                    Button("加入") { focusedField = nil; joinByCode() }
                         .font(.system(size: 14, weight: .semibold))
                         .foregroundColor(roomCode.isEmpty ? Theme.text3 : Theme.text1)
                         .padding(.horizontal, 16).padding(.vertical, 10)
@@ -161,7 +172,33 @@ struct HomeView: View {
                                 .padding(.horizontal, 16).padding(.vertical, 8)
                                 .background(Theme.primary).cornerRadius(14)
                             Button { LocalStore.shared.removeRoom(r.code); rooms = LocalStore.shared.rooms() } label: {
-                                Image(systemName: "trash").foregroundColor(Theme.text3)
+                                Text(Theme.sym("trash")).foregroundColor(Theme.text3)
+                            }
+                        }
+                        .padding(12).background(Theme.surface).cornerRadius(14)
+                    }
+                }
+
+                // 历史加入过的房间（别人开的房 / 自己加入过的房）
+                Text("历史加入房间").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.text1)
+                if joined.isEmpty {
+                    Text("还没有加入过房间，输入房间码加入后会记录在这里").font(.system(size: 13)).foregroundColor(Theme.text3)
+                        .frame(maxWidth: .infinity).padding(.vertical, 18)
+                } else {
+                    ForEach(joined, id: \.code) { j in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(j.title.isEmpty ? "房间 \(j.code)" : j.title)
+                                    .font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1).lineLimit(1)
+                                Text("房间码 \(j.code)").font(.system(size: 11)).foregroundColor(Theme.text3)
+                            }
+                            Spacer()
+                            Button("重进") { focusedField = nil; joinByCode(code: j.code) }
+                                .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.onPrimary)
+                                .padding(.horizontal, 16).padding(.vertical, 8)
+                                .background(Theme.primary).cornerRadius(14)
+                            Button { LocalStore.shared.removeJoinedRoom(j.code); joined = LocalStore.shared.joinedRooms() } label: {
+                                Text(Theme.sym("trash")).foregroundColor(Theme.text3)
                             }
                         }
                         .padding(12).background(Theme.surface).cornerRadius(14)
@@ -188,6 +225,7 @@ struct HomeView: View {
                     HStack {
                         TextField("粘贴 B 站链接 / BV 号 / 分享文案", text: $urlText)
                             .foregroundColor(Theme.text1).autocorrectionDisabled()
+                            .focused($focusedField, equals: .urlText)
                         Button(parsing ? "解析中…" : "解析播放") { parseAndPlay() }
                             .disabled(parsing || urlText.isEmpty)
                             .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.onPrimary)
@@ -219,7 +257,7 @@ struct HomeView: View {
                                     Text("\(h.owner) · \(h.bvid)").font(.system(size: 11)).foregroundColor(Theme.text3)
                                 }
                                 Spacer()
-                                Image(systemName: "play.circle").foregroundColor(Theme.accent)
+                                Text(Theme.sym("play.circle")).foregroundColor(Theme.accent)
                             }
                             .padding(12).background(Theme.surface).cornerRadius(14)
                         }
@@ -242,7 +280,7 @@ struct HomeView: View {
     func tabButton(_ idx: Int, icon: String, title: String) -> some View {
         Button { tab = idx } label: {
             VStack(spacing: 3) {
-                Image(systemName: icon).font(.system(size: 20))
+                Text(Theme.sym(icon)).font(.system(size: 20))
                 Text(title).font(.system(size: 11))
             }
             .foregroundColor(tab == idx ? Theme.accent : Theme.text3)
@@ -253,19 +291,25 @@ struct HomeView: View {
 
     func navIcon(_ name: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: name).font(.system(size: 19)).foregroundColor(Theme.text1)
+            Text(Theme.sym(name)).font(.system(size: 19)).foregroundColor(Theme.text1)
                 .frame(width: 34, height: 34).background(Theme.surface).cornerRadius(10)
         }
     }
 
     // MARK: 动作
 
-    func joinByCode() {
-        let code = roomCode.trimmingCharacters(in: .whitespaces).uppercased()
+    func joinByCode(code override: String? = nil) {
+        focusedField = nil
+        BiliSyncApp.dismissKeyboard()
+        let code = (override ?? roomCode).trimmingCharacters(in: .whitespaces).uppercased()
         guard !code.isEmpty else { return }
+        roomCode = code
+        LocalStore.shared.addJoinedRoom(code)
+        joined = LocalStore.shared.joinedRooms()
         let saved = LocalStore.shared.roomSource(code)
         sync.connect(room: code)
-        if let src = saved, !src.bvid.hasPrefix("quark|") {
+        state.toast("已加入房间 \(code)，等待房主发布片源…")
+        if let src = saved, !src.bvid.hasPrefix("quark|"), !src.bvid.isEmpty {
             sync.setFile(src.bvid, durationSec: Double(src.durMs) / 1000.0)
             sync.followRemoteFile(src.bvid)
         } else if let src = saved, src.bvid.hasPrefix("quark|") {
@@ -274,8 +318,13 @@ struct HomeView: View {
     }
 
     func enterRoom(_ r: LocalStore.RoomEntry) {
+        focusedField = nil
+        BiliSyncApp.dismissKeyboard()
         roomCode = r.code
+        LocalStore.shared.addJoinedRoom(r.code, title: r.title)
+        joined = LocalStore.shared.joinedRooms()
         sync.connect(room: r.code)
+        state.toast("已加入房间 \(r.code)，等待房主发布片源…")
         if r.bvid.hasPrefix("quark|") {
             sync.restoreQuarkAsPublisher(fileId: r.bvid, resumeMs: r.posMs)
         } else if !r.bvid.isEmpty {
@@ -285,8 +334,12 @@ struct HomeView: View {
     }
 
     func handleInvite(room: String, bvid: String?, page: Int) {
+        focusedField = nil
+        BiliSyncApp.dismissKeyboard()
         roomCode = room
         tab = 0
+        LocalStore.shared.addJoinedRoom(room)
+        joined = LocalStore.shared.joinedRooms()
         sync.connect(room: room)
         if let b = bvid, !b.isEmpty, !b.hasPrefix("quark|") {
             sync.followRemoteFile(b)
@@ -319,6 +372,8 @@ struct HomeView: View {
     }
 
     func parseAndPlay() {
+        focusedField = nil
+        BiliSyncApp.dismissKeyboard()
         let input = urlText.trimmingCharacters(in: .whitespaces)
         guard !input.isEmpty else { return }
         parsing = true

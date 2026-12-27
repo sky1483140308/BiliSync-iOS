@@ -249,7 +249,7 @@ struct MoreSettingsSheet: View {
                             }
                         } label: {
                             HStack { Text(label); Spacer()
-                                if state.currentQn == qn { Image(systemName: "checkmark").foregroundColor(Theme.accent) } }
+                                if state.currentQn == qn { Text(Theme.sym("checkmark")).foregroundColor(Theme.accent) } }
                         }.foregroundColor(Theme.text1)
                     }
                 }
@@ -280,7 +280,7 @@ struct MoreSettingsSheet: View {
                             SyncController.shared.sendSpeed(Float(sp))
                         } label: {
                             HStack { Text("\(sp, specifier: "%g")x"); Spacer()
-                                if abs(Float(sp) - state.userSpeed) < 0.01 { Image(systemName: "checkmark").foregroundColor(Theme.accent) } }
+                                if abs(Float(sp) - state.userSpeed) < 0.01 { Text(Theme.sym("checkmark")).foregroundColor(Theme.accent) } }
                         }.foregroundColor(Theme.text1)
                     }
                 }

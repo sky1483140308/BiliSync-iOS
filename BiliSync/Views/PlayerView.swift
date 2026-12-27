@@ -24,6 +24,8 @@ struct PlayerView: View {
             VlcDrawableView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .ignoresSafeArea()
+                .contentShape(Rectangle())
+                .onTapGesture { withAnimation { controlsVisible.toggle() } }
                 .onAppear { PlayerEngine.shared.attach(VlcDrawableHolder.shared.view) }
                 .onDisappear { PlayerEngine.shared.detach() }
 
@@ -54,7 +56,7 @@ struct PlayerView: View {
                 .transition(.opacity)
             }
         }
-        .onTapGesture { withAnimation { controlsVisible.toggle() } }
+        .ignoresSafeArea(.keyboard)
         .statusBar(hidden: true)
         .sheet(isPresented: $showQuark) { QuarkBrowserSheet() }
         .sheet(isPresented: $showInvite) { RoomInviteSheet() }
@@ -105,17 +107,17 @@ struct PlayerView: View {
 
     var topBar: some View {
         HStack(spacing: 12) {
-            Button { closePlayer() } label: { Image(systemName: "chevron.left").font(.system(size: 20)).foregroundColor(.white) }
+            Button { closePlayer() } label: { Text(Theme.sym("chevron.left")).font(.system(size: 20)).foregroundColor(.white) }
             Text(state.result?.title ?? "BiliSync").font(.system(size: 15, weight: .semibold)).foregroundColor(.white).lineLimit(1)
             Spacer()
             if !state.currentRoom.isEmpty {
-                Button { showInvite = true } label: { Image(systemName: "square.and.arrow.up").foregroundColor(.white) }
+                Button { showInvite = true } label: { Text(Theme.sym("square.and.arrow.up")).foregroundColor(.white) }
             }
             Button { showQuality = true } label: {
                 Text(BiliQuality.name(state.result?.quality ?? state.currentQn)).font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
                     .padding(.horizontal, 10).padding(.vertical, 6).background(Color.black.opacity(0.45)).cornerRadius(10)
             }
-            Button { showMore = true } label: { Image(systemName: "ellipsis").font(.system(size: 20)).foregroundColor(.white) }
+            Button { showMore = true } label: { Text(Theme.sym("ellipsis")).font(.system(size: 20)).foregroundColor(.white) }
         }
         .padding(.horizontal, 16).padding(.top, 12)
         .background(LinearGradient(colors: [Color.black.opacity(0.7), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom))
@@ -156,7 +158,7 @@ struct PlayerView: View {
                 Button { cycleSpeed() } label: { Text("\(fmtSpeed(state.userSpeed))x").font(.system(size: 13, weight: .semibold)).foregroundColor(.white) }
                     .padding(.horizontal, 8)
                 Button { state.danmakuOn.toggle() } label: {
-                    Image(systemName: state.danmakuOn ? "captions.bubble.fill" : "captions.bubble")
+                    Text(Theme.sym(state.danmakuOn ? "captions.bubble.fill" : "captions.bubble"))
                         .foregroundColor(state.danmakuOn ? .white : .gray)
                 }.padding(.horizontal, 8)
                 if !state.currentRoom.isEmpty {
@@ -170,7 +172,7 @@ struct PlayerView: View {
     }
 
     func ctrlBtn(_ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).font(.system(size: 22)).foregroundColor(.white).frame(width: 44, height: 44) }
+        Button(action: action) { Text(Theme.sym(icon)).font(.system(size: 22)).foregroundColor(.white).frame(width: 44, height: 44) }
     }
 
     func fmtSpeed(_ s: Float) -> String { String(format: "%g", s) }

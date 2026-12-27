@@ -24,6 +24,13 @@ final class LocalStore {
         var ts: Int64
     }
 
+    /// 历史加入过的房间（别人开的房 / 自己加入过的房）
+    struct JoinedRoom: Codable {
+        var code: String
+        var title: String
+        var ts: Int64
+    }
+
     static let defaultSyncHost = "syncplay.pl"
     static let syncPort = 8995
 
@@ -85,6 +92,31 @@ final class LocalStore {
         list.insert(e, at: 0)
         if let d = try? JSONEncoder().encode(Array(list.prefix(24))) {
             defs.set(String(data: d, encoding: .utf8), forKey: "history")
+        }
+    }
+
+    // MARK: 历史加入房间（最多 12 个）
+    func joinedRooms() -> [JoinedRoom] {
+        guard let s = defs.string(forKey: "joined_rooms"), let d = s.data(using: .utf8) else { return [] }
+        return (try? JSONDecoder().decode([JoinedRoom].self, from: d)) ?? []
+    }
+    func addJoinedRoom(_ code: String, title: String = "") {
+        let cd = code.trimmingCharacters(in: .whitespaces).uppercased()
+        if cd.isEmpty { return }
+        var list = joinedRooms().filter { $0.code != cd }
+        let existing = joinedRooms().first { $0.code == cd }
+        list.insert(JoinedRoom(code: cd, title: title.isEmpty ? (existing?.title ?? "") : title,
+                               ts: Int64(Date().timeIntervalSince1970 * 1000)), at: 0)
+        if let d = try? JSONEncoder().encode(Array(list.prefix(12))) {
+            defs.set(String(data: d, encoding: .utf8), forKey: "joined_rooms")
+        }
+    }
+    func removeJoinedRoom(_ code: String) {
+        saveJoinedRooms(joinedRooms().filter { $0.code != code })
+    }
+    private func saveJoinedRooms(_ list: [JoinedRoom]) {
+        if let d = try? JSONEncoder().encode(list) {
+            defs.set(String(data: d, encoding: .utf8), forKey: "joined_rooms")
         }
     }
 

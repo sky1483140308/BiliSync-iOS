@@ -3,6 +3,33 @@ import SwiftUI
 /** iOS 深色卡片风主题（对齐 Android AppUi / IosUi 配色） */
 enum Theme {
     static let bg = Color(red: 0.09, green: 0.09, blue: 0.12)
+
+    /// iDroid 等模拟 iOS 环境不含 Apple SF Symbols 字体，统一用中文/ASCII 字符画图标，确保任何环境可见
+    static func sym(_ name: String) -> String {
+        switch name {
+        case "chevron.left": return "<"
+        case "chevron.right": return ">"
+        case "ellipsis": return "..."
+        case "square.and.arrow.up": return "分享"
+        case "number": return "#"
+        case "trash": return "删除"
+        case "play.circle": return ">"
+        case "play.fill": return "播"
+        case "pause.fill": return "停"
+        case "backward.fill": return "-10"
+        case "forward.fill": return "+10"
+        case "captions.bubble", "captions.bubble.fill": return "弹"
+        case "house": return "房"
+        case "clock.arrow.circlepath", "calendar": return "源"
+        case "link": return "链"
+        case "bubble.left.and.bubble.right": return "聊"
+        case "person.crop.circle": return "我"
+        case "checkmark": return "√"
+        case "folder": return "目"
+        case "arrow.clockwise": return "刷"
+        default: return "●"
+        }
+    }
     static let surface = Color(red: 0.14, green: 0.14, blue: 0.18)
     static let surface2 = Color(red: 0.19, green: 0.19, blue: 0.24)
     static let primary = Color(red: 0.36, green: 0.45, blue: 0.98)
@@ -58,7 +85,7 @@ struct SettingRow: View {
                     }
                 }
                 Spacer()
-                if chevron { Image(systemName: "chevron.right").font(.system(size: 12)).foregroundColor(Theme.text3) }
+                if chevron { Text(Theme.sym("chevron.right")).font(.system(size: 12)).foregroundColor(Theme.text3) }
             }
             .padding(.vertical, 8)
             .padding(.horizontal, 4)

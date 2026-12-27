@@ -51,7 +51,7 @@ struct QuarkBrowserSheet: View {
                         ForEach(files.filter { $0.isDir || $0.isVideo }, id: \.fid) { f in
                             Button { onFile(f) } label: {
                                 HStack(spacing: 10) {
-                                    Image(systemName: f.isDir ? "folder" : "play.circle")
+                                    Text(Theme.sym(f.isDir ? "folder" : "play.circle"))
                                         .foregroundColor(f.isDir ? Theme.text2 : Theme.accent)
                                     Text(f.name).font(.system(size: 13)).foregroundColor(Theme.text1).lineLimit(1)
                                     Spacer()
