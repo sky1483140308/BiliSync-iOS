@@ -45,6 +45,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var fallbackFileId = ""
     private var fallbackPosSec: Double = -1
     private var fallbackTried = false
+    private var fallbackToken = 0
+    // 同一房间首次握手才主动发布本机片源；断线自动重连后先等 List/Set 对齐房间当前片源，
+    // 不再盲目重发旧片源（否则 iOS 作为创房者重连会把房间最新片源覆盖回创房旧链接）
+    private var hasConnectedOnce = false
 
     /// 本地播放/暂停/拖动/±10s 操作后调用：短时间内忽略远端状态覆盖（对齐安卓 lastLocalActionAt）
     func noteLocalAction() {
@@ -73,6 +77,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         fallbackFileId = ""
         fallbackPosSec = -1
         fallbackTried = false
+        fallbackToken += 1
+        hasConnectedOnce = false
         lastSourceSwitchAt = Date.distantPast
         lastSourceSwitchFile = ""
         appliedRemoteLinkFor = ""
@@ -217,6 +223,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         guard !fileId.isEmpty else { return }
         lastSourceSwitchAt = Date()
         lastSourceSwitchFile = fileId
+        fallbackToken += 1
     }
 
     /// 片源标识等价判断：兼容旧格式裸 BV 与 bili|BV|cid；cid 为 0 时视为通配
@@ -242,17 +249,24 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     func onConnection(_ connected: Bool) {
         state.connected = connected
         if connected {
-            // 握手后补发本机片源与直链：publish 内部按「先 Set.file 再直链分片」顺序只发一次；
-            // 非发布者但有缓存直链（重进房间 / 收到过房主直链）时再补发一次
-            SyncplayClient.sdiag("onConnection(true) room=\(state.currentRoom) publisher=\(isPublisher) hasResult=\(state.result != nil) hasLastLink=\(state.lastPublishedLink != nil)")
-            if let res = state.result, isPublisher {
-                publish(res)
-            } else if let dl = state.lastPublishedLink, dl.fresh(),
-                      dl.fileId == state.result?.roomFileId {
-                sendDirectLink(dl)
-            }
-            if let pending = state.pendingRoomFileId.isEmpty ? nil : state.pendingRoomFileId {
-                followRemoteFile(pending)
+            let firstConn = !hasConnectedOnce
+            hasConnectedOnce = true
+            SyncplayClient.sdiag("onConnection(true) room=\(state.currentRoom) first=\(firstConn) publisher=\(isPublisher) hasResult=\(state.result != nil) hasLastLink=\(state.lastPublishedLink != nil)")
+            if firstConn {
+                // 首次握手：补发本机片源与直链（publish 内部按「先 Set.file 再直链分片」顺序只发一次）
+                if let res = state.result, isPublisher {
+                    publish(res)
+                } else if let dl = state.lastPublishedLink, dl.fresh(),
+                          dl.fileId == state.result?.roomFileId {
+                    sendDirectLink(dl)
+                }
+                if let pending = state.pendingRoomFileId.isEmpty ? nil : state.pendingRoomFileId {
+                    followRemoteFile(pending)
+                }
+            } else {
+                // 自动重连：不主动重发旧片源/旧直链，等 List/Set 带来房间当前片源；
+                // 若房间已空，onRoomListWithoutFile 会在延迟后回退本机最新保存片源
+                SyncplayClient.sdiag("reconnect: wait List/Set for room current file")
             }
         }
     }
@@ -335,9 +349,22 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 房间当前没有任何在线片源：才回退到本房间上次保存的片源恢复播放（作为新发布者上报 Set.file）
         if !fallbackTried, !fallbackFileId.isEmpty {
             fallbackTried = true
-            SyncplayClient.sdiag("room list empty -> restore local fallback file=\(fallbackFileId) pos=\(fallbackPosSec)")
-            if fallbackPosSec >= 0 { state.pendingRoomPos = fallbackPosSec }
-            followRemoteFile(fallbackFileId)
+            let token = fallbackToken
+            let fb = fallbackFileId
+            let fbPos = fallbackPosSec
+            // 延迟 2.5s 再回退：房间其他成员可能只是网络闪断正在自动重连，
+            // 若立刻用本机旧保存片源重新发布，会把房间里最新的片源覆盖回旧片源
+            // （现象：房间改最新链接后苹果又变回创房链接，新用户也跟随旧链接）。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                guard let self = self, self.fallbackToken == token,
+                      self.state.pendingRoomFileId.isEmpty else {
+                    SyncplayClient.sdiag("fallback restore cancelled (room source arrived)")
+                    return
+                }
+                SyncplayClient.sdiag("room list empty -> restore local fallback file=\(fb) pos=\(fbPos)")
+                if fbPos >= 0 { self.state.pendingRoomPos = fbPos }
+                self.followRemoteFile(fb)
+            }
             return
         }
         // 空房间等待提示：对同一房间去重，避免每轮 List 重复弹出；首页同步状态区也保留持久等待态
@@ -647,6 +674,21 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         var safeStart = max(0, startPos)
         if sameSource, safeStart <= 1.0, state.posSec > 1.0, pe.isActive { safeStart = state.posSec }
         state.posSec = safeStart
+        // 持久化房间最新片源：即使 App 被杀/没走 onDisappear，下次进房回退用的也是最新片源而不是创房旧片源；
+        // 同时更新「我的房间」标题并通知首页刷新（不进房间/不重进播放页也立刻显示新片源）
+        if !state.currentRoom.isEmpty {
+            let nowMs = Int64(Date().timeIntervalSince1970 * 1000)
+            LocalStore.shared.setRoomSource(state.currentRoom, bvid: res.roomFileId,
+                                            page: res.currentP, title: res.title,
+                                            posMs: Int64(safeStart * 1000),
+                                            durMs: Int64(res.durationSec * 1000))
+            LocalStore.shared.upsertRoom(LocalStore.RoomEntry(
+                code: state.currentRoom, title: res.title, bvid: res.roomFileId,
+                page: res.currentP, ts: nowMs,
+                posMs: Int64(safeStart * 1000), durMs: Int64(res.durationSec * 1000)))
+            LocalStore.shared.addJoinedRoom(state.currentRoom, title: res.title)
+            NotificationCenter.default.post(name: .bilisyncRoomChanged, object: nil)
+        }
         state.durationSec = Double(res.durationSec)
         state.paused = !autoPlay
         globalPaused = !autoPlay

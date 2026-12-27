@@ -50,6 +50,17 @@ struct HomeView: View {
         }
         .onChange(of: state.showingPlayer) { showing in
             if showing { focusedField = nil; BiliSyncApp.dismissKeyboard() }
+            // 从播放页回到首页时也刷新房间列表（房间片源可能已在播放中切换过）
+            if !showing {
+                rooms = LocalStore.shared.rooms()
+                joined = LocalStore.shared.joinedRooms()
+                history = LocalStore.shared.history()
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .bilisyncRoomChanged)) { _ in
+            // 同步层跟随房间切换到新片源后：即使人还在首页（未进房间/未重进播放页）也立即刷新列表与标题
+            rooms = LocalStore.shared.rooms()
+            joined = LocalStore.shared.joinedRooms()
         }
         .onChange(of: state.currentRoom) { _ in
             rooms = LocalStore.shared.rooms()
@@ -366,7 +377,11 @@ struct HomeView: View {
         // 导致房间出现「旧链接/新链接并存」以及新用户仍停在最老片源。
         // 邀请携带的 bvid 仅作为「房间为空」时的回退片源。
         sync.connect(room: room)
-        if let b = bvid, !b.isEmpty {
+        // 回退片源优先用本机记录的房间最新片源；邀请链接里的 bvid 可能还是创房时的旧链接，
+        // 只有本机完全没有该房间记录时才拿来兜底，且仅限房间确实无在线片源时才会使用
+        if let saved = LocalStore.shared.roomSource(room), !saved.bvid.isEmpty {
+            sync.setRoomFallback(fileId: saved.bvid, posSec: saved.posMs > 0 ? Double(saved.posMs) / 1000.0 : -1)
+        } else if let b = bvid, !b.isEmpty {
             sync.setRoomFallback(fileId: b, posSec: -1)
         }
     }
@@ -439,4 +454,5 @@ struct HomeView: View {
 
 extension Notification.Name {
     static let bilisyncOpenJoin = Notification.Name("bilisyncOpenJoin")
+    static let bilisyncRoomChanged = Notification.Name("bilisyncRoomChanged")
 }

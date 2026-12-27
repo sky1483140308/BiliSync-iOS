@@ -27,6 +27,8 @@ struct PlayerView: View {
     // 拖动结束后的短暂保护窗口：期间不让 tick/房间同步把 seekValue 拉回旧位置（修复播放中拖动「没反应」）
     @State private var seekHoldUntil: Date = Date.distantPast
     @State private var hideWork: DispatchWorkItem?
+    // 根视图 .ignoresSafeArea(.keyboard) 禁止了系统自动避让：手动跟键盘高度给聊天输入框让位
+    @State private var keyboardHeight: CGFloat = 0
 
     var body: some View {
         GeometryReader { geo in
@@ -90,6 +92,14 @@ struct PlayerView: View {
                                                 posMs: Int64(state.posSec * 1000), durMs: Int64(state.durationSec * 1000))
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillChangeFrameNotification)) { note in
+            guard let f = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
+            let h = max(0, UIScreen.main.bounds.height - f.minY)
+            withAnimation(.easeOut(duration: 0.2)) { keyboardHeight = h }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in
+            withAnimation(.easeOut(duration: 0.2)) { keyboardHeight = 0 }
+        }
     }
 
     /// 从 UIKit 读取系统状态栏高度，作为 safeAreaInsets 的兜底（iDroid 上 SwiftUI 安全区可能返回 0）
@@ -122,6 +132,7 @@ struct PlayerView: View {
             RoomChatDock()
                 .frame(width: size.width)
                 .frame(maxHeight: .infinity)
+                .padding(.bottom, keyboardHeight)
         }
     }
 
@@ -139,7 +150,7 @@ struct PlayerView: View {
                         BiliSyncApp.dismissKeyboard()
                     })
                         .frame(width: min(330, size.width * 0.42))
-                        .padding(.trailing, 10).padding(.vertical, 10)
+                        .padding(.trailing, 10).padding(.top, 10).padding(.bottom, 10 + keyboardHeight)
                         .background(Theme.surface.opacity(0.96)).cornerRadius(18)
                         .shadow(color: Color.black.opacity(0.35), radius: 12)
                 }
@@ -606,6 +617,9 @@ struct RoomChatDock: View {
     @ObservedObject var state = AppState.shared
     @ObservedObject var sync = SyncController.shared
     @State private var input = ""
+    @FocusState private var inputFocused: Bool
+    @State private var lastSentText = ""
+    @State private var lastSentAt = Date.distantPast
     var compact: Bool = false
     /// 横屏浮层：面板内也能关闭（与底栏评论按钮 toggle 双向一致）
     var onClose: (() -> Void)? = nil
@@ -674,6 +688,8 @@ struct RoomChatDock: View {
                 TextField("发消息（房间内同步）", text: $input)
                     .foregroundColor(Theme.text1).font(.system(size: 13))
                     .padding(10).background(Theme.surface2).cornerRadius(12)
+                    .focused($inputFocused)
+                    .submitLabel(.send)
                     .onSubmit { send() }
                 Button("发送") { send() }
                     .font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
@@ -689,8 +705,16 @@ struct RoomChatDock: View {
     func send() {
         let t = input.trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty else { return }
-        sync.sendChat(t)
+        // 先清空并收起键盘：onSubmit（回车）与「发送」按钮在 iDroid 上可能同一次点击同时触发，
+        // 清空后第二次调用直接返回；再叠加 1s 同文案去重兜底，避免同一条消息发两次
         input = ""
+        inputFocused = false
+        BiliSyncApp.dismissKeyboard()
+        let now = Date()
+        if t == lastSentText && now.timeIntervalSince(lastSentAt) < 1.0 { return }
+        lastSentText = t
+        lastSentAt = now
+        sync.sendChat(t)
     }
 }
 

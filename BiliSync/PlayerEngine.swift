@@ -427,13 +427,17 @@ final class PlayerEngine: NSObject {
             return
         }
         pendingSeek = nil
+        // 先记录设置前的真实位置：VLC 的 player.time 在 set 后会立刻返回新目标值，
+        // 若用 set 之后的 position 判断「已接近目标」会把 seek 保护误判为完成而立刻清掉，
+        // 随后 tick/状态回调把旧位置写回 state.posSec 并上报房间，表现为「远端拖不动本机进度」。
+        let beforeSet = position
         seekTargetPos = sec
         seekStartedAt = Date()
         armSeekTimeout()
         player.time = VLCTime(int: Int32(sec * 1000))
         diag("seek \(sec) (state=\(st.rawValue))", force: true)
-        // 目标与当前已经很近时直接视为完成，避免无谓屏蔽 tick
-        if abs(position - sec) <= 1.0 { seekTargetPos = nil }
+        // 设置前就已经在目标附近才算完成，否则保持保护直到 tick/handleStateChange 确认真正到位
+        if abs(beforeSet - sec) <= 1.0 { seekTargetPos = nil }
     }
 
     func setPaused(_ paused: Bool) {
