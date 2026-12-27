@@ -236,6 +236,7 @@ struct PlayerView: View {
     }
 
     private func switchToHistory(_ h: LocalStore.HistoryEntry) {
+        guard sync.isOwner else { state.toast("只有房主可以更换视频"); return }
         if state.result?.bvid == h.bvid { return }
         LocalStore.shared.addHistory(LocalStore.HistoryEntry(
             bvid: h.bvid, title: h.title, cover: h.cover, owner: h.owner,
@@ -448,8 +449,8 @@ struct PlayerView: View {
             }
             // 按钮行：等宽均分（与安卓 LinearLayout weight=1 完全一致）
             HStack(spacing: 0) {
-                barBtn { switchPage((state.result?.currentP ?? 1) - 1) } label: {
-                    IconView(icon: .prev, size: 20)
+                barBtn { guardOwnerSwitch(); switchPage((state.result?.currentP ?? 1) - 1) } label: {
+                    IconView(icon: .prev, size: 20).opacity(sync.isOwner ? 1 : 0.35)
                 }
                 barBtn { seekTo(state.posSec - 10) } label: {
                     IconView(icon: .back10, size: 24)
@@ -460,8 +461,8 @@ struct PlayerView: View {
                 barBtn { seekTo(state.posSec + 10) } label: {
                     IconView(icon: .fwd10, size: 24)
                 }
-                barBtn { switchPage((state.result?.currentP ?? 1) + 1) } label: {
-                    IconView(icon: .next, size: 20)
+                barBtn { guardOwnerSwitch(); switchPage((state.result?.currentP ?? 1) + 1) } label: {
+                    IconView(icon: .next, size: 20).opacity(sync.isOwner ? 1 : 0.35)
                 }
                 // 倍速：文字，单击循环切档（对齐安卓 btnSpeed = TextView + cycleSpeed）
                 barBtn { cycleSpeed() } label: {
@@ -476,9 +477,9 @@ struct PlayerView: View {
                         IconView(icon: .comment, size: 22, color: showChatOverlay ? Theme.accent : .white)
                     }
                 }
-                // 换源
-                barBtn { showSwitch = true } label: {
-                    IconView(icon: .switchSource, size: 22)
+                // 换源（仅房主）
+                barBtn { guardOwnerSwitch(); showSwitch = true } label: {
+                    IconView(icon: .switchSource, size: 22).opacity(sync.isOwner ? 1 : 0.35)
                 }
                 // 同步：文字（对齐安卓 btnResync）
                 barBtn { sync.syncProgressToRoom() } label: {
@@ -791,6 +792,15 @@ struct PlayerView: View {
         }
     }
 
+    /// 换源/切P仅房主可用：成员点击提示无权（协议层 handleUsers 也只认房主片源）
+    private func guardOwnerSwitch() -> Bool {
+        guard sync.isOwner else {
+            state.toast("只有房主可以更换视频/切换分P")
+            return false
+        }
+        return true
+    }
+
     private func partsRow(_ p: BiliPage, current: Int) -> some View {
         let on = p.page == current
         return Button {
@@ -913,6 +923,7 @@ struct PlayerView: View {
 
     /// 切换分 P（对齐安卓 switchPage）：复用已有 pages 元数据只请求 playurl，避免重复请求 view 被风控导致「无法解析分P」
     func switchPage(_ target: Int) {
+        guard sync.isOwner else { state.toast("只有房主可以切换分P"); return }
         guard let res = state.result, !res.isQuark else { return }
         if target < 1 || target > res.pages.count {
             state.toast(target < 1 ? "已经是第一 P" : "已经是最后一 P")
@@ -983,6 +994,7 @@ struct PlayerView: View {
     }
 
     func handleSwitchSource(_ input: String) {
+        guard sync.isOwner else { state.toast("只有房主可以更换视频"); return }
         DispatchQueue.global(qos: .utility).async {
             do {
                 let res = try BiliParser.parse(input, pageIndex: BiliParser.extractPage(input), qn: state.currentQn,
@@ -1039,9 +1051,16 @@ struct RoomChatDock: View {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack(spacing: 6) {
                         ForEach(state.users, id: \.self) { u in
-                            Text(u).font(.system(size: 11)).foregroundColor(Theme.text2)
-                                .padding(.horizontal, 9).padding(.vertical, 5)
-                                .background(Theme.surface2).cornerRadius(10)
+                            HStack(spacing: 4) {
+                                Text(u).font(.system(size: 11)).foregroundColor(Theme.text2)
+                                if !state.roomOwner.isEmpty && u == state.roomOwner {
+                                    Text("房主").font(.system(size: 9, weight: .semibold))
+                                        .foregroundColor(.white).padding(.horizontal, 4).padding(.vertical, 1)
+                                        .background(Theme.accent).cornerRadius(4)
+                                }
+                            }
+                            .padding(.horizontal, 9).padding(.vertical, 5)
+                            .background(Theme.surface2).cornerRadius(10)
                         }
                     }
                 }.padding(.horizontal, 14).padding(.bottom, 7)
