@@ -68,7 +68,17 @@ final class PlayerEngine: NSObject {
             let pos = Double(self.player.time.intValue) / 1000.0
             let dur = Double(self.player.media?.length.intValue ?? 0) / 1000.0
             self.onStateChange?(true, pos, dur)
+            self.syncMediaCenter(playing: true)
         }
+    }
+
+    /// 同步系统媒体中心（锁屏/控制中心/灵动岛/系统空间「正在播放」）
+    private func syncMediaCenter(playing: Bool) {
+        let res = AppState.shared.result
+        MediaCenter.shared.update(title: res?.title ?? "BiliSync",
+                                  cover: res?.cover ?? "",
+                                  pos: position, dur: duration,
+                                  rate: player.rate, playing: playing)
     }
 
     private func diag(_ msg: String) {
@@ -125,6 +135,7 @@ final class PlayerEngine: NSObject {
         diag("detach (stop)")
         player.stop()
         player.drawable = nil
+        MediaCenter.shared.clear()
     }
 
     /** 播放：主 URL（或 DASH 视频轨）+ 可选音频副轨 + 请求头 */
@@ -244,6 +255,10 @@ final class PlayerEngine: NSObject {
         diag("state=\(sname) pos=\(position) dur=\(duration) drawable=\(player.drawable != nil)")
         if playing { hasStarted = true }
         onStateChange?(playing, position, duration)
+        // 状态切换（起播/暂停/停止/结束）即时刷新系统媒体中心
+        if state == .playing || state == .paused || state == .stopped || state == .ended {
+            syncMediaCenter(playing: playing)
+        }
         if state == .ended { onEnd?() }
     }
 }

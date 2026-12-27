@@ -8,9 +8,8 @@ struct BiliSyncApp: App {
     @UIApplicationDelegateAdaptor(AppDelegate.self) var delegate
 
     init() {
-        // P1：配置音频会话，保证锁屏/切后台不被系统暂停
-        try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-        try? AVAudioSession.sharedInstance().setActive(true)
+        // P1：配置音频会话 + 系统媒体中心，让锁屏/控制中心/系统空间识别「正在播放视频」
+        MediaCenter.shared.setup()
     }
 
     var body: some Scene {
