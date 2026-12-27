@@ -27,8 +27,8 @@ final class SyncplayClient {
         func onRoomListWithoutFile()
         func onRoomListState(_ position: Double, _ paused: Bool)
         func onGlobalState(_ position: Double, _ paused: Bool, _ doSeek: Bool, _ setBy: String?, _ messageAge: Double)
-        func onRoomOwner(_ nickname: String)
-        func onRoomDestroy()
+        func onRoomOwner(_ nickname: String) {}
+        func onRoomDestroy() {}
         func getLocalState() -> (position: Double, paused: Bool, doSeek: Bool)?
     }
 
