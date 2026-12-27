@@ -18,7 +18,6 @@ workflows:
           pod install --repo-update
       - name: Build unsigned .app
         script: |
-          set -o pipefail
           xcodebuild -workspace BiliSync.xcworkspace \
             -scheme BiliSync \
             -configuration Release \
