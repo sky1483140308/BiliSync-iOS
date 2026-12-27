@@ -1,59 +1,41 @@
 import SwiftUI
 import UIKit
 
-/** 视频播放页（对应 Android PlayerActivity）：VLC 画面 + 弹幕 + 沉浸式控件 + 更多菜单 */
+/**
+ * 视频播放页（对齐 Android PlayerActivity 布局 + Apple 播放器视觉风格）
+ * - 竖屏：上方 16:9 视频区（VLC 画面 + 弹幕 + 毛玻璃控件）+ 下方房间/聊天面板停靠
+ * - 横屏：视频整屏沉浸 + 控件全屏 + 右侧聊天浮层（顶栏观众胶囊开关）
+ * - 功能区全部保留：返回 / 分享 / 观众 / 画质 / 更多 / 进度 / 快退快进 / 播放暂停 /
+ *   换源 / 倍速 / 弹幕 / 同步 / 全屏切换 / 更多菜单
+ */
 struct PlayerView: View {
     @ObservedObject var state = AppState.shared
     @ObservedObject var sync = SyncController.shared
     @ObservedObject var danmaku = DanmakuStore.shared
     @State private var controlsVisible = true
+    @State private var showChatOverlay = false
     @State private var showMore = false
     @State private var showQuality = false
     @State private var showSwitch = false
     @State private var showSwitchInput = false
     @State private var showQuark = false
     @State private var showInvite = false
-    @State private var switchInput = ""
     @State private var seekValue: Double = 0
     @State private var dragging = false
+    @State private var hideWork: DispatchWorkItem?
 
     var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            // VLC 画面
-            VlcDrawableView()
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .ignoresSafeArea()
-                .contentShape(Rectangle())
-                .onTapGesture { withAnimation { controlsVisible.toggle() } }
-                .onDisappear { PlayerEngine.shared.detach() }
-
-            // 弹幕
-            if state.danmakuOn {
-                DanmakuView(items: danmaku.items, coverage: CGFloat(state.danmakuCoverage),
-                            bottomReserve: state.danmakuBottomReserve, fontScale: CGFloat(state.danmakuFontScale),
-                            positionMs: Int64(state.posSec * 1000), playing: !state.paused)
-                    .ignoresSafeArea().allowsHitTesting(false)
-            }
-
-            // 等待房主下发
-            if state.waitingForSource {
-                VStack(spacing: 10) {
-                    ProgressView().tint(Theme.accent)
-                    Text("等待房主下发夸克播放链接…").font(.system(size: 14)).foregroundColor(Theme.text1)
-                    Text("需房主在线且片源已开始播放").font(.system(size: 12)).foregroundColor(Theme.text3)
+        GeometryReader { geo in
+            let landscape = geo.size.width > geo.size.height
+            ZStack {
+                Theme.bg.ignoresSafeArea()
+                if landscape {
+                    landscapeLayout(geo.size)
+                } else {
+                    portraitLayout(geo.size)
                 }
             }
-
-            // 控件层
-            if controlsVisible {
-                VStack {
-                    topBar
-                    Spacer()
-                    bottomBar
-                }
-                .transition(.opacity)
-            }
+            .frame(width: geo.size.width, height: geo.size.height)
         }
         .ignoresSafeArea(.keyboard)
         .statusBar(hidden: true)
@@ -71,15 +53,19 @@ struct PlayerView: View {
         .onAppear {
             // 兜底：进房后强制收起首页残留键盘，避免遮挡画面与底部控件
             BiliSyncApp.dismissKeyboard()
-            requestOrientation(landscape: true)
+            // 进播放页保持竖屏（上播放器下聊天），点「全屏」按钮才切横屏
+            requestOrientation(landscape: false)
             PlayerEngine.shared.onStateChange = { playing, pos, dur in
                 state.paused = !playing
                 if !dragging { state.posSec = pos }
                 if dur > 0 { state.durationSec = dur }
             }
             PlayerEngine.shared.onEnd = { /* 播放结束 */ }
+            controlsVisible = true
+            scheduleAutoHide()
         }
         .onDisappear {
+            hideWork?.cancel()
             requestOrientation(landscape: false)
             // 保存房间进度
             if !state.currentRoom.isEmpty, let res = state.result {
@@ -92,51 +78,117 @@ struct PlayerView: View {
         }
     }
 
-    /// P0：状态退出替代 dismiss()（ZStack 条件叠加时 @Environment dismiss 无效）
-    private func closePlayer() {
-        PlayerEngine.shared.detach()
-        state.waitingForSource = false
-        state.showingPlayer = false
-        requestOrientation(landscape: false)
-    }
+    // MARK: - 竖屏：上 16:9 播放器 + 下房间/聊天面板
 
-    /// 进入播放页请求横屏，退出恢复竖屏
-    /// iDroid 上 requestGeometryUpdate 常常不生效，叠加 KVC setValue(forKey:"orientation") + attemptRotationToDeviceOrientation 兜底
-    private func requestOrientation(landscape: Bool) {
-        let mask: UIInterfaceOrientationMask = landscape ? .landscapeRight : .portrait
-        let target: UIInterfaceOrientation = landscape ? .landscapeRight : .portrait
-        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
-            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
-        }
-        DispatchQueue.main.async {
-            UIDevice.current.setValue(NSNumber(value: target.rawValue), forKey: "orientation")
-            UIViewController.attemptRotationToDeviceOrientation()
+    private func portraitLayout(_ size: CGSize) -> some View {
+        let vh = min(size.width * 9 / 16, size.height * 0.56)
+        return VStack(spacing: 0) {
+            playerStage(landscape: false)
+                .frame(width: size.width, height: vh)
+            RoomChatDock()
+                .frame(width: size.width, maxHeight: .infinity)
         }
     }
 
-    var topBar: some View {
-        HStack(spacing: 12) {
-            Button { closePlayer() } label: { Text(Theme.sym("chevron.left")).font(.system(size: 20)).foregroundColor(.white) }
-            Text(state.result?.title ?? "BiliSync").font(.system(size: 15, weight: .semibold)).foregroundColor(.white).lineLimit(1)
-            Spacer()
+    // MARK: - 横屏：视频整屏 + 右侧聊天浮层
+
+    private func landscapeLayout(_ size: CGSize) -> some View {
+        ZStack {
+            playerStage(landscape: true)
+                .frame(width: size.width, height: size.height)
+            if showChatOverlay {
+                HStack {
+                    Spacer()
+                    RoomChatDock(compact: true)
+                        .frame(width: min(330, size.width * 0.42))
+                        .padding(.trailing, 10).padding(.vertical, 10)
+                        .background(Theme.surface.opacity(0.96)).cornerRadius(18)
+                        .shadow(color: Color.black.opacity(0.35), radius: 12)
+                }
+            }
+        }
+    }
+
+    // MARK: - 播放器画面区（VLC + 弹幕 + Apple 风格控件）
+
+    private func playerStage(landscape: Bool) -> some View {
+        ZStack {
+            Color.black
+            VlcDrawableView()
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .contentShape(Rectangle())
+                .onTapGesture { revealControls() }
+                .onDisappear { PlayerEngine.shared.detach() }
+
+            if state.danmakuOn {
+                DanmakuView(items: danmaku.items, coverage: CGFloat(state.danmakuCoverage),
+                            bottomReserve: state.danmakuBottomReserve, fontScale: CGFloat(state.danmakuFontScale),
+                            positionMs: Int64(state.posSec * 1000), playing: !state.paused)
+                    .allowsHitTesting(false)
+            }
+
+            if state.waitingForSource {
+                VStack(spacing: 10) {
+                    ProgressView().tint(Theme.accent)
+                    Text("等待房主下发夸克播放链接…").font(.system(size: 14)).foregroundColor(Theme.text1)
+                    Text("需房主在线且片源已开始播放").font(.system(size: 12)).foregroundColor(Theme.text3)
+                }
+            }
+
+            // 暂停时中央大播放键（Apple 播放器风格）
+            if state.paused && controlsVisible && !state.waitingForSource {
+                Button { togglePause() } label: {
+                    Text(Theme.sym("play.fill")).font(.system(size: 30, weight: .bold))
+                        .foregroundColor(.white)
+                        .frame(width: 64, height: 64)
+                        .background(Color.black.opacity(0.45))
+                        .clipShape(Circle())
+                        .overlay(Circle().stroke(Color.white.opacity(0.28), lineWidth: 1))
+                }
+                .transition(.opacity)
+            }
+
+            if controlsVisible {
+                VStack(spacing: 0) {
+                    topBar(landscape: landscape)
+                    Spacer()
+                    bottomBar(landscape: landscape)
+                }
+                .transition(.opacity)
+            }
+        }
+        .clipped()
+    }
+
+    // MARK: - 顶栏（Apple 半透明毛玻璃胶囊）
+
+    private func topBar(landscape: Bool) -> some View {
+        HStack(spacing: 8) {
+            glassBtn(Theme.sym("chevron.left"), size: 18) { closePlayer() }
+            Text(state.result?.title ?? "BiliSync")
+                .font(.system(size: 14, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+            Spacer(minLength: 4)
             if !state.currentRoom.isEmpty {
-                Button { showInvite = true } label: { Text(Theme.sym("square.and.arrow.up")).foregroundColor(.white) }
+                pillBtn(Theme.sym("square.and.arrow.up")) { showInvite = true }
             }
-            Button { showQuality = true } label: {
-                Text(BiliQuality.name(state.result?.quality ?? state.currentQn)).font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
-                    .padding(.horizontal, 10).padding(.vertical, 6).background(Color.black.opacity(0.45)).cornerRadius(10)
+            pillBtn(Theme.sym("bubble.left.and.bubble.right"), active: showChatOverlay) {
+                withAnimation { showChatOverlay.toggle() }
             }
-            Button { showMore = true } label: { Text(Theme.sym("ellipsis")).font(.system(size: 20)).foregroundColor(.white) }
+            pillBtn(BiliQuality.name(state.result?.quality ?? state.currentQn)) { showQuality = true }
+            glassBtn(Theme.sym("ellipsis"), size: 16) { showMore = true }
         }
-        .padding(.horizontal, 16).padding(.top, 12)
-        .background(LinearGradient(colors: [Color.black.opacity(0.7), Color.black.opacity(0)], startPoint: .top, endPoint: .bottom))
+        .padding(.horizontal, 12).padding(.top, 8)
+        .background(LinearGradient(colors: [Color.black.opacity(0.72), Color.black.opacity(0)],
+                                   startPoint: .top, endPoint: .bottom))
     }
 
-    var bottomBar: some View {
+    // MARK: - 底栏（进度条 + 玻璃圆按钮 + 胶囊功能键）
+
+    private func bottomBar(landscape: Bool) -> some View {
         VStack(spacing: 8) {
-            // 进度条
             HStack(spacing: 8) {
-                Text(fmtTime(state.posSec)).font(.system(size: 11)).foregroundColor(.white).frame(width: 46)
+                Text(fmtTime(state.posSec)).font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.white.opacity(0.92)).frame(width: 44)
                 Slider(value: $seekValue, in: 0...max(1, state.durationSec), onEditingChanged: { editing in
                     dragging = editing
                     if !editing {
@@ -149,39 +201,97 @@ struct PlayerView: View {
                 })
                 .onChange(of: state.posSec) { _ in if !dragging { seekValue = state.posSec } }
                 .onAppear { seekValue = state.posSec }
-                .tint(Theme.accent)
-                Text(fmtTime(state.durationSec)).font(.system(size: 11)).foregroundColor(.white).frame(width: 46)
+                .tint(.white)
+                Text(fmtTime(state.durationSec)).font(.system(size: 11, weight: .medium))
+                    .foregroundColor(.white.opacity(0.92)).frame(width: 44)
             }
-            // 按钮行
-            HStack(spacing: 0) {
-                ctrlBtn("backward.fill") { PlayerEngine.shared.seek(state.posSec - 10); sync.reportState(true) }
-                ctrlBtn(state.paused ? "play.fill" : "pause.fill") {
-                    let next = !state.paused
-                    PlayerEngine.shared.setPaused(next)
-                    state.paused = next
-                    sync.reportState(true)
+            HStack(spacing: 6) {
+                glassBtn(Theme.sym("backward.fill"), size: 14) { PlayerEngine.shared.seek(state.posSec - 10); sync.reportState(true) }
+                glassBtn(state.paused ? Theme.sym("play.fill") : Theme.sym("pause.fill"), size: 18) { togglePause() }
+                glassBtn(Theme.sym("forward.fill"), size: 14) { PlayerEngine.shared.seek(state.posSec + 10); sync.reportState(true) }
+                Spacer(minLength: 2)
+                pillBtn("换源") { showSwitch = true }
+                pillBtn("\(fmtSpeed(state.userSpeed))x") { cycleSpeed() }
+                pillBtn(Theme.sym(state.danmakuOn ? "captions.bubble.fill" : "captions.bubble"), active: state.danmakuOn) {
+                    state.danmakuOn.toggle()
                 }
-                ctrlBtn("forward.fill") { PlayerEngine.shared.seek(state.posSec + 10); sync.reportState(true) }
-                Spacer()
-                Button { showSwitch = true } label: { Text("换源").font(.system(size: 13)).foregroundColor(.white) }
-                Button { cycleSpeed() } label: { Text("\(fmtSpeed(state.userSpeed))x").font(.system(size: 13, weight: .semibold)).foregroundColor(.white) }
-                    .padding(.horizontal, 8)
-                Button { state.danmakuOn.toggle() } label: {
-                    Text(Theme.sym(state.danmakuOn ? "captions.bubble.fill" : "captions.bubble"))
-                        .foregroundColor(state.danmakuOn ? .white : .gray)
-                }.padding(.horizontal, 8)
                 if !state.currentRoom.isEmpty {
-                    Button { sync.syncProgressToRoom() } label: { Text("同步").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent) }
+                    pillBtn("同步", accent: true) { sync.syncProgressToRoom() }
+                }
+                pillBtn(landscape ? "竖屏" : "全屏") {
+                    requestOrientation(landscape: !landscape)
+                    revealControls()
                 }
             }
-            .padding(.horizontal, 12)
         }
-        .padding(.bottom, 12)
-        .background(LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.75)], startPoint: .top, endPoint: .bottom))
+        .padding(.horizontal, 12).padding(.bottom, 10)
+        .background(LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.78)],
+                                   startPoint: .top, endPoint: .bottom))
     }
 
-    func ctrlBtn(_ icon: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Text(Theme.sym(icon)).font(.system(size: 22)).foregroundColor(.white).frame(width: 44, height: 44) }
+    private func glassBtn(_ label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label).font(.system(size: size, weight: .semibold)).foregroundColor(.white)
+                .frame(width: 36, height: 36)
+                .background(Color.white.opacity(0.18))
+                .clipShape(Circle())
+        }
+    }
+
+    private func pillBtn(_ label: String, active: Bool = true, accent: Bool = false,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(label).font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
+                .padding(.horizontal, 9).padding(.vertical, 6)
+                .background(accent ? Theme.accent : (active ? Color.white.opacity(0.18) : Color.white.opacity(0.08)))
+                .cornerRadius(12)
+        }
+    }
+
+    // MARK: - 控件显隐 / 播放控制
+
+    private func revealControls() {
+        withAnimation(.easeInOut(duration: 0.18)) { controlsVisible.toggle() }
+        if controlsVisible { scheduleAutoHide() }
+    }
+
+    private func scheduleAutoHide() {
+        hideWork?.cancel()
+        guard !state.paused else { return }
+        let w = DispatchWorkItem {
+            withAnimation(.easeInOut(duration: 0.18)) { self.controlsVisible = false }
+        }
+        hideWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: w)
+    }
+
+    private func togglePause() {
+        let next = !state.paused
+        PlayerEngine.shared.setPaused(next)
+        state.paused = next
+        sync.reportState(true)
+        if !next { scheduleAutoHide() } else { hideWork?.cancel() }
+    }
+
+    /// P0：状态退出替代 dismiss()（ZStack 条件叠加时 @Environment dismiss 无效）
+    private func closePlayer() {
+        PlayerEngine.shared.detach()
+        state.waitingForSource = false
+        state.showingPlayer = false
+        requestOrientation(landscape: false)
+    }
+
+    /// 请求横屏/竖屏；iDroid 上 requestGeometryUpdate 常不生效，叠加 KVC 兜底
+    private func requestOrientation(landscape: Bool) {
+        let mask: UIInterfaceOrientationMask = landscape ? .landscapeRight : .portrait
+        let target: UIInterfaceOrientation = landscape ? .landscapeRight : .portrait
+        if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
+            scene.requestGeometryUpdate(.iOS(interfaceOrientations: mask))
+        }
+        DispatchQueue.main.async {
+            UIDevice.current.setValue(NSNumber(value: target.rawValue), forKey: "orientation")
+            UIViewController.attemptRotationToDeviceOrientation()
+        }
     }
 
     func fmtSpeed(_ s: Float) -> String { String(format: "%g", s) }
@@ -218,7 +328,6 @@ struct PlayerView: View {
         buttons.append(.cancel(Text("退出播放器")) { closePlayer() })
         return ActionSheet(title: Text(state.result?.title ?? "播放器"), buttons: buttons)
     }
-
 
     var switchActionSheet: ActionSheet {
         ActionSheet(title: Text("更换视频"), message: Text("粘贴 B 站链接或从夸克网盘选片"), buttons: [
@@ -260,6 +369,90 @@ struct PlayerView: View {
                 }
             } catch { DispatchQueue.main.async { state.toast("换源失败：\(error.localizedDescription)") } }
         }
+    }
+}
+
+/** 房间观众 + 聊天面板（竖屏停靠下方 / 横屏右侧浮层，共用） */
+struct RoomChatDock: View {
+    @ObservedObject var state = AppState.shared
+    @ObservedObject var sync = SyncController.shared
+    @State private var input = ""
+    var compact: Bool = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 8) {
+                Text(state.currentRoom.isEmpty ? "房间聊天" : "房间 \(state.currentRoom)")
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
+                Text("· \(state.users.count) 人").font(.system(size: 12)).foregroundColor(Theme.text3)
+                Spacer()
+                if !state.syncStatus.isEmpty {
+                    Text(state.syncStatus).font(.system(size: 10)).foregroundColor(Theme.text3).lineLimit(1)
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 9)
+
+            if !state.users.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        ForEach(state.users, id: \.self) { u in
+                            Text(u).font(.system(size: 11)).foregroundColor(Theme.text2)
+                                .padding(.horizontal, 9).padding(.vertical, 5)
+                                .background(Theme.surface2).cornerRadius(10)
+                        }
+                    }
+                }.padding(.horizontal, 14).padding(.bottom, 7)
+            }
+
+            Divider().background(Theme.surface2)
+
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 8) {
+                        if state.chat.isEmpty {
+                            Text("还没有聊天消息，打个招呼吧").font(.system(size: 12))
+                                .foregroundColor(Theme.text3).frame(maxWidth: .infinity).padding(.top, 18)
+                        }
+                        ForEach(state.chat) { m in
+                            HStack(alignment: .top) {
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(m.user).font(.system(size: 10)).foregroundColor(Theme.text3)
+                                    Text(m.text).font(.system(size: 13)).foregroundColor(Theme.text1)
+                                }
+                                Spacer()
+                            }
+                            .padding(9)
+                            .background(m.mine ? Theme.primary.opacity(0.32) : Theme.surface)
+                            .cornerRadius(12)
+                        }
+                    }.padding(12)
+                }
+                .onChange(of: state.chat.count) { _ in
+                    if let last = state.chat.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
+                }
+            }
+
+            HStack(spacing: 8) {
+                TextField("发消息（房间内同步）", text: $input)
+                    .foregroundColor(Theme.text1).font(.system(size: 13))
+                    .padding(10).background(Theme.surface2).cornerRadius(12)
+                    .onSubmit { send() }
+                Button("发送") { send() }
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                    .padding(.horizontal, 14).padding(.vertical, 10)
+                    .background(Theme.primary).cornerRadius(12)
+                    .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            .padding(12)
+        }
+        .background(Theme.bg)
+    }
+
+    func send() {
+        let t = input.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return }
+        sync.sendChat(t)
+        input = ""
     }
 }
 
