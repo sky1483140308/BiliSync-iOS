@@ -272,18 +272,6 @@ struct MoreSettingsSheet: View {
                             .onChange(of: state.danmakuFontScale) { LocalStore.shared.setDanmakuFontScale($0) }
                     }
                 }
-                Section("倍速") {
-                    ForEach([0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0], id: \.self) { sp in
-                        Button {
-                            state.userSpeed = Float(sp)
-                            PlayerEngine.shared.setSpeed(Float(sp))
-                            SyncController.shared.sendSpeed(Float(sp))
-                        } label: {
-                            HStack { Text("\(sp, specifier: "%g")x"); Spacer()
-                                if abs(Float(sp) - state.userSpeed) < 0.01 { Text(Theme.sym("checkmark")).foregroundColor(Theme.accent) } }
-                        }.foregroundColor(Theme.text1)
-                    }
-                }
             }
             .navigationTitle("更多设置").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("完成") { dismiss() } } }

@@ -17,6 +17,7 @@ struct PlayerView: View {
     @State private var showChatOverlay = false
     @State private var showMore = false
     @State private var showQuality = false
+    @State private var showSpeed = false
     @State private var showSwitch = false
     @State private var showSwitchInput = false
     @State private var showQuark = false
@@ -32,8 +33,11 @@ struct PlayerView: View {
                 Theme.bg.ignoresSafeArea()
                 if landscape {
                     landscapeLayout(geo.size)
+                        .ignoresSafeArea()
                 } else {
-                    portraitLayout(geo.size, safeTop: geo.safeAreaInsets.top)
+                    // 竖屏：留白取 safeAreaInsets 与 UIKit 状态栏高度的较大值，
+                    // 确保播放器顶边始终在系统状态栏下方（iDroid / 真机均稳）
+                    portraitLayout(geo.size, safeTop: max(geo.safeAreaInsets.top, systemStatusBarHeight()))
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
@@ -50,6 +54,9 @@ struct PlayerView: View {
         .sheet(isPresented: $showQuality) { QualityPanel { qn in
             state.currentQn = qn
             reloadQuality()
+        } }
+        .sheet(isPresented: $showSpeed) { SpeedPanel { sp in
+            applySpeed(sp)
         } }
         .actionSheet(isPresented: $showSwitch) { switchActionSheet }
         .onAppear {
@@ -79,6 +86,24 @@ struct PlayerView: View {
                                                 posMs: Int64(state.posSec * 1000), durMs: Int64(state.durationSec * 1000))
             }
         }
+    }
+
+    /// 从 UIKit 读取系统状态栏高度，作为 safeAreaInsets 的兜底（iDroid 上 SwiftUI 安全区可能返回 0）
+    private func systemStatusBarHeight() -> CGFloat {
+        var best: CGFloat = 0
+        for scene in UIApplication.shared.connectedScenes {
+            guard let ws = scene as? UIWindowScene, ws.activationState == .foregroundActive else { continue }
+            best = max(best, ws.statusBarManager?.statusBarFrame.height ?? 0)
+            if let win = ws.windows.first(where: { $0.isKeyWindow }) {
+                best = max(best, win.safeAreaInsets.top)
+            }
+        }
+        if best > 0 { return best }
+        // 终极兜底：按屏幕高度粗判全面屏/非全面屏状态栏高度
+        let h = UIScreen.main.bounds.height
+        let w = UIScreen.main.bounds.width
+        let longSide = max(h, w)
+        return longSide >= 812 ? 47 : 20
     }
 
     // MARK: - 竖屏：上 16:9 播放器 + 下房间/聊天面板
@@ -215,7 +240,7 @@ struct PlayerView: View {
                 iconBtn(.forward) { PlayerEngine.shared.seek(state.posSec + 10); sync.reportState(true) }
                 Spacer(minLength: 2)
                 iconBtn(.switchSource) { showSwitch = true }
-                iconBtn(.speed) { cycleSpeed() }
+                iconBtn(.speed) { showSpeed = true }
                 // 弹幕保留文字「弹」指示（用户要求除弹幕外全部图标化）
                 pillBtn(Theme.sym(state.danmakuOn ? "captions.bubble.fill" : "captions.bubble"), active: state.danmakuOn) {
                     state.danmakuOn.toggle()
@@ -313,19 +338,17 @@ struct PlayerView: View {
 
     func fmtSpeed(_ s: Float) -> String { String(format: "%g", s) }
 
-    func cycleSpeed() {
-        let list: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
-        let idx = list.firstIndex(where: { abs($0 - state.userSpeed) < 0.01 }) ?? 2
-        state.userSpeed = list[(idx + 1) % list.count]
-        PlayerEngine.shared.setSpeed(state.userSpeed)
-        sync.sendSpeed(state.userSpeed)
-        state.toast("倍速 \(fmtSpeed(state.userSpeed))x（已同步房间）")
+    /// 统一倍速设置入口（供 SpeedPanel 调用），同步本地播放器与房间
+    func applySpeed(_ speed: Float) {
+        state.userSpeed = speed
+        PlayerEngine.shared.setSpeed(speed)
+        sync.sendSpeed(speed)
+        state.toast("倍速 \(fmtSpeed(speed))x（已同步房间）")
     }
 
     var moreActionSheet: ActionSheet {
         var buttons: [ActionSheet.Button] = [
             .default(Text("切换画质（当前 \(BiliQuality.name(state.result?.quality ?? state.currentQn))）")) { showQuality = true },
-            .default(Text("倍速：\(fmtSpeed(state.userSpeed))x")) { cycleSpeed() },
             .default(Text(state.danmakuOn ? "关闭弹幕" : "开启弹幕")) { state.danmakuOn.toggle() },
             .default(Text("不遮挡底部字幕：\(state.danmakuBottomReserve ? "已开启" : "已关闭")")) {
                 state.danmakuBottomReserve.toggle()
@@ -582,6 +605,48 @@ struct QualityPanel: View {
                                 Spacer()
                                 if current { Text("✓").foregroundColor(Theme.accent).font(.system(size: 15, weight: .bold)) }
                                 else if !allowed { Text("锁定").font(.system(size: 11)).foregroundColor(Theme.text3) }
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 12)
+                            .background(current ? Theme.surface2 : Theme.surface).cornerRadius(10)
+                        }
+                    }
+                }.padding(.horizontal, 16).padding(.bottom, 16)
+            }
+        }
+        .background(Theme.bg)
+    }
+}
+
+/** 倍速选择面板：统一倍速入口，列出全部档位（同步本地播放器与房间） */
+struct SpeedPanel: View {
+    @ObservedObject var state = AppState.shared
+    @Environment(\.dismiss) var dismiss
+    let onSelect: (Float) -> Void
+
+    private let speeds: [Float] = [0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("播放倍速").font(.system(size: 18, weight: .bold)).foregroundColor(Theme.text1)
+                Spacer()
+                Button("关闭") { dismiss() }.foregroundColor(Theme.accent)
+            }.padding(16)
+
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(speeds, id: \.self) { sp in
+                        let current = abs(state.userSpeed - sp) < 0.01
+                        Button {
+                            dismiss()
+                            onSelect(sp)
+                        } label: {
+                            HStack {
+                                Text(String(format: "%gx", sp))
+                                    .font(.system(size: 15, weight: current ? .bold : .regular))
+                                    .foregroundColor(current ? Theme.accent : Theme.text1)
+                                Spacer()
+                                if current { Text("✓").foregroundColor(Theme.accent).font(.system(size: 15, weight: .bold)) }
                             }
                             .padding(.horizontal, 14).padding(.vertical, 12)
                             .background(current ? Theme.surface2 : Theme.surface).cornerRadius(10)
