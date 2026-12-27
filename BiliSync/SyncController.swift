@@ -706,12 +706,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     }
                 }
                 DispatchQueue.main.async {
-                    // 旧记录可能是裸 BV 号：解析成功后用标准 bili|bvid|cid 重新 Set.file，
-                    // 保证房间里两端 fileId 一致（否则安卓/iOS 会把同一视频当成两个片源）。
-                    // 即使本身就是标准 fileId 也要 ensureFile：成员跟随新片源后必须把自己的
-                    // Set.file 同步到服务端，否则服务端用户表里该成员仍停留在旧片源，下一次
-                    // List 会把旧片源当成「别人的新片源」广播回来，导致房间内在新旧片源之间来回跳。
-                    self.client?.ensureFile(res.roomFileId, durationSec: Double(res.durationSec))
+                    // 跟随远端片源：只更新本机 fileIdentity（让 List 过滤/握手补发正确），
+                    // 不回广播 Set.file。跟随者回广播是多人进房片源来回对调的震荡源；
+                    // 选源已改为众数权威，无需靠跟随者 Set.file 收敛服务端用户表。
+                    self.client?.adoptFile(res.roomFileId, durationSec: Double(res.durationSec))
                     self.markSourceSwitched(res.roomFileId)
                     let pv = usePreview
                     self.apply(res, autoPlay: !pv, startPos: self.preferredStartPos(fileId: res.roomFileId),
@@ -764,13 +762,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     private func applyDirectLink(_ dl: DirectLink, previewPause: Bool = false) {
         if state.result?.roomFileId == dl.fileId && isPublisher { return }
-        // 跟随房主/成员直链后：把自己在服务端的片源也更新为新片源（否则下一次 List 会把
-        // 旧片源当成远端片源广播回来，出现新旧片源来回跳）；并记住当前片源直链，
-        // 后续新成员加入补发时用当前片源直链而不是上一个片源的旧直链。
+        // 跟随房主/成员直链后：只更新本机 fileIdentity，不回广播 Set.file（避免多人进房震荡）；
+        // 并记住当前片源直链，后续新成员加入补发时用当前片源直链而不是上一个片源的旧直链。
         state.directLink = dl
         state.lastPublishedLink = dl
         markSourceSwitched(dl.fileId)
-        client?.ensureFile(dl.fileId, durationSec: Double(dl.durationSec))
+        client?.adoptFile(dl.fileId, durationSec: Double(dl.durationSec))
         let parsed = RoomFileId.parse(dl.fileId)
         // BiliResult.bvid 保持纯 BV 号（弹幕/切P/画质重载依赖它），夸克则维持 quark|fid
         let resBvid = parsed.isQuark ? dl.fileId : parsed.bvid

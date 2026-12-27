@@ -135,6 +135,15 @@ final class SyncplayClient {
         setFile(fileId, durationSec: durationSec)
     }
 
+    /// 跟随远端片源时只更新本机 fileIdentity（让 List 过滤/握手补发正确），不向服务端广播 Set.file。
+    /// 只有「本机主动换源/建房 publish」才用 setFile 广播；跟随者不回广播，配合众数选源，
+    /// 彻底消除多人进房时「A 跟 B、B 跟 A」互相 Set.file 的正反馈震荡。
+    func adoptFile(_ fileId: String, durationSec: Double = 0) {
+        guard !fileId.isEmpty else { return }
+        fileIdentity = fileId
+        if durationSec > 0 { fileDuration = durationSec }
+    }
+
     func sendChat(_ message: String) {
         let trimmed = String(message.trimmingCharacters(in: .whitespacesAndNewlines).prefix(150))
         if trimmed.isEmpty || !logged { return }
@@ -549,8 +558,21 @@ final class SyncplayClient {
         return ""
     }
 
+    /// 确定性众数选源：统计房间所有在线用户的有效片源，取出现次数最多的；
+    /// 平局按字典序取最小，保证所有客户端对同一份用户表算出完全一致的权威片源，
+    /// 避免「取第一个与自己不同」在多人进房时互相跟随、片源来回对调的震荡。
+    private func majorityFile() -> String {
+        var counts: [String: Int] = [:]
+        for (_, file) in userList where !file.isEmpty {
+            counts[file, default: 0] += 1
+        }
+        return counts.sorted { a, b in
+            if a.value != b.value { return a.value > b.value }
+            return a.key < b.key
+        }.first?.key ?? ""
+    }
+
     private func handleUsers(_ users: [String: Any]) {
-        var candidate = ""
         for (name, u) in users {
             guard let obj = u as? [String: Any] else { continue }
             let file = fileNameOf(obj["file"])
@@ -561,13 +583,10 @@ final class SyncplayClient {
             let had = userList[name] != nil
             if joined && !had { userList[name] = file }
             else if !file.isEmpty || !had { userList[name] = file }
-            // 不用 lastReportedRemoteFile 做永久去重：否则换源后想切回之前用过的片源会被旧值挡住；
-            // 重复通知由上层 currentFileId/following/换源保护窗口负责
-            if candidate.isEmpty && !file.isEmpty && file != fileIdentity {
-                candidate = file
-            }
         }
-        if !candidate.isEmpty {
+        // 众数权威：与本机当前片源不同才通知上层跟随（上层有幂等保护，不会自己跟随自己）
+        let candidate = majorityFile()
+        if !candidate.isEmpty && candidate != fileIdentity {
             callbacks?.onRemoteFile(candidate, fromList: false)
         }
     }
@@ -577,7 +596,6 @@ final class SyncplayClient {
         DispatchQueue.main.async { [weak self] in
             guard let self = self, self.running.value else { return }
             self.userList.removeAll()
-            var candidate = ""
             var remotePos = -1.0
             var remotePaused = false
             let myRoom = self.room.trimmingCharacters(in: .whitespaces)
@@ -591,27 +609,25 @@ final class SyncplayClient {
                     let info = uv as? [String: Any]
                     let file = info.flatMap { self.fileNameOf($0["file"]) } ?? ""
                     self.userList[uname] = file
-                    if !file.isEmpty && file != self.fileIdentity {
-                        // 多个成员进度不一致时取「最长进度」（最大位置），新成员按最靠前的进度暂停对齐
-                        if let info = info {
-                            if let p = info["position"] as? Double, p > remotePos {
-                                remotePos = p
-                                if let paus = info["paused"] as? Bool { remotePaused = paus }
-                            } else if remotePos < 0, let paus = info["paused"] as? Bool {
-                                remotePaused = paus
-                            }
+                    // 多个成员进度不一致时取「最长进度」（最大位置），新成员按最靠前的进度暂停对齐
+                    if let info = info {
+                        if let p = info["position"] as? Double, p > remotePos {
+                            remotePos = p
+                            if let paus = info["paused"] as? Bool { remotePaused = paus }
+                        } else if remotePos < 0, let paus = info["paused"] as? Bool {
+                            remotePaused = paus
                         }
-                        if candidate.isEmpty { candidate = file }
                     }
                 }
             }
             self.callbacks?.onUsers(Array(self.userList.keys))
             if remotePos >= 0 { self.callbacks?.onRoomListState(remotePos, remotePaused) }
-            if !candidate.isEmpty {
+            // 众数权威：所有客户端对同一份 List 算出同一个片源，避免多人进房互相跟随对调
+            let candidate = self.majorityFile()
+            if !candidate.isEmpty && candidate != self.fileIdentity {
                 self.callbacks?.onRemoteFile(candidate, fromList: true)
-            } else if self.fileIdentity.isEmpty {
-                // 本机就是片源发布者（List 里只有自己的 file，被上面 file != fileIdentity 过滤）时
-                // 不能误报「等待房主发布片源」，否则房主自己会看到等待提示
+            } else if candidate.isEmpty && self.fileIdentity.isEmpty {
+                // 房间当前没有任何在线片源（本机也不是发布者）才回退到本机保存片源
                 self.callbacks?.onRoomListWithoutFile()
             }
         }

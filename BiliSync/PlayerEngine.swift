@@ -320,13 +320,16 @@ final class PlayerEngine: NSObject {
         diag("play url=\(spec.url.prefix(160)) audio=\(spec.audioUrl?.prefix(80) ?? "nil") start=\(spec.startSec) softOnly=\(spec.softOnly) isQuark=\(spec.isQuark) fresh#\(gen) retry=\(retry)", force: true)
         var opts: [String] = []
         opts.append(spec.softOnly ? "avcodec-hw=none" : "avcodec-hw=videotoolbox")
-        // 对齐早期「随拖随放」日志的 network-caching=1500（600 在 iDroid 容器下 seek 缓冲更不稳）
-        opts.append("network-caching=1500")
+        // 夸克会员直链是 HLS(m3u8/fMP4 分片)，VLC 默认 1500ms 缓存填不满分片会一直卡缓冲；
+        // 放大到 5000ms 并允许 HTTP 断流重连，缓解夸克直链一直缓冲。B 站短连接仍用 1500ms 保即拖即放。
+        opts.append("network-caching=\(spec.isQuark ? 5000 : 1500)")
         opts.append("no-video-title-show")
         opts.append("avcodec-threads=2")
         if spec.isQuark {
-            opts.append("http-reconnect=0")
+            // http-reconnect=0 会让 HLS 分片一次失败就永久卡缓冲，改为允许重连
+            opts.append("http-reconnect=1")
             opts.append("adaptive-logic=predictive")
+            opts.append("http-continuous=1")
         }
         let effReferrer = spec.referrer.isEmpty ? (spec.isQuark ? "" : Net.biliReferer) : spec.referrer
         let effUA = spec.userAgent.isEmpty ? (spec.isQuark ? "" : Net.biliUA) : spec.userAgent
