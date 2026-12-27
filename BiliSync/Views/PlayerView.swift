@@ -64,7 +64,10 @@ struct PlayerView: View {
             handleSwitchSource(input)
         } }
         .actionSheet(isPresented: $showMore) { moreActionSheet }
-        .actionSheet(isPresented: $showQuality) { qualityActionSheet }
+        .sheet(isPresented: $showQuality) { QualityPanel { qn in
+            state.currentQn = qn
+            reloadQuality()
+        } }
         .actionSheet(isPresented: $showSwitch) { switchActionSheet }
         .onAppear {
             // 兜底：进房后强制收起首页残留键盘，避免遮挡画面与底部控件
@@ -210,17 +213,6 @@ struct PlayerView: View {
         return ActionSheet(title: Text(state.result?.title ?? "播放器"), buttons: buttons)
     }
 
-    var qualityActionSheet: ActionSheet {
-        let opts = BiliQuality.options(loggedIn: state.isLoggedIn, isVip: state.isVip)
-        var buttons: [ActionSheet.Button] = opts.map { qn, label in
-            .default(Text(label + (state.currentQn == qn ? " ✓" : ""))) {
-                state.currentQn = qn
-                reloadQuality()
-            }
-        }
-        buttons.append(.cancel())
-        return ActionSheet(title: Text("切换画质"), buttons: buttons)
-    }
 
     var switchActionSheet: ActionSheet {
         ActionSheet(title: Text("更换视频"), message: Text("粘贴 B 站链接或从夸克网盘选片"), buttons: [
@@ -300,6 +292,66 @@ final class VlcDrawableHolder {
 struct VlcDrawableView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView { VlcDrawableHolder.shared.view }
     func updateUIView(_ uiView: UIView, context: Context) {}
+}
+
+/** 画质选择面板：列出 B 站全部档位（不依赖登录态裁剪，iDroid 上显示稳定） */
+struct QualityPanel: View {
+    @ObservedObject var state = AppState.shared
+    @Environment(\.dismiss) var dismiss
+    let onSelect: (Int) -> Void
+
+    private let all: [(Int, String, String)] = [
+        (BiliQuality.q4K, "4K", "VIP"),
+        (BiliQuality.q1080P, "1080P+", "VIP"),
+        (116, "1080P60", "VIP"),
+        (BiliQuality.q1080, "1080P", "登录"),
+        (BiliQuality.q720, "720P", ""),
+        (BiliQuality.q480, "480P", ""),
+        (BiliQuality.q360, "360P", "")
+    ]
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("选择画质").font(.system(size: 18, weight: .bold)).foregroundColor(Theme.text1)
+                Spacer()
+                Button("关闭") { dismiss() }.foregroundColor(Theme.accent)
+            }.padding(16)
+
+            ScrollView {
+                VStack(spacing: 8) {
+                    ForEach(all, id: \.0) { qn, label, need in
+                        let allowed = qn <= BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip)
+                        let current = (state.result?.quality ?? state.currentQn) == qn
+                        Button {
+                            if allowed {
+                                dismiss()
+                                onSelect(qn)
+                            } else {
+                                state.toast(need == "VIP" ? "\(label) 需要 B 站大会员" : "\(label) 需要登录 B 站账号")
+                            }
+                        } label: {
+                            HStack {
+                                Text(label).font(.system(size: 15, weight: current ? .bold : .regular))
+                                    .foregroundColor(allowed ? (current ? Theme.accent : Theme.text1) : Theme.text3)
+                                if !need.isEmpty {
+                                    Text(need).font(.system(size: 10)).foregroundColor(Theme.text3)
+                                        .padding(.horizontal, 6).padding(.vertical, 2)
+                                        .background(Theme.surface2).cornerRadius(4)
+                                }
+                                Spacer()
+                                if current { Text("✓").foregroundColor(Theme.accent).font(.system(size: 15, weight: .bold)) }
+                                else if !allowed { Text("锁定").font(.system(size: 11)).foregroundColor(Theme.text3) }
+                            }
+                            .padding(.horizontal, 14).padding(.vertical, 12)
+                            .background(current ? Theme.surface2 : Theme.surface).cornerRadius(10)
+                        }
+                    }
+                }.padding(.horizontal, 16).padding(.bottom, 16)
+            }
+        }
+        .background(Theme.bg)
+    }
 }
 
 struct RoomInviteSheet: View {

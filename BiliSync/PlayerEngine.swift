@@ -7,6 +7,7 @@ import UIKit
  * - 支持自定义请求头：Cookie / Referer / User-Agent（夸克私有文件、B 站 DASH 必需）
  * - 支持 HLS（夸克会员 m3u8）、单文件 MP4、DASH 音视频分轨（input-slave 挂载副轨）
  * - 支持软解/硬解切换（--avcodec-hw=none / videotoolbox）
+ * - 落盘诊断日志 Documents/player_i.log：记录 VLC 状态/选项/URL 探测，便于 iDroid 环境排障
  */
 final class PlayerEngine: NSObject {
     static let shared = PlayerEngine()
@@ -16,10 +17,14 @@ final class PlayerEngine: NSObject {
     var onStateChange: ((Bool, Double, Double) -> Void)?  // playing, position, duration
     var onEnd: (() -> Void)?
     private var tickTimer: Timer?
+    private let logLock = NSLock()
+    private let logURL: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)
+        .first?.appendingPathComponent("player_i.log")
 
     override init() {
         self.player = VLCMediaPlayer()
         super.init()
+        diag("=== PlayerEngine init ===")
         NotificationCenter.default.addObserver(self, selector: #selector(stateChanged(_:)),
                                                name: Notification.Name("VLCMediaPlayerStateChanged"), object: player)
         self.tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
@@ -31,11 +36,51 @@ final class PlayerEngine: NSObject {
         }
     }
 
+    private func diag(_ msg: String) {
+        guard let url = logURL else { return }
+        let line = "\(Date().timeIntervalSince1970) \(msg)\n"
+        logLock.lock()
+        defer { logLock.unlock() }
+        if FileManager.default.fileExists(atPath: url.path) {
+            if let h = try? FileHandle(forWritingTo: url) {
+                h.seekToEndOfFile()
+                h.write(line.data(using: .utf8) ?? Data())
+                try? h.close()
+            }
+        } else {
+            try? line.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+
+    /** 轻量探测直链可达性（Range 取首字节），区分「网络拿不到」与「解码/渲染失败」 */
+    private func probe(_ urlString: String, cookie: String, referrer: String, userAgent: String) {
+        guard let u = URL(string: urlString) else { diag("probe BAD URL: \(urlString)"); return }
+        var req = URLRequest(url: u)
+        req.httpMethod = "GET"
+        req.setValue("bytes=0-1023", forHTTPHeaderField: "Range")
+        if !cookie.isEmpty { req.setValue(cookie, forHTTPHeaderField: "Cookie") }
+        if !referrer.isEmpty { req.setValue(referrer, forHTTPHeaderField: "Referer") }
+        if !userAgent.isEmpty { req.setValue(userAgent, forHTTPHeaderField: "User-Agent") }
+        let task = URLSession.shared.dataTask(with: req) { [weak self] data, resp, err in
+            guard let self = self else { return }
+            if let e = err {
+                self.diag("probe FAIL url=\(urlString) err=\(e.localizedDescription)")
+            } else if let http = resp as? HTTPURLResponse {
+                self.diag("probe OK url=\(urlString) status=\(http.statusCode) type=\(http.mimeType ?? "") bytes=\(data?.count ?? 0)")
+            } else {
+                self.diag("probe UNKNOWN url=\(urlString)")
+            }
+        }
+        task.resume()
+    }
+
     func attach(_ view: UIView) {
         player.drawable = view
+        diag("attach drawable=\(view.bounds) layer=\(String(describing: view.layer))")
     }
 
     func detach() {
+        diag("detach (stop)")
         player.stop()
         player.drawable = nil
     }
@@ -45,6 +90,7 @@ final class PlayerEngine: NSObject {
               paused: Bool = false, speed: Float = 1.0,
               cookie: String = "", referrer: String = "", userAgent: String = "",
               softOnly: Bool = false, isQuark: Bool = false) {
+        diag("play url=\(url.prefix(160)) audio=\(audioUrl?.prefix(80) ?? "nil") start=\(startSec) softOnly=\(softOnly) isQuark=\(isQuark)")
         player.stop()
         hasStarted = false
         // P0：先挂载 drawable，确保 VLC 初始化视频输出时已有有效视图（避免首次进入黑屏）
@@ -52,9 +98,16 @@ final class PlayerEngine: NSObject {
             player.drawable = VlcDrawableHolder.shared.view
         }
         var opts: [String] = []
+        // iDroid 上对 VideoToolbox/Metal 支持不完整，软解优先最稳
         opts.append(softOnly ? "avcodec-hw=none" : "avcodec-hw=videotoolbox")
         opts.append("network-caching=1500")
         opts.append("no-video-title-show")
+        // VLC 详细日志落盘，便于定位 vout/aout/解码失败
+        if let lp = logURL?.path {
+            opts.append("file-logging")
+            opts.append("logfile=\(lp)")
+            opts.append("verbose=2")
+        }
         if isQuark {
             opts.append("http-reconnect=0")
             opts.append("adaptive-logic=predictive")
@@ -63,7 +116,7 @@ final class PlayerEngine: NSObject {
         if !referrer.isEmpty { opts.append("http-referrer=\(referrer)") }
         if !userAgent.isEmpty { opts.append("http-user-agent=\(userAgent)") }
 
-        guard let u = URL(string: url) else { return }
+        guard let u = URL(string: url) else { diag("play BAD URL, abort"); return }
         let media = VLCMedia(url: u)
         for o in opts { media.addOption(":\(o)") }
         if let audio = audioUrl, !audio.isEmpty, let au = URL(string: audio) {
@@ -72,6 +125,8 @@ final class PlayerEngine: NSObject {
         player.media = media
         player.rate = speed
         player.play()
+        diag("play invoked opts=\(opts.joined(separator: " | "))")
+        probe(url, cookie: cookie, referrer: referrer, userAgent: userAgent)
         if startSec > 0 {
             DispatchQueue.global().asyncAfter(deadline: .now() + 0.15) { [weak self] in
                 self?.seek(startSec)
@@ -102,6 +157,18 @@ final class PlayerEngine: NSObject {
     @objc private func stateChanged(_ notification: Notification) {
         let state = player.state
         let playing = (state == .playing)
+        let sname: String
+        switch state {
+        case .opening: sname = "opening"
+        case .buffering: sname = "buffering"
+        case .playing: sname = "playing"
+        case .paused: sname = "paused"
+        case .stopped: sname = "stopped"
+        case .ended: sname = "ended"
+        case .error: sname = "error"
+        @unknown default: sname = "unknown(\(state.rawValue))"
+        }
+        diag("state=\(sname) pos=\(position) dur=\(duration) drawable=\(player.drawable != nil)")
         if playing { hasStarted = true }
         onStateChange?(playing, position, duration)
         if state == .ended { onEnd?() }
