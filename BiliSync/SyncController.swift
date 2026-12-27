@@ -884,6 +884,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                                   cookie: res.httpCookie, referrer: res.httpReferrer,
                                   userAgent: res.httpUserAgent, softOnly: state.hwdecSoftOnly,
                                   isQuark: res.isQuark)
+        // 切视频（含夸克/无弹幕片源）一律先清空上一部视频的弹幕，避免旧弹幕残留无法关闭
+        DanmakuStore.shared.items = []
         if !res.isQuark {
             loadDanmaku(res)
         }

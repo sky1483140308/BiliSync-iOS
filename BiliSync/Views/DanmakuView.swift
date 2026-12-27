@@ -150,11 +150,18 @@ struct DanmakuSettingsPanel: View {
                 Divider().background(Theme.surface2)
                 ScrollView {
                     VStack(alignment: .leading, spacing: 18) {
-                        // 显示弹幕
-                        HStack {
-                            Text("显示弹幕").font(.system(size: 15)).foregroundColor(Theme.text1)
-                            Spacer()
-                            Toggle("", isOn: $state.danmakuOn).labelsHidden()
+                        // 显示弹幕 / 关闭弹幕（与安卓一致，关闭时清空已装载弹幕）
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("显示弹幕").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text2)
+                            HStack(spacing: 10) {
+                                chip("显示弹幕", selected: state.danmakuOn) {
+                                    state.danmakuOn = true
+                                }
+                                chip("关闭弹幕", selected: !state.danmakuOn) {
+                                    state.danmakuOn = false
+                                    DanmakuStore.shared.items = []
+                                }
+                            }
                         }
                         // 覆盖区域
                         VStack(alignment: .leading, spacing: 10) {
