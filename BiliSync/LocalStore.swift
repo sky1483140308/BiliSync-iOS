@@ -169,6 +169,12 @@ final class LocalStore {
     }
     func setShareDirectLink(_ on: Bool) { defs.set(on, forKey: "share_link") }
 
+    // MARK: 房主退出房间二次确认（默认开，防误触解散房间）
+    var ownerExitConfirm: Bool {
+        defs.object(forKey: "owner_exit_confirm") as? Bool ?? true
+    }
+    func setOwnerExitConfirm(_ on: Bool) { defs.set(on, forKey: "owner_exit_confirm") }
+
     // MARK: 夸克 Cookie
     var quarkCookie: String { (defs.string(forKey: "quark_cookie") ?? "").trimmingCharacters(in: .whitespaces) }
     func setQuarkCookie(_ c: String) { defs.set(QuarkParser.cleanCookie(c), forKey: "quark_cookie") }
@@ -200,6 +206,17 @@ final class LocalStore {
 extension LocalStore {
     private var destroyPendingKey: String { "room_destroy_pending" }
     private var destroyedKey: String { "room_destroyed" }
+
+    /// 记录/读取某房间的房主昵称（房主本机创建时写入；用于房主重进/改名后仍认自己是房主）
+    func setRoomOwner(_ code: String, nickname: String) {
+        defs.set(nickname, forKey: "room_owner_\(LocalStore.normRoom(code))")
+    }
+    func roomOwner(_ code: String) -> String {
+        defs.string(forKey: "room_owner_\(LocalStore.normRoom(code))") ?? ""
+    }
+    func clearRoomOwner(_ code: String) {
+        defs.removeObject(forKey: "room_owner_\(LocalStore.normRoom(code))")
+    }
 
     private func longMap(_ key: String) -> [String: Int64] {
         guard let s = defs.string(forKey: key), let d = s.data(using: .utf8),
@@ -234,6 +251,7 @@ extension LocalStore {
         removeRoom(c)
         removeJoinedRoom(c)
         defs.removeObject(forKey: "room_src_\(c)")
+        defs.removeObject(forKey: "room_owner_\(c)")
         var m = longMap(destroyPendingKey); m.removeValue(forKey: c); saveLongMap(destroyPendingKey, m)
         var d = longMap(destroyedKey); d[c] = Int64(Date().timeIntervalSince1970 * 1000); saveLongMap(destroyedKey, d)
     }

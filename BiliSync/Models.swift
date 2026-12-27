@@ -151,7 +151,10 @@ final class AppState: ObservableObject {
     @Published var currentRoom: String = ""
     @Published var syncHost: String = LocalStore.shared.syncHost
     @Published var shareDirectLink: Bool = LocalStore.shared.shareDirectLink
+    @Published var ownerExitConfirm: Bool = LocalStore.shared.ownerExitConfirm
     @Published var nickname: String = ""
+    /// 房主昵称：房主本机=自己昵称，成员=收到的 SYNCOWNER 广播昵称
+    @Published var roomOwner: String = ""
     @Published var users: [String] = []
     @Published var chat: [ChatMessage] = []
     @Published var syncStatus: String = "就绪"
@@ -206,6 +209,7 @@ final class AppState: ObservableObject {
         LocalStore.shared.migrateHwdecSoftOnce()
         syncHost = LocalStore.shared.syncHost
         shareDirectLink = LocalStore.shared.shareDirectLink
+        ownerExitConfirm = LocalStore.shared.ownerExitConfirm
         quarkCookie = LocalStore.shared.quarkCookie
         nickname = LocalStore.shared.nickname
         danmakuCoverage = LocalStore.shared.danmakuCoverage

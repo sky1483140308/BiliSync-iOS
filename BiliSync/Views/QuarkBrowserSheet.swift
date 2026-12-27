@@ -134,6 +134,10 @@ struct QuarkBrowserSheet: View {
                     state.quarkCookie = ck
                     state.reloadLocalSettings()
                     dismiss()
+                    if !state.currentRoom.isEmpty && !sync.isOwner {
+                        state.toast("只有房主可以更换视频")
+                        return
+                    }
                     if state.currentRoom.isEmpty {
                         state.currentRoom = String(format: "%06d", Int.random(in: 100000...999999))
                         sync.connect(room: state.currentRoom, fileId: res.roomFileId, durationSec: Double(res.durationSec))
