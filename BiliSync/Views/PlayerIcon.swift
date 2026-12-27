@@ -136,8 +136,7 @@ struct IconView: View {
                 .stroke(color, style: StrokeStyle(lineWidth: lineWidth + 0.5, lineCap: .round))
         case .back10, .fwd10:
             // 带 10 的快退/快进圆弧箭头（对齐安卓 back10 / fwd10）
-            let isFwd: Bool
-            if case .fwd10 = icon { isFwd = true } else { isFwd = false }
+            let isFwd: Bool = { if case .fwd10 = icon { return true }; return false }()
             ZStack {
                 Path { p in
                     if isFwd {
