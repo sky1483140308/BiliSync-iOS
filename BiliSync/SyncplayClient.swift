@@ -169,7 +169,10 @@ final class SyncplayClient {
             for i in 0..<total { full += chunks[i] ?? "" }
             SyncplayClient.sdiag("recvDirectLink assembled token=\(token) total=\(total) jsonLen=\(full.count)")
             let out = full
-            DispatchQueue.main.async { [weak self] in self?.callbacks?.onRemoteDirectLink(out) }
+            DispatchQueue.main.async { [weak self] in
+                guard let self = self, self.running.value else { return }
+                self.callbacks?.onRemoteDirectLink(out)
+            }
         }
         if linkAssembly.count > 8 { linkAssembly.removeValue(forKey: linkAssembly.keys.first!) }
     }
@@ -395,7 +398,7 @@ final class SyncplayClient {
             case "Hello":
                 if let hello = value as? [String: Any] {
                     DispatchQueue.main.async { [weak self] in
-                        guard let self = self else { return }
+                        guard let self = self, self.running.value else { return }
                         self.logged = true
                         self.userList.removeAll()
                         self.lastReportedRemoteFile = ""
@@ -425,13 +428,22 @@ final class SyncplayClient {
                     if m.hasPrefix(SyncplayClient.speedPrefix) {
                         let sp = String(m.dropFirst(SyncplayClient.speedPrefix.count)).trimmingCharacters(in: .whitespaces)
                         if let f = Float(sp), f >= 0.25 && f <= 4.0 {
-                            DispatchQueue.main.async { [weak self] in self?.callbacks?.onRemoteSpeed(f) }
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self = self, self.running.value else { return }
+                                self.callbacks?.onRemoteSpeed(f)
+                            }
                         }
                     } else if m.hasPrefix(SyncplayClient.linkPrefix) {
+                        // Syncplay 会把 Chat 广播回发送者自身：自己的直链无需再接收应用，
+                        // 否则每发一次链接都会触发一轮 onRemoteDirectLink→apply（apply 风暴/回退进度）
+                        if u == self.username { continue }
                         handleLinkChunk(String(m.dropFirst(SyncplayClient.linkPrefix.count)))
                     } else {
                         let user = u, text = m
-                        DispatchQueue.main.async { [weak self] in self?.callbacks?.onChat(user, text) }
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self = self, self.running.value else { return }
+                            self.callbacks?.onChat(user, text)
+                        }
                     }
                 }
             case "Error":
@@ -462,7 +474,7 @@ final class SyncplayClient {
         let setBy = play?["setBy"] as? String
 
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, self.running.value else { return }
             if let ignore = ignore {
                 if let server = ignore["server"] as? Int {
                     self.serverIgnoringOnTheFly = server
@@ -481,7 +493,7 @@ final class SyncplayClient {
 
     private func handleSet(_ set: [String: Any]) {
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, self.running.value else { return }
             if let users = set["user"] as? [String: Any] {
                 self.handleUsers(users)
                 self.callbacks?.onUsers(Array(self.userList.keys))
@@ -523,13 +535,17 @@ final class SyncplayClient {
     private func handleList(_ list: Any?) {
         guard let rooms = list as? [String: Any] else { return }
         DispatchQueue.main.async { [weak self] in
-            guard let self = self else { return }
+            guard let self = self, self.running.value else { return }
             self.userList.removeAll()
             var candidate = ""
             var remotePos = -1.0
             var remotePaused = false
-            for (_, rv) in rooms {
-                guard let roomUsers = rv as? [String: Any] else { continue }
+            let myRoom = self.room.trimmingCharacters(in: .whitespaces)
+            for (roomName, rv) in rooms {
+                // 协议 List 返回的是服务器上所有房间：必须只取本房间，否则会串入其他房间的
+                // 用户与片源（表现：进 A 房却跟随了 B 房的视频 / 人数不对）
+                let rn = roomName.trimmingCharacters(in: .whitespaces)
+                guard rn == myRoom, let roomUsers = rv as? [String: Any] else { continue }
                 for (uname, uv) in roomUsers {
                     if uname.trimmingCharacters(in: .whitespaces).isEmpty { continue }
                     let info = uv as? [String: Any]

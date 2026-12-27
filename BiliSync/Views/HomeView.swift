@@ -308,7 +308,11 @@ struct HomeView: View {
         let saved = LocalStore.shared.roomSource(code)
         sync.connect(room: code)
         if let src = saved, !src.bvid.hasPrefix("quark|"), !src.bvid.isEmpty {
-            sync.setFile(src.bvid, durationSec: Double(src.durMs) / 1000.0)
+            // 旧记录可能是裸 BV 号：不要直接 Set.file（会把房间片源改成非标准格式），
+            // 交给 followRemoteFile 解析后用标准 bili|bvid|cid 重新上报
+            if src.bvid.contains("|") {
+                sync.setFile(src.bvid, durationSec: Double(src.durMs) / 1000.0)
+            }
             sync.followRemoteFile(src.bvid)
         } else if let src = saved, src.bvid.hasPrefix("quark|") {
             sync.restoreQuarkAsPublisher(fileId: src.bvid, resumeMs: src.posMs)
@@ -325,7 +329,9 @@ struct HomeView: View {
         if r.bvid.hasPrefix("quark|") {
             sync.restoreQuarkAsPublisher(fileId: r.bvid, resumeMs: r.posMs)
         } else if !r.bvid.isEmpty {
-            sync.setFile(r.bvid, durationSec: Double(r.durMs) / 1000.0)
+            if r.bvid.contains("|") {
+                sync.setFile(r.bvid, durationSec: Double(r.durMs) / 1000.0)
+            }
             sync.followRemoteFile(r.bvid)
         }
     }

@@ -150,7 +150,7 @@ struct PlayerView: View {
     private func playerStage(landscape: Bool) -> some View {
         ZStack {
             Color.black
-            VlcDrawableView()
+            VlcSurfaceView()
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .contentShape(Rectangle())
                 .onTapGesture { revealControls() }
@@ -713,21 +713,44 @@ final class VlcVideoContainer: UIView {
     }
 }
 
-final class VlcDrawableHolder {
+final class VlcDrawableHolder: ObservableObject {
     static let shared = VlcDrawableHolder()
-    // 初始 .zero，由 SwiftUI 布局决定真实尺寸；不再预设 UIScreen.main.bounds
-    let view = VlcVideoContainer(frame: .zero)
+    /// 每次重建 VLC 实例都配一个全新 UIView（旧 vout 与旧视图一起退役），
+    /// 避免两个 vout 争用同一 CALayer 导致 iDroid 上 OpenGL framebuffer 创建失败。
+    @Published private(set) var generation: Int = 0
+    private(set) var surface: VlcVideoContainer
     private init() {
-        view.backgroundColor = .black
-        view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        surface = VlcDrawableHolder.makeSurface()
+    }
+    private static func makeSurface() -> VlcVideoContainer {
+        let v = VlcVideoContainer(frame: .zero)
+        v.backgroundColor = .black
+        v.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         // 触摸交给 SwiftUI 层（revealControls / 控件按钮），避免 UIKit 视图拦截点击
-        view.isUserInteractionEnabled = false
+        v.isUserInteractionEnabled = false
+        return v
+    }
+    /// 由 PlayerEngine 在重建实例时调用（主线程）：换新视图并递增代次驱动 SwiftUI 重新挂载
+    @discardableResult
+    func renew() -> VlcVideoContainer {
+        surface = VlcDrawableHolder.makeSurface()
+        generation += 1
+        return surface
+    }
+}
+
+/// SwiftUI 侧包装：监听 holder 代次变化，代次变化时用 .id 强制重建承载视图，挂载全新 surface
+struct VlcSurfaceView: View {
+    @ObservedObject var holder = VlcDrawableHolder.shared
+    var body: some View {
+        VlcDrawableView()
+            .id(holder.generation)
     }
 }
 
 struct VlcDrawableView: UIViewRepresentable {
     func makeUIView(context: Context) -> UIView {
-        VlcDrawableHolder.shared.view
+        VlcDrawableHolder.shared.surface
     }
     func updateUIView(_ uiView: UIView, context: Context) {
         // 只确保 drawable 绑定，绝不改 frame

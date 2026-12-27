@@ -54,6 +54,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 进新房间重置房间进度与跟随/应用幂等记忆，避免跨房间串用旧进度/旧片源
         state.pendingRoomPos = -1
         state.pendingRoomPaused = false
+        appliedRemoteLinkFor = ""
         lastAppliedFileId = ""
         lastAppliedMediaKey = ""
         lastAppliedAt = Date.distantPast
@@ -179,13 +180,24 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         client?.sendDirectLink(json)
     }
 
-    /// 进房/跟随起播位置：优先房间 List/State 给的进度；房间还没进度时，
-    /// 仅「同一片源再次进房」沿用本机当前位置续播，换片源一律从 0 开始。
+    /// 片源标识等价判断：兼容旧格式裸 BV 与 bili|BV|cid；cid 为 0 时视为通配
+    private func sameFileId(_ a: String, _ b: String) -> Bool {
+        if a == b { return true }
+        let ra = RoomFileId.parse(a), rb = RoomFileId.parse(b)
+        return !ra.isQuark && !rb.isQuark && !ra.bvid.isEmpty && ra.bvid == rb.bvid
+            && (ra.cid == 0 || rb.cid == 0 || ra.cid == rb.cid)
+    }
+
+    /// 进房/跟随起播位置：优先房间 List/State 给出的有效进度(>0.5s)；
+    /// 房间进度为 0/未知时，若还是同一片源则沿用本机当前进度（修复「进房进度条被重置为 0」），
+    /// 换片源一律从 0 开始。
     private func preferredStartPos(fileId: String = "") -> Double {
-        if state.pendingRoomPos >= 0 { return state.pendingRoomPos }
-        if !fileId.isEmpty, state.result?.roomFileId == fileId {
-            return max(0, state.posSec)
-        }
+        let roomPos = state.pendingRoomPos
+        let local = max(0, state.posSec)
+        let sameFile = !fileId.isEmpty && state.result?.roomFileId == fileId
+        if roomPos > 0.5 { return roomPos }
+        if sameFile, local > 1.0 { return local }
+        if roomPos >= 0 { return roomPos }
         return 0
     }
 
@@ -251,8 +263,17 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             return
         }
         SyncplayClient.sdiag("onRemoteDirectLink file=\(dl.fileId) pending=\(state.pendingRoomFileId) cur=\(state.result?.roomFileId ?? "") publisher=\(isPublisher)")
+        // 只接受本房间当前片源的直链：多房间切换/延迟到达的旧房间直链直接丢弃，
+        // 否则会把正在播的视频切回上一个房间的片源（表现为「进新房间后画面/配乐不对」）
+        let expected = state.pendingRoomFileId
+        if !expected.isEmpty, !sameFileId(expected, dl.fileId) {
+            SyncplayClient.sdiag("drop direct link for other file expected=\(expected) got=\(dl.fileId)")
+            return
+        }
         state.directLink = dl
-        if dl.fileId == state.pendingRoomFileId || dl.fileId == state.result?.roomFileId || !isPublisher {
+        if dl.fileId == state.pendingRoomFileId || dl.fileId == state.result?.roomFileId || sameFileId(state.result?.roomFileId ?? "", dl.fileId) || (!isPublisher && expected.isEmpty) {
+            // 同一片源已应用过：只缓存直链，不再重复触发 apply（避免多路径 apply 风暴与进度被拉回）
+            if dl.fileId == state.result?.roomFileId, appliedRemoteLinkFor == dl.fileId { return }
             applyDirectLink(dl)
         }
     }
@@ -412,7 +433,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                                                maxAllowedQn: BiliQuality.maxQn(loggedIn: self.state.isLoggedIn, isVip: self.state.isVip))
                 }
                 DispatchQueue.main.async {
-                    self.apply(res, autoPlay: true, startPos: self.preferredStartPos(fileId: fileId))
+                    // 旧记录可能是裸 BV 号：解析成功后用标准 bili|bvid|cid 重新 Set.file，
+                    // 保证房间里两端 fileId 一致（否则安卓/iOS 会把同一视频当成两个片源）。
+                    if fileId != res.roomFileId {
+                        SyncplayClient.sdiag("follow normalize \(fileId) -> \(res.roomFileId)")
+                        self.client?.setFile(res.roomFileId, durationSec: Double(res.durationSec))
+                    }
+                    self.apply(res, autoPlay: true, startPos: self.preferredStartPos(fileId: res.roomFileId))
                     // 本机解析出的直链也广播给房间：iOS 重启后以成员身份重进房间时只 Set.file 不 publish，
                     // 安卓会一直等不到直链（表现「安卓无法获取苹果下发的链接」）。
                     self.shareResolvedLink(res)
@@ -480,16 +507,29 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     /// 应用到播放器（VLC）
     func apply(_ res: BiliResult, autoPlay: Bool, startPos: Double = 0) {
         let url = res.isDash ? (res.videoUrl ?? res.playUrl) : res.playUrl
-        // 幂等保护：多路径短时间内对同一片源同一资源的重复 apply 不再重建 VLC（不再 play(start=0)），
-        // 避免把已起播的进度拉回 0、反复 stop+play。注意换画质/换源时资源文件名会变，不会被误拦。
+        // 幂等保护：多路径短时间内对同一片源的重复 apply 不再重建 VLC、不重置进度。
+        // 仅当播放器被暂停/停住而期望自动播放时才触发恢复（含看门狗重建），避免「暂停后再点播放罢工」。
         let mkey = PlayerEngine.shared.mediaKey(url)
         let now = Date()
-        if res.roomFileId == lastAppliedFileId, mkey == lastAppliedMediaKey,
-           now.timeIntervalSince(lastAppliedAt) < 3.0, PlayerEngine.shared.isActive {
+        let pe = PlayerEngine.shared
+        let sameSource = res.roomFileId == lastAppliedFileId && mkey == lastAppliedMediaKey
+        SyncplayClient.sdiag("apply file=\(res.roomFileId) start=\(startPos) auto=\(autoPlay) same=\(sameSource) active=\(pe.isActive) susp=\(pe.isSuspended) pos=\(state.posSec)")
+        if sameSource, now.timeIntervalSince(lastAppliedAt) < 3.0, !pe.isSuspended {
             state.result = res
             state.waitingForSource = false
             state.showingPlayer = true
             if !res.isQuark { loadDanmaku(res) }
+            if pe.isActive { return }
+            if autoPlay {
+                var target = max(0, startPos)
+                if target <= 1.0, state.posSec > 1.0 { target = state.posSec }
+                state.posSec = target
+                state.paused = false
+                globalPaused = false
+                lastLocalActionAt = Date()
+                pe.setPaused(false)
+                if target > 1.0 { pe.seek(target) }
+            }
             return
         }
         lastAppliedFileId = res.roomFileId
@@ -498,7 +538,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         state.result = res
         state.waitingForSource = false
         state.showingPlayer = true
-        let safeStart = max(0, startPos)
+        // 同一片源重复应用且没拿到有效房间进度时，保留当前进度，绝不把进度条拉回 0
+        var safeStart = max(0, startPos)
+        if sameSource, safeStart <= 1.0, state.posSec > 1.0 { safeStart = state.posSec }
         state.posSec = safeStart
         state.durationSec = Double(res.durationSec)
         state.paused = !autoPlay
