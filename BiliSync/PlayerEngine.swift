@@ -105,7 +105,6 @@ final class PlayerEngine: NSObject {
         // 兜底：动态创建一个 AVSampleBufferDisplayLayer 加到 view 上
         let l = AVSampleBufferDisplayLayer()
         l.frame = view.bounds
-        l.autoresizingMask = [.layerWidthSizable, .layerHeightSizable]
         l.videoGravity = .resizeAspect
         view.layer.addSublayer(l)
         attachedLayer = l
