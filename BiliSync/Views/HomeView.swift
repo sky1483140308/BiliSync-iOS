@@ -307,7 +307,6 @@ struct HomeView: View {
         joined = LocalStore.shared.joinedRooms()
         let saved = LocalStore.shared.roomSource(code)
         sync.connect(room: code)
-        state.toast("已加入房间 \(code)，等待房主发布片源…")
         if let src = saved, !src.bvid.hasPrefix("quark|"), !src.bvid.isEmpty {
             sync.setFile(src.bvid, durationSec: Double(src.durMs) / 1000.0)
             sync.followRemoteFile(src.bvid)
@@ -323,7 +322,6 @@ struct HomeView: View {
         LocalStore.shared.addJoinedRoom(r.code, title: r.title)
         joined = LocalStore.shared.joinedRooms()
         sync.connect(room: r.code)
-        state.toast("已加入房间 \(r.code)，等待房主发布片源…")
         if r.bvid.hasPrefix("quark|") {
             sync.restoreQuarkAsPublisher(fileId: r.bvid, resumeMs: r.posMs)
         } else if !r.bvid.isEmpty {
@@ -390,7 +388,6 @@ struct HomeView: View {
         } else {
             // 仅房间号或夸克私有片源：进房等待/跟随房主下发直链
             sync.connect(room: room)
-            state.toast("已加入房间 \(room)，等待房主发布片源…")
         }
     }
 

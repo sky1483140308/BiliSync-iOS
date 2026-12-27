@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /**
  * 同步与播放协调器（对应 Android MainActivity + PlayerActivity 的同步状态机）
@@ -37,6 +38,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         stateTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.syncTick()
         }
+        // 进入房间后自动把邀请链接复制到剪贴板，方便直接转发给好友（对齐需求）
+        let invite = "bilisync://join?room=\(room)"
+        UIPasteboard.general.string = invite
+        state.toast("已加入房间 \(room)，邀请链接已自动复制到剪贴板")
     }
 
     func disconnect() {

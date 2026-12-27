@@ -13,6 +13,7 @@ struct PlayerView: View {
     @ObservedObject var sync = SyncController.shared
     @ObservedObject var danmaku = DanmakuStore.shared
     @State private var controlsVisible = true
+    @State private var isLandscape = false
     @State private var showChatOverlay = false
     @State private var showMore = false
     @State private var showQuality = false
@@ -32,13 +33,14 @@ struct PlayerView: View {
                 if landscape {
                     landscapeLayout(geo.size)
                 } else {
-                    portraitLayout(geo.size)
+                    portraitLayout(geo.size, safeTop: geo.safeAreaInsets.top)
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .ignoresSafeArea(.keyboard)
-        .statusBar(hidden: true)
+        // 竖屏保留状态栏可见、播放器从其下方开始（对齐安卓）；横屏全屏隐藏状态栏
+        .statusBar(hidden: isLandscape)
         .sheet(isPresented: $showQuark) { QuarkBrowserSheet() }
         .sheet(isPresented: $showInvite) { RoomInviteSheet() }
         .sheet(isPresented: $showSwitchInput) { SwitchSourceSheet { input in
@@ -54,6 +56,7 @@ struct PlayerView: View {
             // 兜底：进房后强制收起首页残留键盘，避免遮挡画面与底部控件
             BiliSyncApp.dismissKeyboard()
             // 进播放页保持竖屏（上播放器下聊天），点「全屏」按钮才切横屏
+            isLandscape = false
             requestOrientation(landscape: false)
             PlayerEngine.shared.onStateChange = { playing, pos, dur in
                 state.paused = !playing
@@ -80,9 +83,11 @@ struct PlayerView: View {
 
     // MARK: - 竖屏：上 16:9 播放器 + 下房间/聊天面板
 
-    private func portraitLayout(_ size: CGSize) -> some View {
+    private func portraitLayout(_ size: CGSize, safeTop: CGFloat) -> some View {
         let vh = min(size.width * 9 / 16, size.height * 0.56)
         return VStack(spacing: 0) {
+            // 状态栏安全区留白：播放器顶边紧贴状态栏下方，不遮挡状态栏/刘海（对齐安卓 mainColumn top padding）
+            Spacer(minLength: 0).frame(height: safeTop)
             playerStage(landscape: false)
                 .frame(width: size.width, height: vh)
             RoomChatDock()
@@ -294,6 +299,7 @@ struct PlayerView: View {
 
     /// 请求横屏/竖屏；iDroid 上 requestGeometryUpdate 常不生效，叠加 KVC 兜底
     private func requestOrientation(landscape: Bool) {
+        isLandscape = landscape
         let mask: UIInterfaceOrientationMask = landscape ? .landscapeRight : .portrait
         let target: UIInterfaceOrientation = landscape ? .landscapeRight : .portrait
         if let scene = UIApplication.shared.connectedScenes.first as? UIWindowScene {
