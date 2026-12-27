@@ -1006,6 +1006,7 @@ struct RoomChatDock: View {
     @ObservedObject var sync = SyncController.shared
     @State private var input = ""
     @FocusState private var inputFocused: Bool
+    @State private var inputResetID = 0
     @State private var lastSentText = ""
     @State private var lastSentAt = Date.distantPast
     var compact: Bool = false
@@ -1077,6 +1078,7 @@ struct RoomChatDock: View {
                     .foregroundColor(Theme.text1).font(.system(size: 13))
                     .padding(10).background(Theme.surface2).cornerRadius(12)
                     .focused($inputFocused)
+                    .id(inputResetID)
                     .submitLabel(.send)
                     .onSubmit { send() }
                 Button("发送") { send() }
@@ -1094,9 +1096,11 @@ struct RoomChatDock: View {
         let t = input.trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty else { return }
         // 先清空并收起键盘：onSubmit（回车）与「发送」按钮在 iDroid 上可能同一次点击同时触发，
-        // 清空后第二次调用直接返回；再叠加 1s 同文案去重兜底，避免同一条消息发两次
+        // 清空后第二次调用直接返回；再叠加 1s 同文案去重兜底，避免同一条消息发两次。
+        // 递增 inputResetID 强制重建 TextField：iDroid 上仅置 input="" 有时无法清掉输入法残留文本。
         input = ""
         inputFocused = false
+        inputResetID += 1
         BiliSyncApp.dismissKeyboard()
         let now = Date()
         if t == lastSentText && now.timeIntervalSince(lastSentAt) < 1.0 { return }

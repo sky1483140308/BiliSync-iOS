@@ -5,6 +5,10 @@ struct ChatSheet: View {
     @ObservedObject var sync = SyncController.shared
     @Environment(\.dismiss) var dismiss
     @State private var input = ""
+    @FocusState private var inputFocused: Bool
+    @State private var inputResetID = 0
+    @State private var lastSentText = ""
+    @State private var lastSentAt = Date.distantPast
     @State private var showMembers = true
 
     var body: some View {
@@ -43,11 +47,13 @@ struct ChatSheet: View {
                 HStack {
                     TextField("发消息（房间内同步）", text: $input)
                         .foregroundColor(Theme.text1).padding(12).background(Theme.surface2).cornerRadius(14)
-                        .onSubmit { send() }
+                        .focused($inputFocused).id(inputResetID)
+                        .submitLabel(.send).onSubmit { send() }
                     Button("发送") { send() }
                         .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.onPrimary)
                         .padding(.horizontal, 16).padding(.vertical, 12)
-                        .background(Theme.primary).cornerRadius(14).disabled(input.isEmpty)
+                        .background(Theme.primary).cornerRadius(14)
+                        .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
                 }.padding(12)
             }
             .background(Theme.bg)
@@ -59,8 +65,16 @@ struct ChatSheet: View {
     func send() {
         let t = input.trimmingCharacters(in: .whitespaces)
         guard !t.isEmpty else { return }
-        sync.sendChat(t)
+        // 立即清空 + 失焦 + 重建 TextField，避免 iDroid 输入法残留文本与 onSubmit/按钮双发
         input = ""
+        inputFocused = false
+        inputResetID += 1
+        BiliSyncApp.dismissKeyboard()
+        let now = Date()
+        if t == lastSentText && now.timeIntervalSince(lastSentAt) < 1.0 { return }
+        lastSentText = t
+        lastSentAt = now
+        sync.sendChat(t)
     }
 }
 

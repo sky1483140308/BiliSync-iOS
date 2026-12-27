@@ -66,6 +66,11 @@ final class PlayerEngine: NSObject {
     // 本地拖动进度：记录目标与开始时间，seek 生效前不把旧位置回调给 UI/同步层（否则进度条被 tick 拉回=「拖动没反应」）
     private var seekTargetPos: Double?
     private var seekStartedAt = Date.distantPast
+    // seek 后缓冲卡死看门狗：iDroid 的 VLC 在 buffering 态可能永久卡住（不再出 state 事件），
+    // 且 armWatchdog 明确放过 buffering，导致后续所有 seek 都变成 deferred 堆积、画面不动。
+    // 正常拖动仍直接 player.time 即时跳转；只有真卡在 buffering 超时才重建全新实例自愈。
+    private var seekStallWork: DispatchWorkItem?
+    private var seekStallGen = 0
     var isSeeking: Bool { seekTargetPos != nil }
     var seekingTarget: Double? { seekTargetPos }
 
@@ -215,6 +220,7 @@ final class PlayerEngine: NSObject {
         diag("detach (pause, keep instance)", force: true)
         // 退出播放器只暂停、保留当前实例与 drawable；再次进房同片源直接 resume 复用。
         watchdog?.cancel(); watchdog = nil
+        seekStallWork?.cancel(); seekStallGen += 1
         playGeneration += 1
         suspended = true
         seekTargetPos = nil
@@ -300,6 +306,7 @@ final class PlayerEngine: NSObject {
     /// 全新实例起播：旧实例退役（后台 stop + 延迟释放，不在主线程析构），新实例配新 drawable
     private func startFresh(spec: PlaySpec, retry: Int) {
         watchdog?.cancel(); watchdog = nil
+        seekStallWork?.cancel(); seekStallGen += 1
         playGeneration += 1
         let gen = playGeneration
         // 先摘掉旧实例的观察者，防止旧实例迟到事件干扰
@@ -417,6 +424,9 @@ final class PlayerEngine: NSObject {
 
     func seek(_ sec: Double) {
         guard sec >= 0 else { return }
+        // 每次 seek 都装一个「缓冲卡死看门狗」：若 3.5s 后仍卡在 buffering/opening 且未到目标附近，
+        // 重建全新实例从目标位置起播。正常起播/拖动会在此期间恢复 playing，看门狗自动失效。
+        armSeekStallWatchdog(target: sec)
         let st = player.state
         // opening/buffering：VLC 还没准备好，记为待定 seek，进入 playing 时自动应用
         if st == .opening || st == .buffering {
@@ -442,19 +452,58 @@ final class PlayerEngine: NSObject {
             }
             return
         }
-        // playing / paused：直接设置 player.time，伴随拖动即时跳转缓冲播放（与安卓 mpv 行为一致），
-        // 不暂停、不重建。上一版「暂停→设位置→恢复→校验失败重建」会在 iDroid 上制造反复黑屏缓冲，
-        // 且远端 doSeek 也会被迫先暂停；实机日志证明 playing 态直接设 time 是生效的。
         pendingSeek = nil
         let beforeSet = position
         seekTargetPos = sec
         seekStartedAt = Date()
         armSeekTimeout()
-        player.time = VLCTime(int: Int32(sec * 1000))
-        diag("seek \(sec) (state=\(st.rawValue) before=\(beforeSet))", force: true)
-        // VLC 的 player.time 在设置后会立即返回目标值，必须用「设置前」位置判断是否已在目标附近；
-        // 否则保护窗口会被误清，tick 把旧位置写回 state.posSec 并上报房间（表现为拖不动/弹回）。
-        if abs(beforeSet - sec) <= 1.0 { seekTargetPos = nil }
+        if st == .paused {
+            // 暂停态：直接设位置即可
+            player.time = VLCTime(int: Int32(sec * 1000))
+            diag("seek paused \(sec) (before=\(beforeSet))", force: true)
+            if abs(beforeSet - sec) <= 1.0 { seekTargetPos = nil }
+            return
+        }
+        // playing 态：iDroid 的 VLC 在播放中直接设 player.time 不生效（必须暂停后设位置才跳转），
+        // 但官方自动拖动时走「瞬时 暂停→设位置→恢复」，全程约 0.1s、不打断播放、不重建实例，
+        // 用户无需手动先暂停。d41afbd 的黑屏缓冲来自「1.2s 校验失败即重建」，这里不做重建，
+        // 仅由 armSeekStallWatchdog 在真正卡死 buffering 超时时兜底自愈。
+        diag("seek playing \(sec) -> pause/seek/play (before=\(beforeSet))", force: true)
+        player.pause()
+        let gen = playGeneration
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in
+            guard let self = self, self.playGeneration == gen, !self.suspended else { return }
+            self.player.time = VLCTime(int: Int32(sec * 1000))
+            if !self.intendedPaused && self.player.state != .playing {
+                self.player.play()
+            }
+        }
+    }
+
+    /// seek 缓冲卡死自愈：6s 后若仍卡在 buffering/opening 且位置远未到目标，重建全新实例从目标起播。
+    /// 正常拖动/起播会在这 6s 内恢复 playing 或已缓冲到目标附近，看门狗随之失效，不会误打断正常播放。
+    private func armSeekStallWatchdog(target: Double) {
+        seekStallWork?.cancel()
+        seekStallGen += 1
+        let sgen = seekStallGen
+        let pgen = playGeneration
+        let w = DispatchWorkItem { [weak self] in
+            guard let self = self, self.seekStallGen == sgen, self.playGeneration == pgen,
+                  !self.suspended, let spec = self.lastSpec else { return }
+            let st = self.player.state
+            let cur = self.position
+            // 已恢复播放，或正常暂停（用户/房间暂停、预览暂停）→ 无需重建
+            if st == .playing || st == .paused { return }
+            // iDroid 的 VLC 卡在 buffering/opening 后不会再出任何 state 事件（哪怕位置已到目标），
+            // 且 armWatchdog 明确放过 buffering；6s 后仍卡住即判定卡死，重建全新实例从目标起播。
+            self.diag("seek stall pos=\(cur) target=\(target) state=\(st.rawValue) -> rebuild", force: true)
+            var next = spec
+            next.startSec = target
+            next.paused = self.intendedPaused
+            self.startFresh(spec: next, retry: 1)
+        }
+        seekStallWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: w)
     }
 
     func setPaused(_ paused: Bool) {
