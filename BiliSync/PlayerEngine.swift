@@ -495,7 +495,7 @@ final class PlayerEngine: NSObject {
     }
 
     /// 切换 VLC 内嵌字幕轨；nil 关闭所有内嵌字幕（避免与本地叠加字幕重复）
-    func setEmbeddedSubtitle(index: Int?) {
+    func setEmbeddedSubtitle(_ index: Int?) {
         let setter = NSSelectorFromString("setCurrentVideoSubTitleIndex:")
         guard player.responds(to: setter) else { return }
         let target = index ?? -1
@@ -523,9 +523,9 @@ final class PlayerEngine: NSObject {
         SubtitleStore.shared.updateEmbedded(list)
         let lan = SubtitleStore.shared.selectedLan
         if lan.hasPrefix("emb:"), let idx = Int(lan.dropFirst(4)), list.contains(where: { $0.id == idx }) {
-            setEmbeddedSubtitle(index: idx)
+            setEmbeddedSubtitle(idx)
         } else {
-            setEmbeddedSubtitle(index: nil)
+            setEmbeddedSubtitle(nil)
         }
         diag("embedded subtitle tracks=\(list.map { "\($0.id):\($0.name)" }.joined(separator: ","))", force: true)
     }
@@ -560,7 +560,7 @@ final class PlayerEngine: NSObject {
             if embeddedReportedGen != playGeneration {
                 embeddedReportedGen = playGeneration
                 let gen = playGeneration
-                setEmbeddedSubtitle(index: nil)
+                setEmbeddedSubtitle(nil)
                 for delay in [0.4, 1.5] {
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                         guard let self = self, self.playGeneration == gen, !self.suspended else { return }
