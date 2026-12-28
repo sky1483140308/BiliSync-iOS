@@ -60,7 +60,10 @@ final class LocalMediaProxy {
         let p = port
         lock.unlock()
         guard p > 0 else { return nil }
-        return "http://127.0.0.1:\(p)/s/\(Self.b64url(originalURL)).m3u8"
+        // 只有真·HLS 才带 .m3u8 后缀（让 VLC 选 HLS 解复用）；原画直链 mp4 若也带 .m3u8，
+        // VLC 会把二进制 mp4 当播放列表解析 → 立刻 state=ended / dur=0。
+        let isHls = originalURL.lowercased().contains(".m3u8")
+        return "http://127.0.0.1:\(p)/s/\(Self.b64url(originalURL))" + (isHls ? ".m3u8" : ".mp4")
     }
 
     static func b64url(_ s: String) -> String {
@@ -175,7 +178,7 @@ final class LocalMediaProxy {
         guard let mark = path.range(of: "/s/") else { sendSimple(fd, 404, "Not Found"); return }
         var encPart = String(path[mark.upperBound...])
         if let q = encPart.firstIndex(of: "?") { encPart = String(encPart[..<q]) }
-        if encPart.hasSuffix(".m3u8") { encPart = String(encPart.dropLast(5)) }
+        if let dot = encPart.firstIndex(of: ".") { encPart = String(encPart[..<dot]) }
         guard let upstreamString = Self.b64urlDecode(encPart), !upstreamString.isEmpty else {
             sendSimple(fd, 400, "Bad Request"); return
         }

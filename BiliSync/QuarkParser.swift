@@ -31,6 +31,7 @@ enum QuarkParser {
         var files: [QuarkFile]
         var page: Int
         var hasMore: Bool
+        var total: Int = -1
     }
 
     struct PlayLink {
@@ -94,9 +95,36 @@ enum QuarkParser {
             let token = o["share_fid_token"] as? String ?? ""
             files.append(QuarkFile(fid: fid, name: name, size: sizeB, isDir: isDir, category: cat, shareFidToken: token))
         }
-        let total = (data["metadata"] as? [String: Any])?["total"] as? Int ?? -1
+        // 夸克的分页元信息在顶层 metadata（_total），部分接口放在 data.metadata.total
+        let topMeta = json["metadata"] as? [String: Any]
+        let dataMeta = data["metadata"] as? [String: Any]
+        var total = -1
+        if let t = topMeta?["_total"] as? Int { total = t }
+        else if let t = dataMeta?["total"] as? Int { total = t }
         let hasMore = total >= 0 ? page * size < total : files.count >= size
-        return FolderResult(files: files, page: page, hasMore: hasMore)
+        return FolderResult(files: files, page: page, hasMore: hasMore, total: total)
+    }
+
+    /// 自动翻完所有页再返回（夸克目录常混大量 .nfo/.json 刮削文件，
+    /// 只取第一页 50 条会被这类文件占满 → 视频一个都看不到，例如「孟菲斯美女号」「穿越极致美洲」）。
+    static func listAllFolder(_ cookie: String, pdirFid: String = "0",
+                              pageSize: Int = 200, maxPages: Int = 30) throws -> FolderResult {
+        var all: [QuarkFile] = []
+        var page = 1
+        var total = -1
+        while page <= maxPages {
+            let r = try listFolder(cookie, pdirFid: pdirFid, page: page, size: pageSize)
+            total = r.total
+            all.append(contentsOf: r.files)
+            if r.files.isEmpty { break }
+            if total >= 0 {
+                if all.count >= total { break }
+            } else if r.files.count < pageSize {
+                break
+            }
+            page += 1
+        }
+        return FolderResult(files: all, page: 1, hasMore: false, total: total)
     }
 
     static func checkCookie(_ cookie: String) throws -> FolderResult {

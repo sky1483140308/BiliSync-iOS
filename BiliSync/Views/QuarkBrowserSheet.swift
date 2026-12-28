@@ -84,7 +84,9 @@ struct QuarkBrowserSheet: View {
         status = "正在读取目录…"
         DispatchQueue.global(qos: .utility).async {
             do {
-                let folder = try QuarkParser.listFolder(ck, pdirFid: fid, page: pageNo)
+                // 自动翻完所有页（目录里常混几百个 .nfo/.json 刮削文件，第一页 50 条可能全是它们）
+                let folder = try QuarkParser.listAllFolder(ck, pdirFid: fid)
+                let visibleCount = folder.files.filter { $0.isDir || $0.isVideo }.count
                 DispatchQueue.main.async {
                     loading = false
                     LocalStore.shared.setQuarkCookie(ck)
@@ -92,8 +94,8 @@ struct QuarkBrowserSheet: View {
                     showCookie = false
                     state.reloadLocalSettings()
                     files = folder.files
-                    hasMore = folder.hasMore
-                    status = "已登录 · \(title) · \(folder.files.count) 项" + (folder.hasMore ? "（第 \(pageNo) 页）" : "")
+                    hasMore = false
+                    status = "已登录 · \(title) · \(visibleCount) 个视频/文件夹（共 \(folder.files.count) 项）"
                 }
             } catch {
                 let msg = error.localizedDescription
