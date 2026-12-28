@@ -83,10 +83,39 @@ struct DirectLink: Codable {
     /// 完整分P列表：跟随直链的成员无需再请求 view 接口也能看到全部分P/定位当前P
     var pages: [BiliPage]? = nil
 
+    enum CodingKeys: String, CodingKey {
+        case fileId, videoUrl, audioUrl, playUrl, isDash, quality, durationSec
+        case title, sentAt, cookie, referrer, userAgent, sourceKind, pages
+    }
+
     static let ttlMs: Int64 = 20 * 60 * 1000
     func fresh() -> Bool {
         guard sentAt > 0 else { return false }
         return Int64(Date().timeIntervalSince1970 * 1000) - sentAt <= DirectLink.ttlMs
+    }
+}
+
+extension DirectLink {
+    /// 兼容安卓 Gson 序列化：Gson 默认省略 null 字段（夸克直链的 videoUrl/audioUrl/pages 为 null 时不写入 JSON），
+    /// Swift 合成的 Decodable 对非可选属性要求 key 必须存在 → 会直接抛 keyNotFound 被丢弃，
+    /// 表现就是 iOS 成员永远收不到房主下发的夸克直链（一直等「等待房主下发夸克播放链接」）。
+    /// 这里全部改用 decodeIfPresent + 默认值，缺字段也能正常解码。
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        fileId = try c.decodeIfPresent(String.self, forKey: .fileId) ?? ""
+        videoUrl = try c.decodeIfPresent(String.self, forKey: .videoUrl) ?? ""
+        audioUrl = try c.decodeIfPresent(String.self, forKey: .audioUrl) ?? ""
+        playUrl = try c.decodeIfPresent(String.self, forKey: .playUrl) ?? ""
+        isDash = try c.decodeIfPresent(Bool.self, forKey: .isDash) ?? false
+        quality = try c.decodeIfPresent(Int.self, forKey: .quality) ?? 0
+        durationSec = try c.decodeIfPresent(Int.self, forKey: .durationSec) ?? 0
+        title = try c.decodeIfPresent(String.self, forKey: .title) ?? ""
+        sentAt = try c.decodeIfPresent(Int64.self, forKey: .sentAt) ?? 0
+        cookie = try c.decodeIfPresent(String.self, forKey: .cookie) ?? ""
+        referrer = try c.decodeIfPresent(String.self, forKey: .referrer) ?? ""
+        userAgent = try c.decodeIfPresent(String.self, forKey: .userAgent) ?? ""
+        sourceKind = try c.decodeIfPresent(String.self, forKey: .sourceKind) ?? "bili"
+        pages = try c.decodeIfPresent([BiliPage].self, forKey: .pages)
     }
 }
 

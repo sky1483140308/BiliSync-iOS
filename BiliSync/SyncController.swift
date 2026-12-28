@@ -637,9 +637,17 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     }
 
     func onRemoteDirectLink(_ json: String) {
-        guard let d = json.data(using: .utf8),
-              let dl = try? JSONDecoder().decode(DirectLink.self, from: d), dl.fresh() else {
-            SyncplayClient.sdiag("onRemoteDirectLink dropped (decode failed or stale)")
+        guard let d = json.data(using: .utf8) else { return }
+        let decoded: DirectLink
+        do {
+            decoded = try JSONDecoder().decode(DirectLink.self, from: d)
+        } catch {
+            SyncplayClient.sdiag("onRemoteDirectLink decode failed: \(error) jsonHead=\(json.prefix(180))")
+            return
+        }
+        let dl = decoded
+        guard dl.fresh() else {
+            SyncplayClient.sdiag("onRemoteDirectLink stale file=\(dl.fileId) sentAt=\(dl.sentAt)")
             return
         }
         SyncplayClient.sdiag("onRemoteDirectLink file=\(dl.fileId) pending=\(state.pendingRoomFileId) cur=\(state.result?.roomFileId ?? "") publisher=\(isPublisher)")
