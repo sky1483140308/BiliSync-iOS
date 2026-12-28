@@ -833,35 +833,35 @@ struct PlayerView: View {
         }
     }
 
-    /// 字幕字号调节：A- / 滑杆 / A+，12~32pt 即时生效（对齐 IINA / Swiftfin 的字幕字号设计）
+    /// 字幕字号调节：单行紧凑布局「字号 · A− [滑杆] A+ · 16pt」，12~32pt 即时生效（对齐安卓 / IINA / Swiftfin）
     private func subtitleFontSizeRow() -> some View {
         let isEmbedded = subtitles.selectedLan.hasPrefix("emb:")
-        return VStack(spacing: 8) {
-            HStack(spacing: 10) {
+        return VStack(spacing: 6) {
+            HStack(spacing: 8) {
                 Text("字号").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text2)
-                Spacer()
                 Button {
                     subtitles.setFontSize(subtitles.fontSize - 2)
                 } label: {
-                    Text("A-").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
-                        .frame(width: 34, height: 28).background(Theme.surface2).cornerRadius(7)
+                    Text("A−").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
+                        .frame(width: 32, height: 28).background(Theme.surface2).cornerRadius(7)
                 }
-                Text("\(subtitles.fontSize)").font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(Theme.accent).frame(minWidth: 26)
+                Slider(value: Binding(
+                    get: { Double(subtitles.fontSize) },
+                    set: { subtitles.setFontSize(Int($0.rounded())) }
+                ), in: 12...32, step: 2)
                 Button {
                     subtitles.setFontSize(subtitles.fontSize + 2)
                 } label: {
                     Text("A+").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
-                        .frame(width: 34, height: 28).background(Theme.surface2).cornerRadius(7)
+                        .frame(width: 32, height: 28).background(Theme.surface2).cornerRadius(7)
                 }
+                Text("\(subtitles.fontSize)pt").font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Theme.accent).frame(width: 42, alignment: .trailing)
             }
-            Slider(value: Binding(
-                get: { Double(subtitles.fontSize) },
-                set: { subtitles.setFontSize(Int($0.rounded())) }
-            ), in: 12...32, step: 2)
             if isEmbedded {
                 Text("内嵌字幕字号受当前环境限制，建议使用网盘外挂字幕")
                     .font(.system(size: 11)).foregroundColor(Theme.text3)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .padding(.horizontal, 18).padding(.vertical, 11)
