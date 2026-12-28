@@ -31,6 +31,11 @@ final class LocalStore {
         raw.filter { !$0.isWhitespace }.uppercased()
     }
 
+    /// 房间码格式校验：双端生成的房间码均为 6 位大写字母或数字（iOS 纯数字 / 安卓字母数字）
+    static func isValidRoomCode(_ raw: String) -> Bool {
+        normRoom(raw).range(of: "^[A-Z0-9]{6}$", options: .regularExpression) != nil
+    }
+
     /// 历史加入过的房间（别人开的房 / 自己加入过的房）
     struct JoinedRoom: Codable {
         var code: String

@@ -350,6 +350,10 @@ struct HomeView: View {
         BiliSyncApp.dismissKeyboard()
         let code = LocalStore.normRoom(override ?? roomCode)
         guard !code.isEmpty else { return }
+        guard LocalStore.isValidRoomCode(code) else {
+            state.toast("房间码应为 6 位字母或数字")
+            return
+        }
         if LocalStore.shared.isRoomDestroyed(code) {
             state.toast("房间 \(code) 已销毁，无法重建")
             return
@@ -371,6 +375,10 @@ struct HomeView: View {
         focusedField = nil
         BiliSyncApp.dismissKeyboard()
         let code = LocalStore.normRoom(r.code)
+        guard LocalStore.isValidRoomCode(code) else {
+            state.toast("房间码应为 6 位字母或数字")
+            return
+        }
         if LocalStore.shared.isRoomDestroyed(code) {
             state.toast("房间 \(code) 已销毁，无法重建")
             return
@@ -390,16 +398,23 @@ struct HomeView: View {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { return }
         // 1) bilisync://join?room=...&bvid=...&page=...（可能夹在分享文案中）
-        if let range = text.range(of: "bilisync://join?"),
-           let comps = URLComponents(string: String(text[range.lowerBound...].prefix { !$0.isWhitespace })),
-           let items = comps.queryItems {
-            var q: [String: String] = [:]
-            for it in items { q[it.name] = it.value ?? "" }
-            let room = q["room"] ?? ""
-            let bvid = q["bvid"] ?? ""
-            let page = Int(q["page"] ?? "1") ?? 1
-            handleInvite(room: room, bvid: bvid.isEmpty ? nil : bvid, page: page)
-            return
+        if let range = text.range(of: "bilisync://join?") {
+            // 只截取合法 URL 字符：分享文案里链接后紧跟中文标点/汉字时不吞进 room 参数
+            let tail = String(text[range.lowerBound...])
+            let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%")
+            var scalars = String.UnicodeScalarView()
+            for sc in tail.unicodeScalars {
+                if allowed.contains(sc) { scalars.append(sc) } else { break }
+            }
+            if let comps = URLComponents(string: String(scalars)), let items = comps.queryItems {
+                var q: [String: String] = [:]
+                for it in items { q[it.name] = it.value ?? "" }
+                let room = q["room"] ?? ""
+                let bvid = q["bvid"] ?? ""
+                let page = Int(q["page"] ?? "1") ?? 1
+                handleInvite(room: room, bvid: bvid.isEmpty ? nil : bvid, page: page)
+                return
+            }
         }
         // 2) B 站链接 / BV 号 / 分享文案：解析即自动建房进房播放（对齐安卓 createRoomFromRawInput）
         if !BiliParser.extractBvidOrEmpty(text).isEmpty {
@@ -417,6 +432,10 @@ struct HomeView: View {
         // 统一规范化房间码：去空白+大写，避免带空格的房间码连到另一个空房间（双方互相看不到）
         let room = LocalStore.normRoom(rawRoom)
         guard !room.isEmpty else { return }
+        guard LocalStore.isValidRoomCode(room) else {
+            state.toast("邀请链接里的房间码无效（应为 6 位字母或数字）")
+            return
+        }
         if LocalStore.shared.isRoomDestroyed(room) {
             state.toast("房间 \(room) 已销毁，无法重建")
             return

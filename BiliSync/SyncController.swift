@@ -67,6 +67,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var destroyWorks: [String: DispatchWorkItem] = [:]
     // 成员端兜底：已知房主从成员列表消失后的确认计时（防 DESTROY 广播丢失导致成员留在空房间）
     private var ownerGoneWork: DispatchWorkItem?
+    // 加入别人的房间前的存在性校验：超时房间里仍只有自己 → 房间码不存在/房间已解散，取消加入
+    private var joinVerifyRoom = ""
+    private var joinVerifyWork: DispatchWorkItem?
 
     /// 本地播放/暂停/拖动/±10s 操作后调用：短时间内忽略远端状态覆盖（对齐安卓 lastLocalActionAt）
     func noteLocalAction() {
@@ -167,10 +170,19 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         stateTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.syncTick()
         }
-        // 进入房间后自动把邀请链接复制到剪贴板，方便直接转发给好友（对齐需求）
-        let invite = "bilisync://join?room=\(room)"
-        UIPasteboard.general.string = invite
-        state.toast("已加入房间 \(room)，邀请链接已自动复制到剪贴板")
+        // 加入别人的房间：先确认房间里确实有房主/成员在线，避免输错房间码也能“进入”一个不存在的空房间
+        if isOwner {
+            cancelJoinVerify()
+        } else {
+            startJoinVerify(room)
+        }
+        // 进入房间只把房间号复制到剪贴板（短、方便直接发房间码；完整邀请链接在房内「邀请」里）
+        UIPasteboard.general.string = room
+        if isOwner {
+            state.toast("已进入房间 \(room)，房间号已复制到剪贴板")
+        } else {
+            state.toast("正在进入房间 \(room)…")
+        }
     }
 
     /// 进入房间时登记「本房间上次保存的片源」：仅当房间 List 没有任何在线片源时才回退使用，
@@ -204,6 +216,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     /// 房主解散/离开房间：成员立即停播退房、标记房间销毁并关闭播放页
     private func dissolveRoomByOwner(_ message: String) {
         ownerGoneWork?.cancel(); ownerGoneWork = nil
+        cancelJoinVerify()
         let code = state.currentRoom
         SyncplayClient.sdiag("dissolveRoomByOwner code=\(code) msg=\(message)")
         stateTimer?.invalidate(); stateTimer = nil
@@ -239,6 +252,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         let code = state.currentRoom
         guard !code.isEmpty else { return }
         ownerGoneWork?.cancel(); ownerGoneWork = nil
+        cancelJoinVerify()
         client?.sendRoomDestroy(code)
         LocalStore.shared.destroyRoomNow(code)
         destroyWorks[code]?.cancel(); destroyWorks[code] = nil
@@ -267,6 +281,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     func disconnect() {
         ownerGoneWork?.cancel(); ownerGoneWork = nil
+        cancelJoinVerify()
         // 房主与成员全部退出（房间里只剩自己/已无人）→ 5 分钟后销毁；还有人在线则取消销毁
         let code = state.currentRoom
         if !code.isEmpty {
@@ -277,6 +292,64 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         client?.stop(); client = nil
         state.connected = false
         state.syncStatus = "已退出房间"
+    }
+
+    // MARK: 加入房间校验（房间是否存在）
+
+    /// 加入别人的房间：5 秒宽限内成员列表除自己外仍无人 → 判为房间码不存在/房间已解散，取消加入。
+    /// 连接服务器 + 收到首次成员列表通常 <1.5s；保留宽限避免网络慢误判。
+    private func startJoinVerify(_ room: String) {
+        joinVerifyWork?.cancel(); joinVerifyWork = nil
+        joinVerifyRoom = room
+        let w = DispatchWorkItem { [weak self] in
+            guard let self = self else { return }
+            guard self.joinVerifyRoom == room, self.state.currentRoom == room else { return }
+            let others = self.state.users.contains {
+                !$0.isEmpty && $0 != self.state.nickname
+            }
+            if others {
+                SyncplayClient.sdiag("join verified room=\(room) users=\(self.state.users.count)")
+                self.cancelJoinVerify()
+            } else {
+                self.failJoinVerify(room)
+            }
+        }
+        joinVerifyWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 5.0, execute: w)
+    }
+
+    private func cancelJoinVerify() {
+        joinVerifyWork?.cancel(); joinVerifyWork = nil
+        joinVerifyRoom = ""
+    }
+
+    /// 校验失败：清空本机房间状态并提示；不标记房间销毁（可能是输错码，避免污染本地房间记录）
+    private func failJoinVerify(_ room: String) {
+        guard joinVerifyRoom == room, state.currentRoom == room else { return }
+        joinVerifyRoom = ""
+        joinVerifyWork?.cancel(); joinVerifyWork = nil
+        SyncplayClient.sdiag("join verify failed room=\(room) users=\(state.users.count)")
+        ownerGoneWork?.cancel(); ownerGoneWork = nil
+        stateTimer?.invalidate(); stateTimer = nil
+        followWork?.cancel(); followWork = nil
+        client?.stop(); client = nil
+        state.connected = false
+        LocalStore.shared.cancelRoomDestroy(room)
+        LocalStore.shared.removeJoinedRoom(room)
+        PlayerEngine.shared.detach()
+        state.currentRoom = ""
+        state.roomOwner = ""
+        state.result = nil
+        state.lastPublishedLink = nil
+        state.directLink = nil
+        state.pendingRoomFileId = ""
+        state.showingPlayer = false
+        state.waitingForSource = false
+        state.roomListWithoutFile = false
+        state.users = []
+        state.syncStatus = "未加入房间"
+        state.toast("房间 \(room) 不存在或已解散，请检查房间码")
+        NotificationCenter.default.post(name: .bilisyncRoomChanged, object: nil)
     }
 
     // MARK: 房间销毁（5 分钟）
@@ -505,6 +578,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         lastUsers = users
         roomUsersKnown = true
         state.users = users
+        // 加入校验：房间里出现除自己以外的成员（房主/其他成员）→ 确认房间存在，取消超时取消加入
+        if !joinVerifyRoom.isEmpty, joinVerifyRoom == state.currentRoom,
+           users.contains(where: { !$0.isEmpty && $0 != state.nickname }) {
+            SyncplayClient.sdiag("join verified room=\(joinVerifyRoom) users=\(users.count)")
+            cancelJoinVerify()
+        }
         // 对齐安卓 onRoomUsers：新成员加入时补发房间倍速与直链（Syncplay 不重放历史 Chat，
         // 后加入的成员否则永远收不到直链 → 找不到直链无法播放）。
         // 成员端兜底：已知房主不在新成员列表里 → 延迟确认仍不在线则按「房主已退出/房间解散」处理。

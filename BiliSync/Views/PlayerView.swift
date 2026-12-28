@@ -14,7 +14,7 @@ struct PlayerView: View {
     @ObservedObject var danmaku = DanmakuStore.shared
     @ObservedObject var subtitles = SubtitleStore.shared
     @State private var controlsVisible = true
-    /// 锁定屏幕（防误触）：隐藏全部控件并屏蔽画面点击，仅左侧悬浮锁图标可解锁
+    /// 锁定屏幕（防误触）：隐藏全部控件并屏蔽画面点击，仅中央悬浮解锁按钮可点
     @State private var locked = false
     @State private var showOwnerLeaveConfirm = false
     @State private var isLandscape = false
@@ -362,21 +362,27 @@ struct PlayerView: View {
                 .transition(.opacity)
             }
 
-            // 锁屏后的解锁悬浮按钮：视频画面左侧中部常驻，锁定期间唯一可点的控件
+            // 锁屏后的解锁按钮：视频画面正中央大号圆形「解锁」按钮，锁定期间唯一可点的控件
             if locked {
-                HStack {
-                    Button { unlockScreen() } label: {
-                        IconView(icon: .lock, size: 20)
-                            .frame(width: 40, height: 40)
-                            .background(Color.black.opacity(0.55))
-                            .clipShape(Circle())
-                            .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 1))
+                Button { unlockScreen() } label: {
+                    ZStack {
+                        Circle().fill(Color.black.opacity(0.55)).frame(width: 88, height: 88)
+                        Circle().stroke(Color.white.opacity(0.28), lineWidth: 1).frame(width: 88, height: 88)
+                        VStack(spacing: 4) {
+                            IconView(icon: .lock, size: 30)
+                            Text("解锁")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundColor(.white)
+                        }
                     }
-                    Spacer(minLength: 0)
+                    // 扩大点击热区，且显式 contentShape 确保 88 圆外圈也稳定响应点击
+                    .frame(width: 124, height: 124)
+                    .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                .padding(.leading, 10)
+                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 .transition(.opacity)
+                .zIndex(30)
             }
         }
         .clipped()
@@ -583,14 +589,14 @@ struct PlayerView: View {
     private func revealControls() {
         if locked {
             // 锁定期间点画面不展开控件，只提示解锁方式
-            state.toast("已锁定屏幕，点左侧锁图标解锁")
+            state.toast("已锁定屏幕，点屏幕中央的「解锁」按钮")
             return
         }
         withAnimation(.easeInOut(duration: 0.18)) { controlsVisible.toggle() }
         if controlsVisible { scheduleAutoHide() }
     }
 
-    /// 锁定屏幕：隐藏全部播放控件并屏蔽画面点击，只保留左侧悬浮锁图标可解锁
+    /// 锁定屏幕：隐藏全部播放控件并屏蔽画面点击，只保留中央大号解锁按钮
     private func lockScreen() {
         hideWork?.cancel()
         withAnimation(.easeInOut(duration: 0.18)) {
@@ -599,7 +605,7 @@ struct PlayerView: View {
             showMore = false
             showParts = false
         }
-        state.toast("已锁定屏幕，点左侧锁图标解锁")
+        state.toast("已锁定屏幕，点屏幕中央的「解锁」按钮")
     }
 
     private func unlockScreen() {
