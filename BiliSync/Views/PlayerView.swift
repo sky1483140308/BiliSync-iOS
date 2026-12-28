@@ -14,8 +14,11 @@ struct PlayerView: View {
     @ObservedObject var danmaku = DanmakuStore.shared
     @ObservedObject var subtitles = SubtitleStore.shared
     @State private var controlsVisible = true
-    /// 锁定屏幕（防误触）：隐藏全部控件并屏蔽画面点击，仅中央悬浮解锁按钮可点
+    /// 锁定屏幕（防误触）：隐藏全部控件并屏蔽画面点击，点一下屏幕才短暂显示中央悬浮解锁按钮
     @State private var locked = false
+    /// 锁定态下解锁按钮是否可见（默认隐藏，不挡画面；点屏幕后短暂显示并自动隐藏）
+    @State private var unlockVisible = false
+    @State private var unlockHideWork: DispatchWorkItem?
     @State private var showOwnerLeaveConfirm = false
     @State private var isLandscape = false
     @State private var showChatOverlay = false
@@ -114,6 +117,8 @@ struct PlayerView: View {
             PlayerEngine.shared.onEnd = { /* 播放结束 */ }
             controlsVisible = true
             locked = false
+            unlockVisible = false
+            unlockHideWork?.cancel()
             showOwnerLeaveConfirm = false
             reloadHistory()
             reloadSubtitles()
@@ -362,8 +367,8 @@ struct PlayerView: View {
                 .transition(.opacity)
             }
 
-            // 锁屏后的解锁按钮：视频画面正中央大号圆形「解锁」按钮，锁定期间唯一可点的控件
-            if locked {
+            // 锁屏后的解锁按钮：默认隐藏不挡画面，点一下屏幕才短暂显示（3 秒后自动隐藏）
+            if locked && unlockVisible {
                 Button { unlockScreen() } label: {
                     ZStack {
                         Circle().fill(Color.black.opacity(0.55)).frame(width: 88, height: 88)
@@ -380,7 +385,6 @@ struct PlayerView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
                 .transition(.opacity)
                 .zIndex(30)
             }
@@ -586,31 +590,46 @@ struct PlayerView: View {
 
     // MARK: - 控件显隐 / 播放控制
 
+    /// 锁定态下点一下屏幕才短暂显示中央解锁按钮，3 秒后自动隐藏，避免常亮挡画面
+    private func peekUnlock() {
+        unlockHideWork?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) { unlockVisible = true }
+        let w = DispatchWorkItem {
+            withAnimation(.easeInOut(duration: 0.18)) { self.unlockVisible = false }
+        }
+        unlockHideWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: w)
+    }
+
     private func revealControls() {
         if locked {
-            // 锁定期间点画面不展开控件，只提示解锁方式
-            state.toast("已锁定屏幕，点屏幕中央的「解锁」按钮")
+            // 锁定期间点画面不展开控件，只短暂显示中央「解锁」按钮
+            peekUnlock()
             return
         }
         withAnimation(.easeInOut(duration: 0.18)) { controlsVisible.toggle() }
         if controlsVisible { scheduleAutoHide() }
     }
 
-    /// 锁定屏幕：隐藏全部播放控件并屏蔽画面点击，只保留中央大号解锁按钮
+    /// 锁定屏幕：隐藏全部播放控件并屏蔽画面点击，解锁按钮默认隐藏，点一下屏幕才短暂显示
     private func lockScreen() {
         hideWork?.cancel()
+        unlockHideWork?.cancel()
         withAnimation(.easeInOut(duration: 0.18)) {
             locked = true
+            unlockVisible = false
             controlsVisible = false
             showMore = false
             showParts = false
         }
-        state.toast("已锁定屏幕，点屏幕中央的「解锁」按钮")
+        state.toast("已锁定屏幕，点一下屏幕显示「解锁」按钮")
     }
 
     private func unlockScreen() {
+        unlockHideWork?.cancel()
         withAnimation(.easeInOut(duration: 0.18)) {
             locked = false
+            unlockVisible = false
             controlsVisible = true
         }
         state.toast("已解锁")
