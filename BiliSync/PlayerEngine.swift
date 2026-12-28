@@ -314,12 +314,25 @@ final class PlayerEngine: NSObject {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 2.5) { _ = old }
 
         let surface = VlcDrawableHolder.shared.renew()
-        let np = VLCMediaPlayer()
+        // libVLC 3 的 freetype-* 选项只从 libVLC 实例配置读取，加在 media 上的 option 对字幕无效
+        // （见 amerllica/rn-vlc-plyr ADR 0019、VLCKit#294）。因此字幕字体/字号必须走
+        // VLCMediaPlayer(options:) 分配独立 libVLC 实例；这样既让内嵌字幕字号可调，也让
+        // freetype-font=HYQiHei-55S 真正生效，绕开 iDroid/iOS 18.4+ PingFangUI.ttc 的
+        // descriptor 下标错位（180 ≠ 32 face）导致的中文 □□□（VLC commit 6187fe1d）。
+        let relFont = SubtitleStore.vlcRelFontSize(for: SubtitleStore.shared.fontSize)
+        let instanceOpts: [String] = [
+            "--freetype-font=HYQiHei-55S",
+            "--freetype-monofont=HYQiHei-55S",
+            "--freetype-rel-fontsize=\(relFont)",
+            "--subsdec-encoding=GB18030",
+            "--subsdec-autodetect-utf8=1",
+        ]
+        let np = VLCMediaPlayer(options: instanceOpts) ?? VLCMediaPlayer()
         player = np
         observePlayer(np)
         np.drawable = surface
 
-        diag("play url=\(spec.url.prefix(160)) audio=\(spec.audioUrl?.prefix(80) ?? "nil") start=\(spec.startSec) softOnly=\(spec.softOnly) isQuark=\(spec.isQuark) fresh#\(gen) retry=\(retry)", force: true)
+        diag("play url=\(spec.url.prefix(160)) audio=\(spec.audioUrl?.prefix(80) ?? "nil") start=\(spec.startSec) softOnly=\(spec.softOnly) isQuark=\(spec.isQuark) fresh#\(gen) retry=\(retry) relFont=\(relFont)", force: true)
         var opts: [String] = []
         opts.append(spec.softOnly ? "avcodec-hw=none" : "avcodec-hw=videotoolbox")
         // 夸克会员直链是 HLS(m3u8/fMP4 分片)，VLC 默认 1500ms 缓存填不满分片会一直卡缓冲；
@@ -327,17 +340,6 @@ final class PlayerEngine: NSObject {
         opts.append("network-caching=\(spec.isQuark ? 5000 : 1500)")
         opts.append("no-video-title-show")
         opts.append("avcodec-threads=2")
-        // VLC 3.0 文本内嵌字幕默认 subsdec-encoding="" → 回退 CP1252（不支持中文），
-        // GBK/GB18030 内封字幕会解成乱码/□□□。设 GB18030 并保留 subsdec-autodetect-utf8=1：
-        // UTF-8 字幕仍优先按 UTF-8 解析，非 UTF-8 的中文按 GB18030 转换。
-        opts.append("subsdec-encoding=GB18030")
-        opts.append("subsdec-autodetect-utf8=1")
-        // iDroid / iOS 18.4+ 下 VLC/CoreText 对中文 fallback 到 PingFangUI.ttc 的错位 face
-        // （descriptor 下标 180 ≠ FreeType face index，实际仅 32 face）→ FT_New_Face 失败 → □□□。
-        // 改用 App 自带、已注册进 CoreText 的单 face 中文字体 HYQiHei-55S（face index 恒为 0），
-        // 从根上绕开可变字体集合的 index 错位。参考 VLC commit 6187fe1d / vlc-ios#1867。
-        opts.append("freetype-font=HYQiHei-55S")
-        opts.append("freetype-monofont=HYQiHei-55S")
         if spec.isQuark {
             // http-reconnect=0 会让 HLS 分片一次失败就永久卡缓冲，改为允许重连；
             // 绝不能用 http-continuous=1：它让 VLC HTTP access 走 live 模式（读到 EOF 自动重连重读），

@@ -14,6 +14,8 @@ final class SubtitleStore: ObservableObject {
     @Published var loading: Bool = false
     @Published var statusText: String = ""
     @Published var embeddedTracks: [EmbeddedSubtitle] = []
+    /// 字幕字号（pt）：本地叠加字幕实时生效，内嵌字幕映射到 VLC freetype-rel-fontsize
+    @Published var fontSize: Int = (UserDefaults.standard.object(forKey: "bilisync_subtitle_font_size") as? Int) ?? 16
 
     private(set) var extFid: String = ""
     private(set) var extName: String = ""
@@ -23,6 +25,19 @@ final class SubtitleStore: ObservableObject {
     private let prefKey = "bilisync_subtitle_lan"
 
     private init() {}
+
+    /// 调整字号并持久化（12~32pt，默认 16）。参考 IINA / Swiftfin 的字幕字号档位设计。
+    func setFontSize(_ pt: Int) {
+        let v = max(12, min(32, pt))
+        fontSize = v
+        UserDefaults.standard.set(v, forKey: "bilisync_subtitle_font_size")
+    }
+
+    /// 字号(pt) → VLC freetype-rel-fontsize（分母，越小字越大；默认 16 对应约 1/16 屏高）。
+    /// 16pt → 16；22pt → 12；32pt → 8；12pt → 21。
+    static func vlcRelFontSize(for pt: Int) -> Int {
+        return max(8, min(22, Int(round(256.0 / Double(max(12, min(32, pt)))))))
+    }
 
     func clear() {
         currentKey = ""

@@ -325,7 +325,7 @@ struct PlayerView: View {
                     VStack {
                         Spacer()
                         Text(line)
-                            .font(.system(size: 16, weight: .semibold))
+                            .font(.system(size: CGFloat(subtitles.fontSize), weight: .semibold))
                             .foregroundColor(.white)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal, 10).padding(.vertical, 4)
@@ -802,6 +802,8 @@ struct PlayerView: View {
                 }
                 .padding(.horizontal, 18).padding(.vertical, 13)
                 Divider().background(Theme.surface2)
+                subtitleFontSizeRow()
+                Divider().background(Theme.surface2)
                 ScrollView {
                     VStack(spacing: 0) {
                         subtitleRow(title: "关闭", selected: subtitles.selectedLan.isEmpty, sub: "") {
@@ -829,6 +831,40 @@ struct PlayerView: View {
             .padding(.bottom, 10)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
+    }
+
+    /// 字幕字号调节：A- / 滑杆 / A+，12~32pt 即时生效（对齐 IINA / Swiftfin 的字幕字号设计）
+    private func subtitleFontSizeRow() -> some View {
+        let isEmbedded = subtitles.selectedLan.hasPrefix("emb:")
+        return VStack(spacing: 8) {
+            HStack(spacing: 10) {
+                Text("字号").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text2)
+                Spacer()
+                Button {
+                    subtitles.setFontSize(subtitles.fontSize - 2)
+                } label: {
+                    Text("A-").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
+                        .frame(width: 34, height: 28).background(Theme.surface2).cornerRadius(7)
+                }
+                Text("\(subtitles.fontSize)").font(.system(size: 13, weight: .semibold))
+                    .foregroundColor(Theme.accent).frame(minWidth: 26)
+                Button {
+                    subtitles.setFontSize(subtitles.fontSize + 2)
+                } label: {
+                    Text("A+").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
+                        .frame(width: 34, height: 28).background(Theme.surface2).cornerRadius(7)
+                }
+            }
+            Slider(value: Binding(
+                get: { Double(subtitles.fontSize) },
+                set: { subtitles.setFontSize(Int($0.rounded())) }
+            ), in: 12...32, step: 2)
+            if isEmbedded {
+                Text("内嵌字幕字号将在下次切换片源或重播后生效")
+                    .font(.system(size: 11)).foregroundColor(Theme.text3)
+            }
+        }
+        .padding(.horizontal, 18).padding(.vertical, 11)
     }
 
     private func subtitleRow(title: String, selected: Bool, sub: String, action: @escaping () -> Void) -> some View {
