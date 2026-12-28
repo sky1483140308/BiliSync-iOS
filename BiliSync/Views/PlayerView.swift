@@ -14,6 +14,9 @@ struct PlayerView: View {
     @ObservedObject var danmaku = DanmakuStore.shared
     @ObservedObject var subtitles = SubtitleStore.shared
     @State private var controlsVisible = true
+    /// 锁定屏幕（防误触）：隐藏全部控件并屏蔽画面点击，仅左侧悬浮锁图标可解锁
+    @State private var locked = false
+    @State private var showOwnerLeaveConfirm = false
     @State private var isLandscape = false
     @State private var showChatOverlay = false
     @State private var showMore = false
@@ -91,6 +94,12 @@ struct PlayerView: View {
             state.currentQn = qn
             reloadQuality()
         } }
+        .alert("解散房间？", isPresented: $showOwnerLeaveConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("解散房间", role: .destructive) { exitRoomAndClose() }
+        } message: {
+            Text("你是房主，退出会立即销毁房间并让所有成员退出，之后无法再用该房间码重建。")
+        }
         .onAppear {
             // 兜底：进房后强制收起首页残留键盘，避免遮挡画面与底部控件
             BiliSyncApp.dismissKeyboard()
@@ -104,6 +113,8 @@ struct PlayerView: View {
             }
             PlayerEngine.shared.onEnd = { /* 播放结束 */ }
             controlsVisible = true
+            locked = false
+            showOwnerLeaveConfirm = false
             reloadHistory()
             reloadSubtitles()
             scheduleAutoHide()
@@ -331,7 +342,7 @@ struct PlayerView: View {
             }
 
             // 暂停时中央大播放键（Apple 播放器风格）
-            if state.paused && controlsVisible && !state.waitingForSource {
+            if state.paused && controlsVisible && !locked && !state.waitingForSource {
                 Button { togglePause() } label: {
                     IconView(icon: .play, size: 32)
                         .frame(width: 64, height: 64)
@@ -342,12 +353,29 @@ struct PlayerView: View {
                 .transition(.opacity)
             }
 
-            if controlsVisible {
+            if controlsVisible && !locked {
                 VStack(spacing: 0) {
                     topBar(landscape: landscape)
                     Spacer()
                     bottomBar(landscape: landscape)
                 }
+                .transition(.opacity)
+            }
+
+            // 锁屏后的解锁悬浮按钮：视频画面左侧中部常驻，锁定期间唯一可点的控件
+            if locked {
+                HStack {
+                    Button { unlockScreen() } label: {
+                        IconView(icon: .lock, size: 20)
+                            .frame(width: 40, height: 40)
+                            .background(Color.black.opacity(0.55))
+                            .clipShape(Circle())
+                            .overlay(Circle().stroke(Color.white.opacity(0.22), lineWidth: 1))
+                    }
+                    Spacer(minLength: 0)
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                .padding(.leading, 10)
                 .transition(.opacity)
             }
         }
@@ -414,6 +442,8 @@ struct PlayerView: View {
                     .padding(.horizontal, 9).padding(.vertical, 5)
                     .background(Color.white.opacity(0.28)).cornerRadius(12)
             }
+            // 锁定屏幕（防误触）
+            iconBtn(.lock, size: 18) { lockScreen() }
             // 更多（齿轮）；iOS 小窗不可用，已取消 PiP 按钮
             iconBtn(.gear, size: 19) { withAnimation(.easeInOut(duration: 0.18)) { showMore = true } }
         }
@@ -551,13 +581,39 @@ struct PlayerView: View {
     // MARK: - 控件显隐 / 播放控制
 
     private func revealControls() {
+        if locked {
+            // 锁定期间点画面不展开控件，只提示解锁方式
+            state.toast("已锁定屏幕，点左侧锁图标解锁")
+            return
+        }
         withAnimation(.easeInOut(duration: 0.18)) { controlsVisible.toggle() }
         if controlsVisible { scheduleAutoHide() }
     }
 
+    /// 锁定屏幕：隐藏全部播放控件并屏蔽画面点击，只保留左侧悬浮锁图标可解锁
+    private func lockScreen() {
+        hideWork?.cancel()
+        withAnimation(.easeInOut(duration: 0.18)) {
+            locked = true
+            controlsVisible = false
+            showMore = false
+            showParts = false
+        }
+        state.toast("已锁定屏幕，点左侧锁图标解锁")
+    }
+
+    private func unlockScreen() {
+        withAnimation(.easeInOut(duration: 0.18)) {
+            locked = false
+            controlsVisible = true
+        }
+        state.toast("已解锁")
+        scheduleAutoHide()
+    }
+
     private func scheduleAutoHide() {
         hideWork?.cancel()
-        guard !state.paused else { return }
+        guard !state.paused, !locked else { return }
         let w = DispatchWorkItem {
             withAnimation(.easeInOut(duration: 0.18)) { self.controlsVisible = false }
         }
@@ -587,8 +643,44 @@ struct PlayerView: View {
         if !next { scheduleAutoHide() } else { hideWork?.cancel() }
     }
 
-    /// P0：状态退出替代 dismiss()（ZStack 条件叠加时 @Environment dismiss 无效）
+    /// 退出播放页（= 退出房间）：房主退出即解散房间（可开二次确认）；成员退出即离开房间。
+    /// 之前这里只关播放页不断开同步，导致房主点返回后房间仍活着、成员不会被踢。
     private func closePlayer() {
+        let owner = state.roomOwner
+        let amOwner = !state.currentRoom.isEmpty && !owner.isEmpty && owner == state.nickname
+        if amOwner && state.ownerExitConfirm {
+            hideWork?.cancel()
+            showOwnerLeaveConfirm = true
+            return
+        }
+        exitRoomAndClose()
+    }
+
+    /// 真正退出房间并关闭播放页：房主广播 DESTROY 并本地销毁房间（成员随即退出/被踢）；
+    /// 成员断开同步并清空本机房间状态。
+    private func exitRoomAndClose() {
+        hideWork?.cancel()
+        locked = false
+        showMore = false
+        showParts = false
+        showChatOverlay = false
+        BiliSyncApp.dismissKeyboard()
+        if !state.currentRoom.isEmpty {
+            if sync.isOwner {
+                sync.leaveAsOwner()
+            } else {
+                sync.disconnect()
+                state.currentRoom = ""
+                state.roomOwner = ""
+                state.result = nil
+                state.lastPublishedLink = nil
+                state.directLink = nil
+                state.pendingRoomFileId = ""
+                state.waitingForSource = false
+                state.roomListWithoutFile = false
+                state.users = []
+            }
+        }
         PlayerEngine.shared.detach()
         state.waitingForSource = false
         state.showingPlayer = false

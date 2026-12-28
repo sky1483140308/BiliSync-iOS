@@ -91,7 +91,14 @@ struct HomeView: View {
             state.currentRoom = ""
             state.roomOwner = ""
             state.result = nil
+            state.lastPublishedLink = nil
+            state.directLink = nil
+            state.pendingRoomFileId = ""
+            state.waitingForSource = false
             state.roomListWithoutFile = false
+            state.users = []
+            PlayerEngine.shared.detach()
+            state.showingPlayer = false
         }
     }
 
@@ -436,7 +443,7 @@ struct HomeView: View {
         roomCode = room
         if quark {
             showQuark = true
-            sync.connect(room: room)
+            sync.connect(room: room, createAsOwner: true)
             return
         }
         parsing = true
@@ -447,7 +454,7 @@ struct HomeView: View {
                                                maxAllowedQn: BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip))
                 DispatchQueue.main.async {
                     parsing = false
-                    sync.connect(room: room, fileId: res.roomFileId, durationSec: Double(res.durationSec))
+                    sync.connect(room: room, fileId: res.roomFileId, durationSec: Double(res.durationSec), createAsOwner: true)
                     sync.publish(res)
                     self.saveRoom(room, res)
                 }
@@ -474,7 +481,7 @@ struct HomeView: View {
                         let room = String(format: "%06d", Int.random(in: 100000...999999))
                         state.currentRoom = room
                         roomCode = room
-                        sync.connect(room: room, fileId: res.roomFileId, durationSec: Double(res.durationSec))
+                        sync.connect(room: room, fileId: res.roomFileId, durationSec: Double(res.durationSec), createAsOwner: true)
                     }
                     sync.publish(res)
                     saveRoom(state.currentRoom, res)

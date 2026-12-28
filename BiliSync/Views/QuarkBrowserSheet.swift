@@ -140,7 +140,7 @@ struct QuarkBrowserSheet: View {
                     }
                     if state.currentRoom.isEmpty {
                         state.currentRoom = String(format: "%06d", Int.random(in: 100000...999999))
-                        sync.connect(room: state.currentRoom, fileId: res.roomFileId, durationSec: Double(res.durationSec))
+                        sync.connect(room: state.currentRoom, fileId: res.roomFileId, durationSec: Double(res.durationSec), createAsOwner: true)
                     }
                     sync.publish(res)
                     let now = Int64(Date().timeIntervalSince1970 * 1000)

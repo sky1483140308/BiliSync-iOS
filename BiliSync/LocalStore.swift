@@ -231,6 +231,12 @@ extension LocalStore {
     func pendingDestroyDeadlines() -> [String: Int64] { longMap(destroyPendingKey) }
     func isRoomDestroyed(_ code: String) -> Bool { longMap(destroyedKey)[LocalStore.normRoom(code)] != nil }
 
+    /// 清除已销毁标记：建房入口（connect createAsOwner）显式重建时允许同码重新使用
+    func clearRoomDestroyed(_ code: String) {
+        let c = LocalStore.normRoom(code)
+        var d = longMap(destroyedKey)
+        if d.removeValue(forKey: c) != nil { saveLongMap(destroyedKey, d) }
+    }
     /// 房间已空：登记 5 分钟后销毁
     func scheduleRoomDestroy(_ code: String, afterMs: Int64 = 300_000) {
         let c = LocalStore.normRoom(code)

@@ -11,6 +11,7 @@ enum PlayerIcon {
     case sync, fullscreen, portrait, switchSource, speed, quality, check, close
     // 对齐 Android PlayerActivity 按钮分布所需图标
     case prev, next, back10, fwd10, users, pip, gear, danmaku, comment
+    case lock
 }
 
 struct IconView: View {
@@ -196,6 +197,17 @@ struct IconView: View {
                 p.move(to: CGPoint(x: 6.5, y: 9)); p.addLine(to: CGPoint(x: 13, y: 9))
                 p.move(to: CGPoint(x: 6.5, y: 12.5)); p.addLine(to: CGPoint(x: 17, y: 12.5))
             }.stroke(color, style: StrokeStyle(lineWidth: 1.5, lineCap: .round))
+        case .lock:
+            // 锁定屏幕：挂锁（锁体 + 锁梁 + 锁孔）
+            Path { p in
+                p.addRoundedRect(in: CGRect(x: 5.5, y: 11, width: 13, height: 9.5), cornerSize: CGSize(width: 2.2, height: 2.2))
+            }.stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round, lineJoin: .round))
+            Path { p in
+                p.move(to: CGPoint(x: 8.5, y: 11))
+                p.addCurve(to: CGPoint(x: 15.5, y: 11),
+                           control1: CGPoint(x: 8.5, y: 3.5), control2: CGPoint(x: 15.5, y: 3.5))
+            }.stroke(color, style: StrokeStyle(lineWidth: lineWidth, lineCap: .round))
+            Path { p in p.addEllipse(in: CGRect(x: 10.8, y: 14.2, width: 2.4, height: 2.4)) }.fill(color)
         case .comment:
             // 发评论：气泡 + 铅笔
             Path { p in

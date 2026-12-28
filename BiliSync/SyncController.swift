@@ -65,6 +65,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var joinPreviewTarget: Double = -1
     // 房间销毁定时器（房主与成员全部退出后 5 分钟销毁；有人重新进房即取消）
     private var destroyWorks: [String: DispatchWorkItem] = [:]
+    // 成员端兜底：已知房主从成员列表消失后的确认计时（防 DESTROY 广播丢失导致成员留在空房间）
+    private var ownerGoneWork: DispatchWorkItem?
 
     /// 本地播放/暂停/拖动/±10s 操作后调用：短时间内忽略远端状态覆盖（对齐安卓 lastLocalActionAt）
     func noteLocalAction() {
@@ -83,7 +85,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     // MARK: 连接
 
-    func connect(room: String, fileId: String = "", durationSec: Double = 0) {
+    /// - Parameter createAsOwner: true = 本机正在「建房/建房换源」（房主身份立即确立并写入本地记录）；
+    ///   false = 加入别人的房间（房主身份只能由本地房主记录或对端 OWNER 广播确定）
+    func connect(room: String, fileId: String = "", durationSec: Double = 0, createAsOwner: Bool = false) {
         // 房间码规范化：去掉全部空白并转大写（「RZ RW4R」与「RZRW4R」必须是同一个房间）
         let room = LocalStore.normRoom(room)
         if room.isEmpty { return }
@@ -98,15 +102,22 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         lastLocalActionAt = Date.distantPast
         lastUsers = []
         roomUsersKnown = false
+        ownerGoneWork?.cancel(); ownerGoneWork = nil
         hasSyncedRoomState = false
         connectAt = Date()
         state.roomListWithoutFile = false
         state.currentRoom = room
         state.connected = false
-        // 房主身份：本机曾创建该房间（本地记录了房主昵称==本机昵称）则仍为房主；
-        // 否则清空等待房主 OWNER 广播（成员由 onRoomOwner 设置）
-        let savedOwner = LocalStore.shared.roomOwner(room)
-        state.roomOwner = (savedOwner == state.nickname) ? savedOwner : ""
+        // 跨房间状态必须全部重置：否则上一房间的 result/isPublisher/直链会残留，
+        // 首次握手「有 result 且 isPublisher 就重新 publish」会把旧房间片源发进新房间并抢房主
+        isPublisher = false
+        state.result = nil
+        state.lastPublishedLink = nil
+        state.directLink = nil
+        state.users = []
+        state.roomOwner = ""
+        state.pendingRoomFileId = ""
+        state.waitingForSource = false
         // 进新房间重置房间进度与跟随/应用幂等记忆，避免跨房间串用旧进度/旧片源
         state.pendingRoomPos = -1
         state.pendingRoomPaused = false
@@ -138,6 +149,16 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             LocalStore.shared.setNickname(generated)
             name = generated
         }
+        // 房主身份：显式建房（createAsOwner）直接把本机确立为房主并写本地记录（同码重建时清掉销毁标记）；
+        // 加入别人房间则只认本地记录（本机曾是该房房主，如房主改名重连），否则留空等 OWNER 广播
+        if createAsOwner {
+            state.roomOwner = name
+            LocalStore.shared.setRoomOwner(room, nickname: name)
+            LocalStore.shared.clearRoomDestroyed(room)
+        } else {
+            let savedOwner = LocalStore.shared.roomOwner(room)
+            state.roomOwner = (savedOwner == name) ? savedOwner : ""
+        }
         let c = SyncplayClient(host: state.syncHost, port: LocalStore.syncPort,
                                username: name, room: room, callbacks: self)
         c.roomOwner = state.roomOwner
@@ -161,6 +182,15 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     }
 
     func onRoomOwner(_ nickname: String) {
+        // 冲突保护：已有明确的房主（且仍在房间里在线），不接受别人再声明自己是房主。
+        // 例外（接受新声明）：本机是房主（保持自己）不适用；原房主已不在用户列表（房主改名重连）
+        // 时允许更新为新昵称。避免成员夺权 / 旧广播覆盖。
+        if !state.roomOwner.isEmpty, state.roomOwner != nickname, state.roomOwner != state.nickname,
+           state.users.contains(state.roomOwner) {
+            SyncplayClient.sdiag("ignore conflicting owner \(nickname), keep \(state.roomOwner)")
+            return
+        }
+        ownerGoneWork?.cancel(); ownerGoneWork = nil
         state.roomOwner = nickname
         client?.roomOwner = nickname
         SyncplayClient.sdiag("onRoomOwner \(nickname) my=\(state.nickname) isOwner=\(isOwner)")
@@ -168,39 +198,75 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     func onRoomDestroy() {
         // 房主解散房间：成员立即退房、清空状态、标记房间销毁（之后无法用该房间码重建）
+        dissolveRoomByOwner("房主已解散房间，已自动退出")
+    }
+
+    /// 房主解散/离开房间：成员立即停播退房、标记房间销毁并关闭播放页
+    private func dissolveRoomByOwner(_ message: String) {
+        ownerGoneWork?.cancel(); ownerGoneWork = nil
         let code = state.currentRoom
-        SyncplayClient.sdiag("onRoomDestroy code=\(code) -> leave")
+        SyncplayClient.sdiag("dissolveRoomByOwner code=\(code) msg=\(message)")
         stateTimer?.invalidate(); stateTimer = nil
         followWork?.cancel(); followWork = nil
         client?.stop(); client = nil
         state.connected = false
-        if !code.isEmpty { LocalStore.shared.destroyRoomNow(code) }
-        destroyWorks[code]?.cancel(); destroyWorks[code] = nil
+        if !code.isEmpty {
+            LocalStore.shared.destroyRoomNow(code)
+            destroyWorks[code]?.cancel(); destroyWorks[code] = nil
+        }
         PlayerEngine.shared.detach()
         state.currentRoom = ""
         state.roomOwner = ""
         state.result = nil
+        state.lastPublishedLink = nil
+        state.directLink = nil
+        state.pendingRoomFileId = ""
         state.showingPlayer = false
         state.waitingForSource = false
         state.roomListWithoutFile = false
+        state.users = []
         state.syncStatus = "已退出房间"
-        state.toast("房主已解散房间，已自动退出")
+        state.toast(message)
         NotificationCenter.default.post(name: .bilisyncRoomChanged, object: nil)
     }
 
     /// 房主主动退出房间：广播 DESTROY → 立即销毁房间（成员随之退出且无法重建）
+    /// 房主解散房间：先广播 DESTROY 并给发送线程留出写出时间，再把本地状态彻底清空。
+    /// 注意：不能立刻 disconnect()——stop() 第一行会清空发送队列，DESTROY 将永远发不出去
+    /// （成员收不到、房间不销毁）；同时必须清 currentRoom/result/isPublisher，否则下次建房
+    /// 因 currentRoom 非空不会生成新房号/不会 connect，房主权限永远丢失。
     func leaveAsOwner() {
         let code = state.currentRoom
         guard !code.isEmpty else { return }
+        ownerGoneWork?.cancel(); ownerGoneWork = nil
         client?.sendRoomDestroy(code)
         LocalStore.shared.destroyRoomNow(code)
         destroyWorks[code]?.cancel(); destroyWorks[code] = nil
-        disconnect()
+        stateTimer?.invalidate(); stateTimer = nil
+        followWork?.cancel(); followWork = nil
+        isPublisher = false
+        state.connected = false
+        state.syncStatus = "已退出房间"
+        state.currentRoom = ""
         state.roomOwner = ""
+        state.result = nil
+        state.lastPublishedLink = nil
+        state.directLink = nil
+        state.pendingRoomFileId = ""
+        state.waitingForSource = false
+        state.roomListWithoutFile = false
+        state.users = []
+        PlayerEngine.shared.detach()
+        state.showingPlayer = false
         NotificationCenter.default.post(name: .bilisyncRoomChanged, object: nil)
+        // 延迟 0.25s 再断开连接：让 TX 线程（50ms 轮询）把队列里的 DESTROY 真正写进 socket
+        let old = client
+        client = nil
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { old?.stop() }
     }
 
     func disconnect() {
+        ownerGoneWork?.cancel(); ownerGoneWork = nil
         // 房主与成员全部退出（房间里只剩自己/已无人）→ 5 分钟后销毁；还有人在线则取消销毁
         let code = state.currentRoom
         if !code.isEmpty {
@@ -300,8 +366,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     /// 本机解析出片源后：Set.file + 下发 DirectLink（若开关开或是夸克片源）
     func publish(_ res: BiliResult) {
-        // 权限门禁：房主已明确是别人时，成员无权换源/切P/发布（UI 也已禁用入口）
-        if !state.roomOwner.isEmpty && state.roomOwner != state.nickname {
+        // 权限门禁：不是房主一律拒绝（房主身份由 connect(createAsOwner:)/本地记录/OWNER 广播确立，
+        // 不再允许「房主为空时谁先发布谁就是房主」的抢占通道）
+        guard isOwner else {
             state.toast("只有房主可以更换视频")
             return
         }
@@ -341,6 +408,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     /// 下发直链（开关开或夸克片源强制下发）；重发时也走这里
     private func sendDirectLink(_ dl: DirectLink) {
+        // 房主制：只有房主可以向房间广播/补发直链；成员只缓存收到的直链，不得广播（避免顶掉房主直链）
+        guard isOwner else {
+            SyncplayClient.sdiag("sendDirectLink skipped non-owner file=\(dl.fileId)")
+            return
+        }
         guard state.shareDirectLink || dl.sourceKind == "quark" else {
             SyncplayClient.sdiag("sendDirectLink skipped shareDirectLink=false file=\(dl.fileId)")
             return
@@ -403,14 +475,17 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             hasConnectedOnce = true
             SyncplayClient.sdiag("onConnection(true) room=\(state.currentRoom) first=\(firstConn) publisher=\(isPublisher) hasResult=\(state.result != nil) hasLastLink=\(state.lastPublishedLink != nil)")
             if firstConn {
-                // 首次握手：补发本机片源与直链（publish 内部按「先 Set.file 再直链分片」顺序只发一次）
-                if let res = state.result, isPublisher {
+                // 首次握手：补发本机片源与直链（publish 内部按「先 Set.file 再直链分片」顺序只发一次）。
+                // 必须是本房间房主才补发，避免把上一个房间的旧片源发进当前房间
+                if let res = state.result, isPublisher, isOwner {
                     publish(res)
                 } else {
-                    if isOwner { client?.sendOwner(state.nickname) }
-                    if let dl = state.lastPublishedLink, dl.fresh(),
-                       dl.fileId == state.result?.roomFileId {
-                        sendDirectLink(dl)
+                    if isOwner {
+                        client?.sendOwner(state.nickname)
+                        if let dl = state.lastPublishedLink, dl.fresh(),
+                           dl.fileId == state.result?.roomFileId {
+                            sendDirectLink(dl)
+                        }
                     }
                 }
                 if let pending = state.pendingRoomFileId.isEmpty ? nil : state.pendingRoomFileId {
@@ -432,6 +507,22 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         state.users = users
         // 对齐安卓 onRoomUsers：新成员加入时补发房间倍速与直链（Syncplay 不重放历史 Chat，
         // 后加入的成员否则永远收不到直链 → 找不到直链无法播放）。
+        // 成员端兜底：已知房主不在新成员列表里 → 延迟确认仍不在线则按「房主已退出/房间解散」处理。
+        // 房主闪断自动重连通常 1.5~4 秒回来，6 秒仍未回才解散；即使 DESTROY 广播丢失成员也能跟着退出。
+        let curOwner = state.roomOwner
+        ownerGoneWork?.cancel(); ownerGoneWork = nil
+        if !state.currentRoom.isEmpty, !curOwner.isEmpty, curOwner != state.nickname, !users.contains(curOwner) {
+            let w = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                let o = self.state.roomOwner
+                guard !self.state.currentRoom.isEmpty, !o.isEmpty, o == curOwner,
+                      o != self.state.nickname, !self.state.users.contains(o) else { return }
+                SyncplayClient.sdiag("owner \(o) gone -> dissolve room \(self.state.currentRoom)")
+                self.dissolveRoomByOwner("房主已离开，房间已解散")
+            }
+            ownerGoneWork = w
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: w)
+        }
         let joined = users.filter { !old.contains($0) && $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         let hasOther = users.contains { $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         if (!first && !joined.isEmpty) || (first && hasOther) {
@@ -443,7 +534,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 // 房主先声明身份，新成员据此标记「房主」并只跟随房主片源
                 if self.isOwner { self.client?.sendOwner(self.state.nickname) }
                 self.client?.sendSpeed(self.state.userSpeed)
-                if let dl = self.state.lastPublishedLink, dl.fresh(),
+                // 只有房主给新成员补发直链；成员不广播直链
+                if self.isOwner, let dl = self.state.lastPublishedLink, dl.fresh(),
                    dl.fileId == self.state.result?.roomFileId {
                     self.sendDirectLink(dl)
                 }
@@ -737,8 +829,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         if let dl = state.directLink, dl.fileId == fileId, dl.fresh() {
             let pv = joinPreview && consumeJoinPreview()
             applyDirectLink(dl, previewPause: pv)
-            // 重进房间/本机先解析出直链时补发一次，房间里的安卓端才能拿到直链（幂等，重复发无副作用）
-            sendDirectLink(dl)
+            // 只有房主补发缓存直链（成员不广播直链）
+            if isOwner { sendDirectLink(dl) }
             return
         }
         let parsed = RoomFileId.parse(fileId)
@@ -770,17 +862,19 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     }
                 }
                 DispatchQueue.main.async {
-                    // 跟随远端片源后回广播 Set.file，让服务端用户表全体收敛到新片源，
-                    // 这样主动换源才不会被 List 里残留的旧片源多数票否决（换源变难）。
-                    // 多人进房震荡由 List 快照的众数选源解决，不再需要「跟随者不回广播」。
-                    self.client?.ensureFile(res.roomFileId, durationSec: Double(res.durationSec))
+                    // 房主制：只有房主（或建房者）才回广播 Set.file / 直链；成员跟随房主片源只本地
+                    // adoptFile，绝不把跟随到的片源再广播回房间（否则成员越权改房间片源、顶掉房主直链）。
+                    // 新成员直链由房主 onUsers 补发，无需成员自行广播。
+                    if self.isOwner {
+                        self.client?.ensureFile(res.roomFileId, durationSec: Double(res.durationSec))
+                    } else {
+                        self.client?.adoptFile(res.roomFileId, durationSec: Double(res.durationSec))
+                    }
                     self.markSourceSwitched(res.roomFileId)
                     let pv = usePreview
                     self.apply(res, autoPlay: !pv, startPos: self.preferredStartPos(fileId: res.roomFileId),
                                previewPause: pv)
-                    // 本机解析出的直链也广播给房间：iOS 重启后以成员身份重进房间时只 SetFile 不 publish，
-                    // 安卓会一直等不到直链（表现「安卓无法获取苹果下发的链接」）。
-                    self.shareResolvedLink(res)
+                    if self.isOwner { self.shareResolvedLink(res) }
                 }
             } catch {
                 DispatchQueue.main.async { self.state.toast("跟随片源失败：\(error.localizedDescription)") }
@@ -790,6 +884,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     /// 房主重进夸克房间：本机有登录 Cookie 时自取会员 HLS 并以发布者身份重新发布
     func restoreQuarkAsPublisher(fileId: String, resumeMs: Int64) {
+        // 只有房主才能自取链并以发布者身份重新发布；成员带夸克 Cookie 也不得抢发布权
+        guard isOwner else {
+            state.waitingForSource = true
+            state.showingPlayer = true
+            state.toast("等待房主下发夸克播放链接…")
+            return
+        }
         let fid = String(fileId.dropFirst("quark|".count))
         let cookie = state.quarkCookie
         guard QuarkParser.hasLoginFields(cookie), !fid.isEmpty else {
@@ -828,10 +929,16 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         if state.result?.roomFileId == dl.fileId && isPublisher { return }
         // 跟随房主/成员直链后回广播 Set.file，服务端用户表收敛到新片源（换源不被旧片源否决）；
         // 并记住当前片源直链，后续新成员加入补发时用当前片源直链而不是上一个片源的旧直链。
+        // 房主制：只有房主才回广播 Set.file 并记录「本机发布的直链」；
+        // 成员只缓存直链（state.directLink）并本地 adoptFile，绝不广播 Set.file / 直链。
         state.directLink = dl
-        state.lastPublishedLink = dl
+        if isOwner { state.lastPublishedLink = dl }
         markSourceSwitched(dl.fileId)
-        client?.ensureFile(dl.fileId, durationSec: Double(dl.durationSec))
+        if isOwner {
+            client?.ensureFile(dl.fileId, durationSec: Double(dl.durationSec))
+        } else {
+            client?.adoptFile(dl.fileId, durationSec: Double(dl.durationSec))
+        }
         let parsed = RoomFileId.parse(dl.fileId)
         // BiliResult.bvid 保持纯 BV 号（弹幕/切P/画质重载依赖它），夸克则维持 quark|fid
         let resBvid = parsed.isQuark ? dl.fileId : parsed.bvid

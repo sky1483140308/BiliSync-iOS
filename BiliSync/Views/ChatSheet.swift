@@ -193,10 +193,13 @@ struct NicknameSheet: View {
                     state.nickname = LocalStore.shared.nickname
                     if !state.currentRoom.isEmpty {
                         let room = state.currentRoom
+                        let wasOwner = SyncController.shared.isOwner
                         let res = state.result
                         SyncController.shared.disconnect()
-                        SyncController.shared.connect(room: room)
-                        if let r = res { SyncController.shared.publish(r) }
+                        // 房主改名：以房主身份重连（本地房主记录同步为新昵称）并重发片源/OWNER 广播；
+                        // 普通成员改名只重连、不发布 —— 否则成员改个名会顺手把自己发布成房主
+                        SyncController.shared.connect(room: room, createAsOwner: wasOwner)
+                        if wasOwner, let r = res { SyncController.shared.publish(r) }
                     }
                     dismiss()
                 }

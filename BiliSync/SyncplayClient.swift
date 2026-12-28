@@ -506,18 +506,20 @@ final class SyncplayClient {
                         if u == self.username { continue }
                         handleLinkChunk(String(m.dropFirst(SyncplayClient.linkPrefix.count)))
                     } else if m.hasPrefix(SyncplayClient.ownerPrefix) {
-                        // 房主声明：仅接受房间内其他成员的声明（自己的忽略），记录房主昵称
+                        // 房主声明：仅接受房间内其他成员的声明（自己的忽略），记录房主昵称；
+                        // 发送者必须就是被声明的昵称本人（防冒名声明房主）
                         if u == self.username { continue }
                         let owner = String(m.dropFirst(SyncplayClient.ownerPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
-                        if !owner.isEmpty {
+                        if !owner.isEmpty && u == owner {
                             DispatchQueue.main.async { [weak self] in
                                 guard let self = self, self.running.value else { return }
                                 self.callbacks?.onRoomOwner(owner)
                             }
                         }
                     } else if m.hasPrefix(SyncplayClient.destroyPrefix) {
-                        // 房主解散房间：仅接受房主（发送者 == 已记录房主，或房间码匹配）的销毁指令
+                        // 房主解散房间：房间码必须匹配；已知房主时只接受房主本人发的销毁指令
                         if u == self.username { continue }
+                        if !self.roomOwner.isEmpty && u != self.roomOwner { continue }
                         let code = String(m.dropFirst(SyncplayClient.destroyPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
                         if code == self.room.trimmingCharacters(in: .whitespaces) {
                             DispatchQueue.main.async { [weak self] in
