@@ -119,7 +119,8 @@ struct QuarkBrowserSheet: View {
             return
         }
         let ck = QuarkParser.cleanCookie(cookieInput)
-        state.toast("正在获取会员播放流：\(f.name)")
+        let matchedSub = QuarkParser.matchSubtitles(videoName: f.name, files: files).first
+        state.toast("正在获取会员播放流：\(f.name)" + (matchedSub != nil ? "（附带字幕）" : ""))
         DispatchQueue.global(qos: .utility).async {
             do {
                 let link = try QuarkParser.getDownloadUrl(ck, fid: f.fid)
@@ -129,7 +130,8 @@ struct QuarkBrowserSheet: View {
                     playUrl: link.url, videoUrl: nil, audioUrl: nil, isDash: false,
                     quality: 0, acceptQuality: [0], durationSec: link.durationSec,
                     sourceKind: "quark", sourceFid: f.fid,
-                    httpCookie: ck, httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua
+                    httpCookie: ck, httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua,
+                    subFid: matchedSub?.fid ?? "", subName: matchedSub?.name ?? ""
                 )
                 DispatchQueue.main.async {
                     LocalStore.shared.setQuarkCookie(ck)

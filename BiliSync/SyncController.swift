@@ -434,7 +434,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             referrer: res.httpReferrer,
             userAgent: res.httpUserAgent,
             sourceKind: res.sourceKind,
-            pages: res.isQuark ? nil : res.pages
+            pages: res.isQuark ? nil : res.pages,
+            subFid: res.isQuark ? res.subFid : "",
+            subName: res.isQuark ? res.subName : ""
         )
     }
 
@@ -1048,7 +1050,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             cover: sameVideoOld?.cover ?? "", owner: sameVideoOld?.owner ?? "",
             durationSec: dl.durationSec,
             sourceKind: dl.sourceKind, sourceFid: parsed.fid,
-            httpCookie: dl.cookie, httpReferrer: dl.referrer, httpUserAgent: dl.userAgent
+            httpCookie: dl.cookie, httpReferrer: dl.referrer, httpUserAgent: dl.userAgent,
+            subFid: dl.subFid, subName: dl.subName
         )
         res.currentP = hitPage
         appliedRemoteLinkFor = dl.fileId

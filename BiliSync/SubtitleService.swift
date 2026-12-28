@@ -1,9 +1,10 @@
 import Foundation
 
 /**
- * 字幕：读取 B 站字幕轨（CC / AI 字幕）并在播放器内用 SwiftUI 叠加渲染。
- * 采用与主流播放器一致的成熟方案：字幕列表来自 player/v2 接口，body 为带 from/to 的 JSON 时间轴，
- * 由本机按当前播放进度匹配渲染（不依赖 VLC 字幕轨，在 iDroid / 真机上表现一致）。
+ * 字幕：三类来源统一到同一个面板与叠加渲染链路
+ * 1) B 站 CC / AI 字幕（player/v2 接口，JSON 时间轴）
+ * 2) 夸克同目录匹配到的外挂字幕（SRT / ASS / VTT，下载后本地解析）
+ * 3) 视频文件内嵌字幕轨（由 VLC 枚举并原生渲染，选中时隐藏本地叠加层）
  */
 final class SubtitleStore: ObservableObject {
     static let shared = SubtitleStore()
@@ -12,7 +13,11 @@ final class SubtitleStore: ObservableObject {
     @Published var selectedLan: String = UserDefaults.standard.string(forKey: "bilisync_subtitle_lan") ?? ""
     @Published var loading: Bool = false
     @Published var statusText: String = ""
+    @Published var embeddedTracks: [EmbeddedSubtitle] = []
 
+    private(set) var extFid: String = ""
+    private(set) var extName: String = ""
+    private var extCues: [SubtitleCue] = []
     private var currentKey: String = ""
     private var cueCache: [String: [SubtitleCue]] = [:]
     private let prefKey = "bilisync_subtitle_lan"
@@ -24,16 +29,36 @@ final class SubtitleStore: ObservableObject {
         tracks = []
         cues = []
         statusText = ""
+        embeddedTracks = []
+        extFid = ""
+        extName = ""
+        extCues = []
+        loading = false
+        if selectedLan == "ext" || selectedLan.hasPrefix("emb:") {
+            selectedLan = ""
+        }
+        PlayerEngine.shared.setEmbeddedSubtitle(nil)
     }
 
-    /// 视频/分P 变化时调用：拉取该视频的字幕轨列表，若已记住语言则自动应用
+    /// 视频/分P 变化时调用：拉取该视频的 B 站 CC/AI 字幕轨，若已记住语言则自动应用
     func load(bvid: String, cid: Int64, cookie: String) {
-        let key = "\(bvid)|\(cid)"
+        let key = "bili|\(bvid)|\(cid)"
         if key == currentKey { return }
         currentKey = key
         tracks = []
         cues = []
+        extFid = ""
+        extName = ""
+        extCues = []
+        embeddedTracks = []
         statusText = ""
+        PlayerEngine.shared.setEmbeddedSubtitle(nil)
+        if selectedLan == "ext" || selectedLan.hasPrefix("emb:") {
+            selectedLan = ""
+        }
+        if selectedLan.isEmpty {
+            selectedLan = UserDefaults.standard.string(forKey: prefKey) ?? ""
+        }
         guard !bvid.isEmpty, cid > 0 else { return }
         loading = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
@@ -56,14 +81,116 @@ final class SubtitleStore: ObservableObject {
         }
     }
 
-    func select(_ lan: String) {
-        selectedLan = lan
-        UserDefaults.standard.set(lan, forKey: prefKey)
-        guard !lan.isEmpty else { cues = []; return }
-        if let t = tracks.first(where: { $0.lan == lan }) { applyTrack(t) } else { cues = [] }
+    /// 夸克片源同目录匹配到的外挂字幕：下载并解析，成功后自动启用
+    func loadExternal(cookie: String, fid: String, name: String) {
+        let key = "ext|\(fid)"
+        if key == currentKey { return }
+        currentKey = key
+        tracks = []
+        cues = []
+        extFid = ""
+        extName = ""
+        extCues = []
+        embeddedTracks = []
+        statusText = ""
+        loading = false
+        selectedLan = ""
+        PlayerEngine.shared.setEmbeddedSubtitle(nil)
+        guard !fid.isEmpty else { return }
+        loading = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var parsed: [SubtitleCue] = []
+            var failMsg = ""
+            do {
+                let text = try QuarkParser.fetchSubtitleText(cookie: cookie, fid: fid)
+                parsed = SubtitleParser.parse(text, hintName: name)
+            } catch {
+                failMsg = error.localizedDescription
+            }
+            DispatchQueue.main.async {
+                guard let self = self, self.currentKey == key else { return }
+                self.loading = false
+                if parsed.isEmpty {
+                    self.extFid = ""
+                    self.extName = ""
+                    self.extCues = []
+                    self.statusText = failMsg.isEmpty ? "外挂字幕为空" : "外挂字幕加载失败：\(failMsg)"
+                    SyncplayClient.sdiag("ext subtitle load failed fid=\(fid) \(failMsg)")
+                } else {
+                    self.extFid = fid
+                    self.extName = name.isEmpty ? fid : name
+                    self.extCues = parsed
+                    self.selectedLan = "ext"
+                    self.cues = parsed
+                    self.statusText = "外挂字幕 · \(parsed.count) 条"
+                    SyncplayClient.sdiag("ext subtitle loaded fid=\(fid) cues=\(parsed.count) name=\(name)")
+                }
+            }
+        }
+    }
+
+    /// PlayerEngine 在文件加载后回报内嵌字幕轨
+    func updateEmbedded(_ list: [EmbeddedSubtitle]) {
+        embeddedTracks = list
+        if selectedLan.hasPrefix("emb:") {
+            let idx = Int(selectedLan.dropFirst(4)) ?? -1
+            if !list.contains(where: { $0.id == idx }) {
+                selectedLan = ""
+                PlayerEngine.shared.setEmbeddedSubtitle(nil)
+            }
+        }
+    }
+
+    /// 字幕面板条目：B 站轨 + 网盘外挂 + 内嵌
+    struct Entry: Identifiable {
+        let id: String
+        let title: String
+        let detail: String
+    }
+
+    func entries() -> [Entry] {
+        var out: [Entry] = []
+        for t in tracks {
+            out.append(Entry(id: t.lan, title: t.lanDoc, detail: t.lan))
+        }
+        if !extFid.isEmpty {
+            var nm = extName
+            for ext in [".srt", ".ass", ".ssa", ".vtt"] where nm.lowercased().hasSuffix(ext) {
+                nm = String(nm.dropLast(ext.count))
+                break
+            }
+            if nm.count > 24 { nm = String(nm.prefix(24)) + "…" }
+            out.append(Entry(id: "ext", title: "网盘外挂 · \(nm)", detail: "夸克同目录"))
+        }
+        for e in embeddedTracks {
+            out.append(Entry(id: "emb:\(e.id)", title: "内嵌 · \(e.name)", detail: "视频自带"))
+        }
+        return out
+    }
+
+    func select(_ key: String) {
+        selectedLan = key
+        // 只持久化 B 站语言偏好；网盘外挂/内嵌为片源级临时选择，不覆盖偏好
+        if key != "ext" && !key.hasPrefix("emb:") {
+            UserDefaults.standard.set(key, forKey: prefKey)
+        }
+        if key.hasPrefix("emb:") {
+            let idx = Int(key.dropFirst(4)) ?? -1
+            cues = []
+            PlayerEngine.shared.setEmbeddedSubtitle(idx >= 0 ? idx : nil)
+            return
+        }
+        PlayerEngine.shared.setEmbeddedSubtitle(nil)
+        if key.isEmpty { cues = []; return }
+        if key == "ext" {
+            cues = extCues
+            return
+        }
+        if let t = tracks.first(where: { $0.lan == key }) { applyTrack(t) } else { cues = [] }
     }
 
     private func applyTrack(_ t: SubtitleTrack) {
+        PlayerEngine.shared.setEmbeddedSubtitle(nil)
         if let cached = cueCache[t.url] { cues = cached; return }
         let url = t.url
         loading = true

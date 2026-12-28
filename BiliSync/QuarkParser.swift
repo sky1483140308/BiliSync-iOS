@@ -12,6 +12,7 @@ enum QuarkParser {
     static let referer = "https://pan.quark.cn/"
     private static let base = "https://drive-pc.quark.cn/1/clouddrive/file"
     private static let videoExts = Set(["mp4", "mkv", "avi", "mov", "flv", "webm", "m4v", "ts", "wmv", "rmvb", "mpg", "mpeg"])
+    private static let subExts = Set(["srt", "ass", "ssa", "vtt"])
 
     struct QuarkFile {
         var fid: String
@@ -25,6 +26,94 @@ enum QuarkParser {
             let ext = (name as NSString).pathExtension.lowercased()
             return category.lowercased() == "video" || videoExts.contains(ext)
         }
+        var isSubtitle: Bool {
+            if isDir { return false }
+            return subExts.contains((name as NSString).pathExtension.lowercased())
+        }
+    }
+
+    // MARK: - 同目录外挂字幕匹配
+
+    /// 同目录字幕匹配：同集号（S01E03）优先，其次同名片源/前缀包含，最后单视频单字幕兜底。
+    /// 返回按匹配度与中文优先排序的候选列表。
+    static func matchSubtitles(videoName: String, files: [QuarkFile]) -> [QuarkFile] {
+        let subs = files.filter { $0.isSubtitle }
+        if subs.isEmpty { return [] }
+        let vBase = (videoName as NSString).deletingPathExtension
+        let vEp = episodeKey(videoName)
+        let vNorm = normName(vBase)
+        func score(_ s: QuarkFile) -> Int {
+            let sBase = (s.name as NSString).deletingPathExtension
+            if sBase.lowercased() == vBase.lowercased() { return 100 }
+            if let a = vEp, let b = episodeKey(s.name), a == b { return 90 }
+            let sNorm = normName(sBase)
+            if !vNorm.isEmpty, !sNorm.isEmpty, min(vNorm.count, sNorm.count) >= 4,
+               sNorm.hasPrefix(vNorm) || vNorm.hasPrefix(sNorm) { return 70 }
+            return 0
+        }
+        let scored = subs.map { ($0, score($0)) }.filter { $0.1 > 0 }
+        if scored.isEmpty {
+            let vids = files.filter { $0.isVideo }.count
+            if vids == 1 && subs.count == 1 { return subs }
+            return []
+        }
+        let sorted = scored.sorted { a, b in
+            if a.1 != b.1 { return a.1 > b.1 }
+            let ra = chineseRank(a.0.name), rb = chineseRank(b.0.name)
+            if ra != rb { return ra < rb }
+            return a.0.name < b.0.name
+        }
+        return sorted.map { $0.0 }
+    }
+
+    private static func episodeKey(_ name: String) -> String? {
+        if let m = regexFirst(#"(?i)s(\d{1,2})[ ._-]*e(\d{1,3})"#, name),
+           let s = Int(m[1]), let e = Int(m[2]) {
+            return String(format: "s%02de%03d", s, e)
+        }
+        if let m = regexFirst(#"第\s*(\d{1,3})\s*[集话期]"#, name), let e = Int(m[1]) {
+            return String(format: "e%03d", e)
+        }
+        if let m = regexFirst(#"(?i)(?:^|[^a-z0-9])ep?(\d{1,3})(?:[^a-z0-9]|$)"#, name), let e = Int(m[1]) {
+            return String(format: "e%03d", e)
+        }
+        return nil
+    }
+
+    private static func regexFirst(_ pattern: String, _ text: String) -> [String]? {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let ns = text as NSString
+        guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        var out: [String] = []
+        for i in 0..<m.numberOfRanges {
+            let r = m.range(at: i)
+            out.append(r.location == NSNotFound ? "" : ns.substring(with: r))
+        }
+        return out
+    }
+
+    private static func normName(_ s: String) -> String {
+        return String(s.lowercased().unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) })
+    }
+
+    private static func chineseRank(_ name: String) -> Int {
+        let l = name.lowercased()
+        if l.contains("zh") || l.contains("chi") || l.contains("chs") || l.contains("cht") ||
+            name.contains("中") || name.contains("简") || name.contains("繁") { return 0 }
+        return 1
+    }
+
+    /// 取夸克网盘内某个文本字幕文件内容：download 接口拿直链后带 Cookie 下载，按字节自动识别编码
+    static func fetchSubtitleText(cookie: String, fid: String) throws -> String {
+        let effective = cleanCookie(cookie).isEmpty ? cleanCookie(LocalStore.shared.quarkCookie) : cleanCookie(cookie)
+        let ck = effective
+        if ck.isEmpty { throw NSError(domain: "Quark", code: 1, userInfo: [NSLocalizedDescriptionKey: "缺少夸克 Cookie，无法下载外挂字幕"]) }
+        let dl = try downloadRaw(ck, fid: fid)
+        let r = Net.request(dl, headers: baseHeaders(ck), timeout: 25)
+        guard r.ok, !r.data.isEmpty else {
+            throw NSError(domain: "Quark", code: 7, userInfo: [NSLocalizedDescriptionKey: "下载外挂字幕失败 HTTP \(r.code)"])
+        }
+        return SubtitleParser.decode(r.data)
     }
 
     struct FolderResult {

@@ -29,6 +29,9 @@ struct BiliResult: Codable, Equatable {
     var httpCookie: String = ""
     var httpReferrer: String = ""
     var httpUserAgent: String = ""
+    /// 夸克同目录匹配到的外挂字幕（fid / 原始文件名），为空表示没有
+    var subFid: String = ""
+    var subName: String = ""
 
     var isQuark: Bool { sourceKind == "quark" }
     var displayTitle: String { title }
@@ -82,10 +85,14 @@ struct DirectLink: Codable {
     var sourceKind: String = "bili"
     /// 完整分P列表：跟随直链的成员无需再请求 view 接口也能看到全部分P/定位当前P
     var pages: [BiliPage]? = nil
+    /// 夸克同目录匹配到的外挂字幕（fid / 文件名）
+    var subFid: String = ""
+    var subName: String = ""
 
     enum CodingKeys: String, CodingKey {
         case fileId, videoUrl, audioUrl, playUrl, isDash, quality, durationSec
         case title, sentAt, cookie, referrer, userAgent, sourceKind, pages
+        case subFid, subName
     }
 
     static let ttlMs: Int64 = 20 * 60 * 1000
@@ -116,6 +123,8 @@ extension DirectLink {
         userAgent = try c.decodeIfPresent(String.self, forKey: .userAgent) ?? ""
         sourceKind = try c.decodeIfPresent(String.self, forKey: .sourceKind) ?? "bili"
         pages = try c.decodeIfPresent([BiliPage].self, forKey: .pages)
+        subFid = try c.decodeIfPresent(String.self, forKey: .subFid) ?? ""
+        subName = try c.decodeIfPresent(String.self, forKey: .subName) ?? ""
     }
 }
 
@@ -271,4 +280,10 @@ struct SubtitleCue: Codable, Equatable {
     var from: Double
     var to: Double
     var content: String
+}
+
+/// 视频文件内嵌字幕轨（由 VLC 枚举，选择后交 VLC 原生渲染）
+struct EmbeddedSubtitle: Equatable, Identifiable {
+    var id: Int
+    var name: String
 }

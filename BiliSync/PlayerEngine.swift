@@ -63,6 +63,8 @@ final class PlayerEngine: NSObject {
     private var pendingSeek: Double?
     private var intendedPaused = false
     private var stateObs: NSObjectProtocol?
+    /// 内嵌字幕轨已枚举的播放代次（避免每次 playing 回调重复枚举）
+    private var embeddedReportedGen: Int = -1
     // 本地拖动进度：记录目标与开始时间，seek 生效前不把旧位置回调给 UI/同步层（否则进度条被 tick 拉回=「拖动没反应」）
     private var seekTargetPos: Double?
     private var seekStartedAt = Date.distantPast
@@ -484,6 +486,50 @@ final class PlayerEngine: NSObject {
 
     func setSpeed(_ speed: Float) { player.rate = speed }
 
+    // MARK: - 内嵌字幕轨（VLC 原生渲染，选中时 SubtitleStore 隐藏本地叠加层）
+
+    private func readObjc(_ name: String) -> Any? {
+        let sel = NSSelectorFromString(name)
+        guard player.responds(to: sel), let u = player.perform(sel) else { return nil }
+        return u.takeUnretainedValue()
+    }
+
+    /// 切换 VLC 内嵌字幕轨；nil 关闭所有内嵌字幕（避免与本地叠加字幕重复）
+    func setEmbeddedSubtitle(index: Int?) {
+        let setter = NSSelectorFromString("setCurrentVideoSubTitleIndex:")
+        guard player.responds(to: setter) else { return }
+        let target = index ?? -1
+        player.setValue(NSNumber(value: target), forKey: "currentVideoSubTitleIndex")
+        diag("set embedded subtitle index=\(target)", force: true)
+    }
+
+    private func reportEmbeddedSubtitles() {
+        var names: [String] = []
+        var indexes: [Int] = []
+        if let arr = readObjc("videoSubTitlesNames") as? NSArray {
+            names = arr.compactMap { $0 as? String }
+        }
+        if let arr = readObjc("videoSubTitlesIndexes") as? NSArray {
+            indexes = arr.compactMap { ($0 as? NSNumber)?.intValue }
+        }
+        var list: [EmbeddedSubtitle] = []
+        for (i, n) in names.enumerated() {
+            let idx = i < indexes.count ? indexes[i] : i
+            if idx < 0 { continue }
+            let trimmed = n.trimmingCharacters(in: .whitespacesAndNewlines)
+            if trimmed.isEmpty || trimmed.lowercased() == "disable" || trimmed == "关闭" { continue }
+            list.append(EmbeddedSubtitle(id: idx, name: trimmed))
+        }
+        SubtitleStore.shared.updateEmbedded(list)
+        let lan = SubtitleStore.shared.selectedLan
+        if lan.hasPrefix("emb:"), let idx = Int(lan.dropFirst(4)), list.contains(where: { $0.id == idx }) {
+            setEmbeddedSubtitle(index: idx)
+        } else {
+            setEmbeddedSubtitle(index: nil)
+        }
+        diag("embedded subtitle tracks=\(list.map { "\($0.id):\($0.name)" }.joined(separator: ","))", force: true)
+    }
+
     var position: Double { Double(player.time.intValue) / 1000.0 }
     var duration: Double { Double(player.media?.length.intValue ?? 0) / 1000.0 }
     var isPlaying: Bool { player.isPlaying }
@@ -510,6 +556,20 @@ final class PlayerEngine: NSObject {
             hasStarted = true
             watchdog?.cancel(); watchdog = nil
             applyPendingSeekIfNeeded()
+            // 首次进入 playing 后枚举内嵌字幕轨；先立即关闭 VLC 自动内嵌，避免与本地叠加字幕同时出现
+            if embeddedReportedGen != playGeneration {
+                embeddedReportedGen = playGeneration
+                let gen = playGeneration
+                setEmbeddedSubtitle(index: nil)
+                for delay in [0.4, 1.5] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                        guard let self = self, self.playGeneration == gen, !self.suspended else { return }
+                        if self.player.state == .playing || self.player.state == .paused {
+                            self.reportEmbeddedSubtitles()
+                        }
+                    }
+                }
+            }
             if intendedPaused && lastSpec?.paused == true {
                 player.pause()
                 return

@@ -786,9 +786,10 @@ struct PlayerView: View {
         }
     }
 
-    /// 字幕选择：底部向上弹出的列表（关闭 / 各字幕轨），选中即时生效
+    /// 字幕选择：底部向上弹出的列表（关闭 / B 站 CC·AI / 网盘外挂 / 内嵌字幕），选中即时生效
     private func subtitlePanel(size: CGSize, safeTop: CGFloat) -> some View {
         let maxH = min(size.height * 0.62, 420)
+        let entries = subtitles.entries()
         return ZStack(alignment: .bottom) {
             Color.black.opacity(0.35).ignoresSafeArea()
                 .onTapGesture { closeSubtitles() }
@@ -796,7 +797,7 @@ struct PlayerView: View {
                 HStack {
                     Text("字幕").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
                     Spacer()
-                    Text(subtitles.loading ? "加载中…" : (subtitles.tracks.isEmpty ? "暂无字幕" : "\(subtitles.tracks.count) 条"))
+                    Text(subtitles.loading ? "加载中…" : (entries.isEmpty ? "暂无字幕" : "\(entries.count) 条"))
                         .font(.system(size: 12)).foregroundColor(Theme.text3)
                 }
                 .padding(.horizontal, 18).padding(.vertical, 13)
@@ -807,14 +808,14 @@ struct PlayerView: View {
                             subtitles.select("")
                             closeSubtitles()
                         }
-                        ForEach(subtitles.tracks, id: \.lan) { t in
-                            subtitleRow(title: t.lanDoc, selected: subtitles.selectedLan == t.lan, sub: t.lan) {
-                                subtitles.select(t.lan)
+                        ForEach(entries) { e in
+                            subtitleRow(title: e.title, selected: subtitles.selectedLan == e.id, sub: e.detail) {
+                                subtitles.select(e.id)
                                 closeSubtitles()
                             }
                         }
-                        if !subtitles.loading, subtitles.tracks.isEmpty {
-                            Text("该视频没有可用字幕（需登录且视频自带 CC / AI 字幕）")
+                        if !subtitles.loading, entries.isEmpty {
+                            Text("该视频没有可用字幕（B 站 CC / 网盘同目录外挂 / 视频内嵌字幕）")
                                 .font(.system(size: 12)).foregroundColor(Theme.text3)
                                 .frame(maxWidth: .infinity).padding(.vertical, 18)
                         }
@@ -1088,8 +1089,16 @@ struct PlayerView: View {
 
     /// 字幕列表随片源/分P切换重新加载
     private func reloadSubtitles() {
-        guard let r = state.result, !r.isQuark else {
+        guard let r = state.result else {
             SubtitleStore.shared.clear()
+            return
+        }
+        if r.isQuark {
+            if !r.subFid.isEmpty {
+                SubtitleStore.shared.loadExternal(cookie: r.httpCookie, fid: r.subFid, name: r.subName)
+            } else {
+                SubtitleStore.shared.clear()
+            }
             return
         }
         SubtitleStore.shared.load(bvid: r.bvid, cid: r.cid, cookie: state.biliCookie)
