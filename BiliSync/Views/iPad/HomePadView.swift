@@ -1,0 +1,750 @@
+import SwiftUI
+
+/**
+ * iPad 首页（定稿 §3）
+ * - 顶部文字导航：放映 / 片源库 / 我的（替代 iPhone 底部双 Tab）
+ * - 放映 Tab：Hero 双卡（开一场放映 + 粘贴码 | 吉祥物插画）+ 历史房间货架 + 继续观看(历史片源)海报墙
+ * - 不强调房间：房码只出现在货架元信息行；无房间动态流
+ * - 竖屏 iPad / 分屏窄窗口由 BiliSyncApp 分流回 HomeView（compact 版式）
+ * - 业务动作与 HomeView 保持同一实现路径（sync.connect / publish / LocalStore），仅容器不同
+ */
+struct HomePadView: View {
+    @ObservedObject var state = AppState.shared
+    @ObservedObject var sync = SyncController.shared
+    @State private var tab = 0
+    @State private var roomCode = ""
+    @State private var urlText = ""
+    @State private var showCreate = false
+    @State private var showQuark = false
+    @State private var showChat = false
+    @State private var showLogin = false
+    @State private var showServer = false
+    @State private var showNickname = false
+    @State private var showInviteLink = false
+    @State private var showSettings = false
+    @State private var showOwnerExitConfirm = false
+    @State private var parsing = false
+    @State private var rooms: [LocalStore.RoomEntry] = LocalStore.shared.rooms()
+    @State private var joined: [LocalStore.JoinedRoom] = LocalStore.shared.joinedRooms()
+    @State private var history: [LocalStore.HistoryEntry] = LocalStore.shared.history()
+    @FocusState private var focusedField: Field?
+    enum Field: Hashable { case roomCode, urlText }
+
+    var body: some View {
+        ZStack {
+            Theme.bg.ignoresSafeArea()
+            VStack(spacing: 0) {
+                topNav
+                Divider().overlay(Theme.surface3)
+                Group {
+                    if tab == 0 { fangYingPage }
+                    else if tab == 1 { sourcesPage }
+                    else { minePage }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: $showCreate) { CreateRoomSheet(onCreate: { room, url, quark in
+            showCreate = false
+            handleCreate(room: room, url: url, quark: quark)
+        }) }
+        .sheet(isPresented: $showQuark) { QuarkBrowserSheet() }
+        .sheet(isPresented: $showChat) { ChatSheet() }
+        .sheet(isPresented: $showLogin) { LoginSheet() }
+        .sheet(isPresented: $showServer) { ServerSheet() }
+        .sheet(isPresented: $showNickname) { NicknameSheet() }
+        .sheet(isPresented: $showInviteLink) { InviteLinkSheet() }
+        .sheet(isPresented: $showSettings) { MoreSettingsSheet() }
+        .alert("解散房间？", isPresented: $showOwnerExitConfirm) {
+            Button("取消", role: .cancel) {}
+            Button("解散房间", role: .destructive) { doLeaveRoom() }
+        } message: {
+            Text("你是房主，退出会立即销毁房间并让所有成员退出，之后无法再用该房间码重建。")
+        }
+        .onAppear {
+            state.reloadLocalSettings()
+            state.reloadAccount()
+            sync.resumePendingDestroyTimers()
+            reloadLocal()
+        }
+        .onChange(of: state.showingPlayer) { showing in
+            if showing { focusedField = nil; BiliSyncApp.dismissKeyboard() }
+            if !showing { reloadLocal() }
+        }
+        .onChange(of: state.currentRoom) { _ in reloadLocal() }
+        .onReceive(NotificationCenter.default.publisher(for: .bilisyncRoomChanged)) { _ in reloadLocal() }
+        .onReceive(NotificationCenter.default.publisher(for: .bilisyncOpenJoin)) { note in
+            if let q = note.object as? [String: String], let room = q["room"], !room.isEmpty {
+                roomCode = room
+                handleInvite(room: room, bvid: q["bvid"], page: Int(q["page"] ?? "1") ?? 1)
+            }
+        }
+    }
+
+    private func reloadLocal() {
+        rooms = LocalStore.shared.rooms()
+        joined = LocalStore.shared.joinedRooms()
+        history = LocalStore.shared.history()
+    }
+
+    // MARK: - 顶部导航
+
+    private var topNav: some View {
+        HStack(spacing: 28) {
+            navTab(0, title: "放映")
+            navTab(1, title: "片源库")
+            navTab(2, title: "我的")
+            Spacer()
+            if !state.currentRoom.isEmpty {
+                HStack(spacing: 6) {
+                    Circle().fill(state.connected ? Theme.success : Theme.warning).frame(width: 7, height: 7)
+                    Text("房间 \(state.currentRoom)").font(.system(size: 12)).foregroundColor(Theme.text2)
+                }
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .background(Theme.surface2).cornerRadius(16)
+            }
+            if !state.users.isEmpty {
+                Button { showChat = true } label: {
+                    HStack(spacing: 4) {
+                        // 成员头像排（最多 4 个 + 计数）
+                        ForEach(state.users.prefix(4), id: \.self) { u in
+                            Text(String(u.prefix(1))).font(.system(size: 11, weight: .semibold))
+                                .foregroundColor(u == state.roomOwner ? Theme.onPrimary : Theme.text1)
+                                .frame(width: 26, height: 26)
+                                .background(u == state.roomOwner ? Theme.success.opacity(0.85) : Theme.surface2)
+                                .clipShape(Circle())
+                        }
+                        if state.users.count > 4 {
+                            Text("+\(state.users.count - 4)").font(.system(size: 11)).foregroundColor(Theme.text3)
+                        }
+                    }
+                }
+                .buttonStyle(.plain)
+            }
+        }
+        .padding(.horizontal, 24).padding(.vertical, 14)
+    }
+
+    private func navTab(_ idx: Int, title: String) -> some View {
+        Button {
+            withAnimation(.easeInOut(duration: 0.15)) { tab = idx }
+        } label: {
+            Text(title)
+                .font(.system(size: tab == idx ? 16 : 14, weight: tab == idx ? .bold : .regular))
+                .foregroundColor(tab == idx ? Theme.text1 : Theme.text3)
+        }
+        .buttonStyle(.plain)
+    }
+
+    // MARK: - 放映 Tab（Hero + 货架）
+
+    private var fangYingPage: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 22) {
+                Text("一起看电影")
+                    .font(.system(size: 30, weight: .heavy))
+                    .foregroundColor(Theme.text1)
+                Text("选一部片，把房间码发给朋友")
+                    .font(.system(size: 13)).foregroundColor(Theme.text2)
+                    .padding(.top, -14).padding(.bottom, 2)
+
+                heroRow
+
+                shelfHeader("历史房间")
+                roomShelf
+
+                shelfHeader("继续观看 · 历史片源")
+                historyShelf
+
+                if state.connected && state.roomListWithoutFile && !state.showingPlayer {
+                    waitingBanner
+                }
+            }
+            .padding(.horizontal, 24).padding(.vertical, 18)
+            .frame(maxWidth: 1180, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .dismissKeyboardOnScroll()
+    }
+
+    private var heroRow: some View {
+        HStack(alignment: .top, spacing: 14) {
+            VStack(spacing: 12) {
+                Button { showCreate = true } label: {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Spacer(minLength: 8)
+                        Text("开一场放映")
+                            .font(.system(size: 24, weight: .heavy)).foregroundColor(Theme.text1)
+                        Text("粘贴 B站链接或从夸克选片 → 自动建房")
+                            .font(.system(size: 12)).foregroundColor(Theme.text2)
+                        Text("＋ 开一场放映")
+                            .font(.system(size: 14, weight: .semibold))
+                            .foregroundColor(Theme.onPrimary)
+                            .padding(.horizontal, 22).padding(.vertical, 11)
+                            .background(Theme.primary).cornerRadius(999)
+                            .padding(.top, 8)
+                        Spacer(minLength: 8)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+                    .padding(.horizontal, 22)
+                    .background(
+                        LinearGradient(colors: [Theme.surface2, Theme.surface],
+                                       startPoint: .topLeading, endPoint: .bottomTrailing)
+                    )
+                    .cornerRadius(16)
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.surface3, lineWidth: 1))
+                }
+                .buttonStyle(.plain)
+
+                // 全宽粘贴框：房间码 / 邀请链接 / B站链接 三合一识别（applyInviteText）
+                HStack(spacing: 8) {
+                    TextField("🔗 粘贴房间码 / 邀请链接 / B站链接", text: $roomCode)
+                        .foregroundColor(Theme.text1).font(.system(size: 14))
+                        .focused($focusedField, equals: .roomCode)
+                        .disableAutocorrection(true)
+                        .onSubmit { focusedField = nil; applyInviteText(roomCode) }
+                    Button("加入") { focusedField = nil; applyInviteText(roomCode) }
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundColor(roomCode.isEmpty ? Theme.text3 : Theme.text1)
+                        .padding(.horizontal, 20).padding(.vertical, 10)
+                        .background(Theme.surface2).cornerRadius(999)
+                        .disabled(roomCode.isEmpty)
+                }
+                .padding(.horizontal, 18).padding(.vertical, 8)
+                .background(Theme.surface2).cornerRadius(14)
+                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.surface3, lineWidth: 1))
+            }
+
+            // 吉祥物卡：暖橘猫咪喝咖啡（黑底界面唯一暖色块 / 空状态视觉）
+            Image("MascotCoffee")
+                .resizable().aspectRatio(contentMode: .fill)
+                .frame(width: 340, height: 212)
+                .clipShape(RoundedRectangle(cornerRadius: 16))
+                .frame(maxWidth: .infinity, alignment: .trailing)
+        }
+    }
+
+    private func shelfHeader(_ title: String) -> some View {
+        Text(title).font(.system(size: 17, weight: .bold)).foregroundColor(Theme.text1)
+    }
+
+    /// 历史房间货架：「我的房间 + 历史加入」合并去重，销毁房间不展示，房码退居元信息行
+    private var roomShelf: some View {
+        let merged = mergeRoomShelves()
+        return ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 14) {
+                ForEach(merged, id: \.code) { entry in
+                    roomCard(entry)
+                }
+                newRoomCard
+            }
+        }
+    }
+
+    private struct RoomShelfEntry {
+        let code: String
+        let title: String
+        let bvid: String
+    }
+
+    private func mergeRoomShelves() -> [RoomShelfEntry] {
+        var out: [RoomShelfEntry] = []
+        var seen = Set<String>()
+        for r in rooms {
+            let code = LocalStore.normRoom(r.code)
+            guard !seen.contains(code), !LocalStore.shared.isRoomDestroyed(code) else { continue }
+            seen.insert(code)
+            out.append(RoomShelfEntry(code: code, title: r.title.isEmpty ? "房间 \(code)" : r.title, bvid: r.bvid))
+        }
+        for j in joined {
+            let code = LocalStore.normRoom(j.code)
+            guard !seen.contains(code), !LocalStore.shared.isRoomDestroyed(code) else { continue }
+            seen.insert(code)
+            out.append(RoomShelfEntry(code: code, title: j.title.isEmpty ? "房间 \(code)" : j.title, bvid: ""))
+        }
+        return out
+    }
+
+    private func roomCard(_ e: RoomShelfEntry) -> some View {
+        Button {
+            focusedField = nil
+            BiliSyncApp.dismissKeyboard()
+            enterRoomByCode(code: e.code, savedBvid: e.bvid)
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12)
+                        .fill(Theme.surface2)
+                    Text(e.title)
+                        .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text3)
+                        .lineLimit(1).padding(.horizontal, 10)
+                }
+                .frame(width: 216, height: 122)
+                .overlay(alignment: .topLeading) {
+                    if state.currentRoom == e.code {
+                        Text(state.connected ? "放映中" : "已加入")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundColor(Theme.onPrimary)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(Theme.success).cornerRadius(10)
+                            .padding(8)
+                    }
+                }
+                Text(e.title).font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1).lineLimit(1)
+                Text("房码 \(e.code)")
+                    .font(.system(size: 10.5)).foregroundColor(Theme.text3)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var newRoomCard: some View {
+        Button { showCreate = true } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Theme.surface3, style: StrokeStyle(lineWidth: 1.2, dash: [5]))
+                        .background(Theme.surface2.clipShape(RoundedRectangle(cornerRadius: 12)))
+                    Text("＋ 新建").font(.system(size: 13)).foregroundColor(Theme.text3)
+                }
+                .frame(width: 216, height: 122)
+                Text("新房间").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
+                Text("创建并发布片源").font(.system(size: 10.5)).foregroundColor(Theme.text3)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 继续观看：历史片源 2:3 海报墙（数据源 LocalStore.history()，点海报重播，行为同 iPhone 版）
+    private var historyShelf: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 14) {
+                ForEach(history.prefix(12), id: \.bvid) { h in
+                    posterCard(h)
+                }
+                parseCard
+            }
+        }
+    }
+
+    private func posterCard(_ h: LocalStore.HistoryEntry) -> some View {
+        var coverStr = h.cover
+        if coverStr.hasPrefix("//") { coverStr = "https:" + coverStr }
+        return Button {
+            focusedField = nil
+            BiliSyncApp.dismissKeyboard()
+            urlText = h.bvid
+            parseAndPlay()
+        } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack(alignment: .bottom) {
+                    AsyncImage(url: URL(string: coverStr)) { phase in
+                        switch phase {
+                        case .success(let img):
+                            img.resizable().aspectRatio(contentMode: .fill)
+                        default:
+                            LinearGradient(colors: [Theme.surface2, Theme.surface],
+                                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                        }
+                    }
+                    .frame(width: 132, height: 198)
+                    .clipped()
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(h.title)
+                            .font(.system(size: 11, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                        Text(h.owner)
+                            .font(.system(size: 10)).foregroundColor(.white.opacity(0.75)).lineLimit(1)
+                    }
+                    .padding(.horizontal, 8).padding(.bottom, 10)
+                    .frame(width: 132, alignment: .bottomLeading)
+                    .background(LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .center, endPoint: .bottom))
+                }
+                .clipShape(RoundedRectangle(cornerRadius: 12))
+                Text(h.durationSec > 0 ? fmtTime(Double(h.durationSec)) : "B站")
+                    .font(.system(size: 10.5)).foregroundColor(Theme.text3)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var parseCard: some View {
+        Button { withAnimation(.easeInOut(duration: 0.15)) { tab = 1 } } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 12)
+                        .stroke(Theme.surface3, style: StrokeStyle(lineWidth: 1.2, dash: [5]))
+                        .background(Theme.surface2.clipShape(RoundedRectangle(cornerRadius: 12)))
+                    Text("＋ 粘贴 B站\n链接解析").font(.system(size: 12)).foregroundColor(Theme.text3)
+                        .multilineTextAlignment(.center)
+                }
+                .frame(width: 132, height: 198)
+                Text("解析新片源").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.text1)
+                Text("B站 / 夸克网盘").font(.system(size: 10.5)).foregroundColor(Theme.text3)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+
+    private var waitingBanner: some View {
+        HStack(spacing: 10) {
+            ProgressView().tint(Theme.accent)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("已加入房间 \(state.currentRoom)，等待房主发布片源…")
+                    .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text1)
+                Text("房主在「＋开一场放映」或播放页「换源」选片后，本机会自动打开播放器")
+                    .font(.system(size: 11)).foregroundColor(Theme.text3)
+            }
+            Spacer()
+        }
+        .padding(14).background(Theme.surface2).cornerRadius(14)
+    }
+
+    // MARK: - 片源库 Tab
+
+    private var sourcesPage: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 20) {
+                Text("片源库").font(.system(size: 30, weight: .heavy)).foregroundColor(Theme.text1)
+
+                HStack(alignment: .top, spacing: 14) {
+                    // B站解析 + 账号 + 夸克（左列）
+                    VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("解析播放").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
+                            TextField("粘贴 B站链接 / BV 号 / 分享文案", text: $urlText)
+                                .foregroundColor(Theme.text1).font(.system(size: 14))
+                                .focused($focusedField, equals: .urlText)
+                                .disableAutocorrection(true)
+                                .onSubmit { focusedField = nil; parseAndPlay() }
+                                .padding(12).background(Theme.surface2).cornerRadius(12)
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.surface3, lineWidth: 1))
+                            Button {
+                                focusedField = nil
+                                parseAndPlay()
+                            } label: {
+                                Text(parsing ? "解析中…" : "解析播放")
+                                    .font(.system(size: 14, weight: .semibold))
+                                    .foregroundColor(parsing || urlText.isEmpty ? Theme.text3 : Theme.onPrimary)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                                    .background(parsing || urlText.isEmpty ? Theme.surface2 : Theme.primary)
+                                    .cornerRadius(12)
+                            }
+                            .disabled(parsing || urlText.isEmpty)
+                            Text("登录后可解锁 1080P / 大会员 4K")
+                                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                        }
+                        .padding(16).background(Theme.surface).cornerRadius(16)
+                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.surface3, lineWidth: 1))
+
+                        Button { showLogin = true } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text(state.isLoggedIn ? state.uname : "未登录")
+                                        .font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
+                                    Text(state.isLoggedIn ? (state.vipLabel.isEmpty ? "已登录" : "\(state.vipLabel) · 已解锁 1080P+/4K") : "扫码登录可解锁 1080P")
+                                        .font(.system(size: 11)).foregroundColor(Theme.text3)
+                                }
+                                Spacer()
+                                Text("›").foregroundColor(Theme.text3)
+                            }
+                            .padding(14).background(Theme.surface).cornerRadius(14)
+                        }
+                        .buttonStyle(.plain)
+
+                        Button { showQuark = true } label: {
+                            HStack {
+                                VStack(alignment: .leading, spacing: 3) {
+                                    Text("夸克网盘 · 我的网盘").font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
+                                    Text(state.quarkCookie.isEmpty ? "填 Cookie 浏览我的网盘 · 会员满速" : "已填 Cookie · 会员满速取直链")
+                                        .font(.system(size: 11)).foregroundColor(Theme.text3)
+                                }
+                                Spacer()
+                                Text("›").foregroundColor(Theme.text3)
+                            }
+                            .padding(14).background(Theme.surface).cornerRadius(14)
+                        }
+                        .buttonStyle(.plain)
+                    }
+                    .frame(width: 380)
+
+                    // 全部历史海报墙（右列）
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("全部播放历史").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
+                        if history.isEmpty {
+                            Text("暂无历史 · 解析一部片开始").font(.system(size: 13)).foregroundColor(Theme.text3)
+                                .padding(.vertical, 30)
+                        } else {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 14)], spacing: 16) {
+                                ForEach(history, id: \.bvid) { h in
+                                    posterCard(h)
+                                }
+                            }
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+            }
+            .padding(.horizontal, 24).padding(.vertical, 18)
+            .frame(maxWidth: 1180, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .dismissKeyboardOnScroll()
+    }
+
+    // MARK: - 我的 Tab
+
+    private var minePage: some View {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("我的").font(.system(size: 30, weight: .heavy)).foregroundColor(Theme.text1)
+
+                // 当前房间状态（iPad 上房间信息收敛在此处，不在首页强调）
+                if !state.currentRoom.isEmpty {
+                    VStack(spacing: 10) {
+                        HStack {
+                            Circle().fill(state.connected ? Theme.success : Theme.warning).frame(width: 8, height: 8)
+                            Text("房间 \(state.currentRoom) · \(state.syncStatus)")
+                                .font(.system(size: 13)).foregroundColor(Theme.text2)
+                            Spacer()
+                            Button(sync.isOwner ? "解散房间" : "退出") {
+                                if sync.isOwner && state.ownerExitConfirm {
+                                    showOwnerExitConfirm = true
+                                } else {
+                                    doLeaveRoom()
+                                }
+                            }
+                            .font(.system(size: 13, weight: .semibold)).foregroundColor(.red)
+                        }
+                        if !state.users.isEmpty {
+                            HStack(spacing: 6) {
+                                ForEach(state.users, id: \.self) { u in
+                                    Text(u).font(.system(size: 12)).foregroundColor(Theme.text1)
+                                        .padding(.horizontal, 10).padding(.vertical, 5)
+                                        .background(Theme.surface2).cornerRadius(12)
+                                }
+                                Spacer()
+                            }
+                        }
+                    }
+                    .padding(16).background(Theme.surface).cornerRadius(14)
+                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.surface3, lineWidth: 1))
+                }
+
+                VStack(spacing: 2) {
+                    SettingRow(title: "昵称", subtitle: state.nickname.isEmpty ? "点击设置房间内显示的名字" : "当前：\(state.nickname)") { showNickname = true }
+                    SettingRow(title: "同步服务器", subtitle: "\(state.syncHost):\(LocalStore.syncPort)（\(state.syncHost == LocalStore.defaultSyncHost ? "公共" : "自建")）· 点击修改") { showServer = true }
+                    SettingRow(title: "房主代取链下发", subtitle: state.shareDirectLink ? "开（成员免各自解析 · 点击切换）" : "关（成员各自解析 · 点击切换）", chevron: false) {
+                        state.shareDirectLink.toggle()
+                        LocalStore.shared.setShareDirectLink(state.shareDirectLink)
+                        state.toast(state.shareDirectLink ? "已开启房主代取链下发" : "已关闭，成员各自解析")
+                    }
+                    SettingRow(title: "房主退出二次确认", subtitle: state.ownerExitConfirm ? "开（退出会解散房间并踢出成员，防误触）" : "关（房主退出直接解散房间）", chevron: false) {
+                        state.ownerExitConfirm.toggle()
+                        LocalStore.shared.setOwnerExitConfirm(state.ownerExitConfirm)
+                        state.toast(state.ownerExitConfirm ? "已开启房主退出二次确认" : "已关闭房主退出二次确认")
+                    }
+                    SettingRow(title: "夸克网盘", subtitle: state.quarkCookie.isEmpty ? "填 Cookie 浏览我的网盘 · 会员满速" : "已填 Cookie · 点击浏览我的网盘 · 会员满速") { showQuark = true }
+                    SettingRow(title: "更多设置", subtitle: "画质 / 解码 / 弹幕 / 账号") { showSettings = true }
+                }
+                .padding(.horizontal, 4)
+
+                SettingRow(title: "邀请链接", subtitle: "生成 bilisync:// 邀请链接发给朋友") { showInviteLink = true }
+                SettingRow(title: "房间聊天", subtitle: state.currentRoom.isEmpty ? "进房后可在此聊天" : "房间 \(state.currentRoom)") { showChat = true }
+            }
+            .padding(.horizontal, 24).padding(.vertical, 18)
+            .frame(maxWidth: 820, alignment: .leading)
+            .frame(maxWidth: .infinity, alignment: .center)
+        }
+        .dismissKeyboardOnScroll()
+    }
+
+    // MARK: - 业务动作（与 HomeView 同路径：协议层 / 存储层零改动）
+
+    private func doLeaveRoom() {
+        if sync.isOwner {
+            sync.leaveAsOwner()
+        } else {
+            sync.disconnect()
+            state.currentRoom = ""
+            state.roomOwner = ""
+            state.result = nil
+            state.lastPublishedLink = nil
+            state.directLink = nil
+            state.pendingRoomFileId = ""
+            state.waitingForSource = false
+            state.roomListWithoutFile = false
+            state.users = []
+            PlayerEngine.shared.detach()
+            state.showingPlayer = false
+        }
+        reloadLocal()
+    }
+
+    private func enterRoomByCode(code raw: String, savedBvid: String) {
+        BiliSyncApp.dismissKeyboard()
+        let code = LocalStore.normRoom(raw)
+        guard LocalStore.isValidRoomCode(code) else {
+            state.toast("房间码应为 6 位字母或数字")
+            return
+        }
+        if LocalStore.shared.isRoomDestroyed(code) {
+            state.toast("房间 \(code) 已销毁，无法重建")
+            return
+        }
+        roomCode = code
+        LocalStore.shared.addJoinedRoom(code)
+        reloadLocal()
+        sync.connect(room: code)
+        // 进房以房间当前在线片源为准，本机记录仅作空房间回退（与 HomeView 一致）
+        let bvid = savedBvid.isEmpty ? (LocalStore.shared.roomSource(code)?.bvid ?? "") : savedBvid
+        if !bvid.isEmpty, let src = LocalStore.shared.roomSource(code) {
+            sync.setRoomFallback(fileId: src.bvid, posSec: src.posMs > 0 ? Double(src.posMs) / 1000.0 : -1)
+        } else if !savedBvid.isEmpty {
+            sync.setRoomFallback(fileId: savedBvid, posSec: -1)
+        }
+    }
+
+    /// 与 HomeView.applyInviteText 一致：bilisync:// 邀请链接 / B站链接 / 纯房间码 三合一识别
+    private func applyInviteText(_ raw: String) {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        if let range = text.range(of: "bilisync://join?") {
+            let tail = String(text[range.lowerBound...])
+            let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~:/?#[]@!$&'()*+,;=%")
+            var scalars = String.UnicodeScalarView()
+            for sc in tail.unicodeScalars {
+                if allowed.contains(sc) { scalars.append(sc) } else { break }
+            }
+            if let comps = URLComponents(string: String(scalars)), let items = comps.queryItems {
+                var q: [String: String] = [:]
+                for it in items { q[it.name] = it.value ?? "" }
+                let room = q["room"] ?? ""
+                let bvid = q["bvid"] ?? ""
+                let page = Int(q["page"] ?? "1") ?? 1
+                handleInvite(room: room, bvid: bvid.isEmpty ? nil : bvid, page: page)
+                return
+            }
+        }
+        if !BiliParser.extractBvidOrEmpty(text).isEmpty {
+            urlText = text
+            tab = 1
+            parseAndPlay()
+            return
+        }
+        focusedField = nil
+        joinByCodeDirect(code: text)
+    }
+
+    private func joinByCodeDirect(code override: String? = nil) {
+        BiliSyncApp.dismissKeyboard()
+        let code = LocalStore.normRoom(override ?? roomCode)
+        guard !code.isEmpty else { return }
+        guard LocalStore.isValidRoomCode(code) else {
+            state.toast("房间码应为 6 位字母或数字")
+            return
+        }
+        if LocalStore.shared.isRoomDestroyed(code) {
+            state.toast("房间 \(code) 已销毁，无法重建")
+            return
+        }
+        roomCode = code
+        LocalStore.shared.addJoinedRoom(code)
+        reloadLocal()
+        sync.connect(room: code)
+        if let saved = LocalStore.shared.roomSource(code), !saved.bvid.isEmpty {
+            sync.setRoomFallback(fileId: saved.bvid, posSec: saved.posMs > 0 ? Double(saved.posMs) / 1000.0 : -1)
+        }
+    }
+
+    private func handleInvite(room rawRoom: String, bvid: String?, page: Int) {
+        BiliSyncApp.dismissKeyboard()
+        let room = LocalStore.normRoom(rawRoom)
+        guard !room.isEmpty else { return }
+        guard LocalStore.isValidRoomCode(room) else {
+            state.toast("邀请链接里的房间码无效（应为 6 位字母或数字）")
+            return
+        }
+        if LocalStore.shared.isRoomDestroyed(room) {
+            state.toast("房间 \(room) 已销毁，无法重建")
+            return
+        }
+        roomCode = room
+        tab = 0
+        LocalStore.shared.addJoinedRoom(room)
+        reloadLocal()
+        sync.connect(room: room)
+        // 邀请携带 bvid 仅作房间为空时的回退（与 HomeView 一致，避免覆盖房间新片源）
+        if let saved = LocalStore.shared.roomSource(room), !saved.bvid.isEmpty {
+            sync.setRoomFallback(fileId: saved.bvid, posSec: saved.posMs > 0 ? Double(saved.posMs) / 1000.0 : -1)
+        } else if let b = bvid, !b.isEmpty {
+            sync.setRoomFallback(fileId: b, posSec: -1)
+        }
+    }
+
+    private func handleCreate(room: String, url: String, quark: Bool) {
+        roomCode = room
+        if quark {
+            showQuark = true
+            sync.connect(room: room, createAsOwner: true)
+            return
+        }
+        parsing = true
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let res = try BiliParser.parse(url, pageIndex: 1, qn: state.currentQn,
+                                               cookie: state.biliCookie,
+                                               maxAllowedQn: BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip))
+                DispatchQueue.main.async {
+                    parsing = false
+                    sync.connect(room: room, fileId: res.roomFileId, durationSec: Double(res.durationSec), createAsOwner: true)
+                    sync.publish(res)
+                    saveRoom(room, res)
+                }
+            } catch {
+                DispatchQueue.main.async { parsing = false; state.toast("解析失败：\(error.localizedDescription)") }
+            }
+        }
+    }
+
+    private func parseAndPlay() {
+        focusedField = nil
+        BiliSyncApp.dismissKeyboard()
+        let input = urlText.trimmingCharacters(in: .whitespaces)
+        guard !input.isEmpty else { return }
+        parsing = true
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let res = try BiliParser.parse(input, pageIndex: BiliParser.extractPage(input), qn: state.currentQn,
+                                               cookie: state.biliCookie,
+                                               maxAllowedQn: BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip))
+                DispatchQueue.main.async {
+                    parsing = false
+                    if state.currentRoom.isEmpty {
+                        let room = String(format: "%06d", Int.random(in: 100000...999999))
+                        state.currentRoom = room
+                        roomCode = room
+                        sync.connect(room: room, fileId: res.roomFileId, durationSec: Double(res.durationSec), createAsOwner: true)
+                    }
+                    sync.publish(res)
+                    saveRoom(state.currentRoom, res)
+                    LocalStore.shared.addHistory(LocalStore.HistoryEntry(bvid: res.bvid, title: res.title, cover: res.cover,
+                                                                         owner: res.owner, durationSec: res.durationSec,
+                                                                         ts: Int64(Date().timeIntervalSince1970 * 1000),
+                                                                         room: state.currentRoom))
+                    reloadLocal()
+                }
+            } catch {
+                DispatchQueue.main.async { parsing = false; state.toast("解析失败：\(error.localizedDescription)") }
+            }
+        }
+    }
+
+    private func saveRoom(_ room: String, _ res: BiliResult) {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        LocalStore.shared.upsertRoom(LocalStore.RoomEntry(code: room, title: res.title, bvid: res.roomFileId,
+                                                          page: res.currentP, ts: now))
+        LocalStore.shared.setRoomSource(room, bvid: res.roomFileId, page: res.currentP, title: res.title)
+        reloadLocal()
+    }
+}

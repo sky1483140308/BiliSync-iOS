@@ -43,16 +43,27 @@ struct PlayerView: View {
     // 播放器下方横向历史记录条（左→右：新→旧）
     // 播放器下方横向历史记录条：只显示当前房间播放过的内容（房间隔绝）
     @State private var historyItems: [LocalStore.HistoryEntry] = []
+    // iPad regular（≥768pt）版式标记：随窗口宽度实时更新（分屏拖动自动切换，定稿 §2）
+    @State private var padRegular = false
+    // iPad 横屏社交栏折叠开关（折叠后纯视频影院模式，定稿 §4）
+    @State private var padChatCollapsed = false
 
     var body: some View {
         GeometryReader { geo in
             let landscape = geo.size.width > geo.size.height
+            let pad = LayoutMetrics.isRegular(geo.size.width)
             let safeTop = max(geo.safeAreaInsets.top, systemStatusBarHeight())
             ZStack {
                 Theme.bg.ignoresSafeArea()
                 if landscape {
-                    landscapeLayout(geo.size)
-                        .ignoresSafeArea()
+                    if pad {
+                        // iPad 横屏三区：视频区 + 常驻社交栏（定稿 §4.1）
+                        padLandscapeLayout(geo.size)
+                            .ignoresSafeArea()
+                    } else {
+                        landscapeLayout(geo.size)
+                            .ignoresSafeArea()
+                    }
                 } else {
                     // 竖屏：留白取 safeAreaInsets 与 UIKit 状态栏高度的较大值，
                     // 确保播放器顶边始终在系统状态栏下方（iDroid / 真机均稳）
@@ -83,10 +94,16 @@ struct PlayerView: View {
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
+            .onAppear { padRegular = pad }
+            .onChange(of: geo.size.width) { w in
+                padRegular = LayoutMetrics.isRegular(w)
+                // 窗口从 regular 退回 compact（分屏收窄）时保持竖屏语义，避免残留横屏锁
+                if !LayoutMetrics.isRegular(w) && isLandscape { requestOrientation(landscape: false) }
+            }
+            // 状态栏：iPhone 横屏（点全屏后）隐藏；iPad 横屏全屏视频同样隐藏（顶栏胶囊不与系统状态栏重叠）
+            .statusBar(hidden: (pad && landscape) || (!pad && isLandscape))
         }
         .ignoresSafeArea(.keyboard)
-        // 竖屏保留状态栏可见、播放器从其下方开始（对齐安卓）；横屏全屏隐藏状态栏
-        .statusBar(hidden: isLandscape)
         .sheet(isPresented: $showQuark) { QuarkBrowserSheet() }
         .sheet(isPresented: $showInvite) { RoomInviteSheet() }
         .sheet(isPresented: $showSwitchInput) { SwitchSourceSheet { input in
@@ -107,8 +124,11 @@ struct PlayerView: View {
             // 兜底：进房后强制收起首页残留键盘，避免遮挡画面与底部控件
             BiliSyncApp.dismissKeyboard()
             // 进播放页保持竖屏（上播放器下聊天），点「全屏」按钮才切横屏
+            // iPad（regular）：不做方向锁定——版式跟随窗口宽高比（定稿 §4.3）
             isLandscape = false
-            requestOrientation(landscape: false)
+            if !padRegular {
+                requestOrientation(landscape: false)
+            }
             PlayerEngine.shared.onStateChange = { playing, pos, dur in
                 state.paused = !playing
                 if !dragging { state.posSec = pos }
@@ -133,7 +153,9 @@ struct PlayerView: View {
         }
         .onDisappear {
             hideWork?.cancel()
-            requestOrientation(landscape: false)
+            if !padRegular {
+                requestOrientation(landscape: false)
+            }
             // 保存房间进度
             if !state.currentRoom.isEmpty, let res = state.result {
                 LocalStore.shared.setRoomPos(state.currentRoom, posMs: Int64(state.posSec * 1000),
@@ -301,6 +323,55 @@ struct PlayerView: View {
         }
     }
 
+    // MARK: - iPad 横屏三区（定稿 §4.1）：左视频区 + 右常驻社交栏（RoomChatDock 复用）
+
+    private func padLandscapeLayout(_ size: CGSize) -> some View {
+        let sidebarWidth: CGFloat = 320
+        return HStack(spacing: 0) {
+            // 视频区（VLC + 弹幕 + 字幕 + 控件浮层，全功能与 iPhone 一致）
+            playerStage(landscape: true)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+
+            if !padChatCollapsed {
+                // 常驻社交栏：房名 + 成员 + 聊天 + 输入框（复用 RoomChatDock，onClose = 折叠）
+                RoomChatDock(compact: true, onClose: {
+                    withAnimation(.easeInOut(duration: 0.18)) { padChatCollapsed = true }
+                    BiliSyncApp.dismissKeyboard()
+                })
+                    .frame(width: sidebarWidth)
+                    .frame(maxHeight: .infinity)
+                    .background(Theme.surface)
+                    .overlay(Rectangle().fill(Theme.surface3).frame(width: 1), alignment: .leading)
+                    .padding(.bottom, keyboardHeight)
+            } else {
+                // 折叠态：窄条展开按钮
+                Button {
+                    withAnimation(.easeInOut(duration: 0.18)) { padChatCollapsed = false }
+                } label: {
+                    VStack(spacing: 8) {
+                        IconView(icon: .comment, size: 20, color: .white)
+                        Text("聊天").font(.system(size: 10)).foregroundColor(Theme.text2)
+                        Text("\(state.users.count)人").font(.system(size: 10)).foregroundColor(Theme.text3)
+                    }
+                    .frame(width: 52)
+                    .frame(maxHeight: .infinity)
+                }
+                .buttonStyle(.plain)
+                .background(Theme.surface)
+                .overlay(Rectangle().fill(Theme.surface3).frame(width: 1), alignment: .leading)
+            }
+        }
+        // 外接键盘快捷键（聊天输入聚焦时自动失效，见 PadKeyboardShortcuts）
+        .overlay(
+            PadKeyboardShortcuts(
+                keyboardVisible: keyboardHeight > 0,
+                onPause: { togglePause() },
+                onSeek: { delta in seekTo(state.posSec + delta) },
+                onPage: { delta in guardOwnerSwitch(); switchPage((state.result?.currentP ?? 1) + delta) }
+            )
+        )
+    }
+
     // MARK: - 播放器画面区（VLC + 弹幕 + Apple 风格控件）
 
     private func playerStage(landscape: Bool) -> some View {
@@ -440,7 +511,7 @@ struct PlayerView: View {
                     withAnimation(.easeInOut(duration: 0.18)) { showParts.toggle() }
                 } label: {
                     Text("P\(r.currentP)/\(r.pages.count)")
-                        .font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
+                        .font(.system(size: 12, weight: .semibold)).foregroundColor(showParts ? Theme.onPrimary : .white)
                         .padding(.horizontal, 9).padding(.vertical, 5)
                         .background(showParts ? Theme.accent.opacity(0.9) : Color.white.opacity(0.28))
                         .cornerRadius(12)
@@ -534,12 +605,16 @@ struct PlayerView: View {
                 barBtn { showDanmaku = true } label: {
                     IconView(icon: .danmaku, size: 22, color: state.danmakuOn ? .white : .white.opacity(0.5))
                 }
-                // 全屏 / 竖屏
+                // 全屏 / 竖屏：iPhone 切换方向；iPad 已是版式自适应，改为切换社交栏（沉浸切换）
                 barBtn {
-                    requestOrientation(landscape: !landscape)
+                    if padRegular {
+                        withAnimation(.easeInOut(duration: 0.18)) { padChatCollapsed.toggle() }
+                    } else {
+                        requestOrientation(landscape: !landscape)
+                    }
                     revealControls()
                 } label: {
-                    IconView(icon: landscape ? .portrait : .fullscreen, size: 22)
+                    IconView(icon: (landscape && !padRegular) ? .portrait : .fullscreen, size: 22)
                 }
             }
             .frame(height: 46)
@@ -562,7 +637,7 @@ struct PlayerView: View {
     private func iconBtn(_ icon: PlayerIcon, size: CGFloat = 18, active: Bool = true,
                          accent: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            IconView(icon: icon, size: size, color: accent ? .white : (active ? .white : Color.white.opacity(0.55)))
+            IconView(icon: icon, size: size, color: accent ? Theme.onPrimary : (active ? .white : Color.white.opacity(0.55)))
                 .frame(width: 36, height: 36)
                 .background(accent ? Theme.accent.opacity(0.85) : Color.white.opacity(active ? 0.18 : 0.10))
                 .clipShape(Circle())
@@ -709,7 +784,12 @@ struct PlayerView: View {
         PlayerEngine.shared.detach()
         state.waitingForSource = false
         state.showingPlayer = false
-        requestOrientation(landscape: false)
+        // iPad：不做方向锁定，仅复位沉浸标记
+        if !padRegular {
+            requestOrientation(landscape: false)
+        } else {
+            isLandscape = false
+        }
     }
 
     /// 请求横屏/竖屏；iDroid 上 requestGeometryUpdate 常不生效，叠加 KVC 兜底
@@ -1217,7 +1297,7 @@ struct RoomChatDock: View {
                                 Text(u).font(.system(size: 11)).foregroundColor(Theme.text2)
                                 if !state.roomOwner.isEmpty && u == state.roomOwner {
                                     Text("房主").font(.system(size: 9, weight: .semibold))
-                                        .foregroundColor(.white).padding(.horizontal, 4).padding(.vertical, 1)
+                                        .foregroundColor(Theme.onPrimary).padding(.horizontal, 4).padding(.vertical, 1)
                                         .background(Theme.accent).cornerRadius(4)
                                 }
                             }
@@ -1246,7 +1326,9 @@ struct RoomChatDock: View {
                                 Spacer()
                             }
                             .padding(9)
-                            .background(m.mine ? Theme.primary.opacity(0.32) : Theme.surface)
+                            .background(m.mine ? Theme.primary : Theme.surface)
+                            // 自己的气泡：白底 + 深色文字（定稿 §6.1 主操作唯一化）
+                            .environment(\.colorScheme, m.mine ? .light : .dark)
                             .cornerRadius(12)
                         }
                     }.padding(12)

@@ -1,8 +1,9 @@
 import SwiftUI
 
-/** iOS 深色卡片风主题（对齐 Android AppUi / IosUi 配色） */
+/** iOS 深色影院风主题（iPad 适配定稿 v1.0：Apple TV 式纯黑 + 白色主操作，见《iPad 适配设计规格》§6） */
 enum Theme {
-    static let bg = Color(red: 0.09, green: 0.09, blue: 0.12)
+    /// 纯黑影院底（定稿 §6.1）
+    static let bg = Color(red: 0, green: 0, blue: 0)
 
     /// iDroid 等模拟 iOS 环境不含 Apple SF Symbols 字体，统一用中文/ASCII 字符画图标，确保任何环境可见
     static func sym(_ name: String) -> String {
@@ -30,14 +31,21 @@ enum Theme {
         default: return "●"
         }
     }
-    static let surface = Color(red: 0.14, green: 0.14, blue: 0.18)
-    static let surface2 = Color(red: 0.19, green: 0.19, blue: 0.24)
-    static let primary = Color(red: 0.36, green: 0.45, blue: 0.98)
-    static let onPrimary = Color.white
-    static let text1 = Color(red: 0.96, green: 0.96, blue: 0.98)
-    static let text2 = Color(red: 0.72, green: 0.72, blue: 0.80)
-    static let text3 = Color(red: 0.52, green: 0.52, blue: 0.60)
-    static let accent = Color(red: 0.29, green: 0.56, blue: 1.0)
+    static let surface = Color(red: 0.078, green: 0.078, blue: 0.094)      // #141418
+    static let surface2 = Color(red: 0.114, green: 0.114, blue: 0.133)     // #1D1D22
+    /// 三级表面：描边 / 分隔线（定稿 §6.1 新增）
+    static let surface3 = Color(red: 0.149, green: 0.149, blue: 0.180)     // #26262E
+    /// 主操作统一白色（Apple TV 式：白主按钮 / 白进度滑块 / 自己的气泡）
+    static let primary = Color.white
+    static let onPrimary = Color(red: 0.04, green: 0.04, blue: 0.04)       // 白底上的深色文字
+    static let text1 = Color.white
+    static let text2 = Color(red: 0.62, green: 0.62, blue: 0.675)          // #9E9EAC
+    static let text3 = Color(red: 0.369, green: 0.369, blue: 0.424)        // #5E5E6C
+    /// 强调/选中态统一白色；状态色（在线/放映中/同步正常）用 success
+    static let accent = Color.white
+    /// 状态色（定稿 §6.1）
+    static let success = Color(red: 0.188, green: 0.82, blue: 0.345)       // #30D158
+    static let warning = Color(red: 1.0, green: 0.706, blue: 0.329)        // #FFB454
 }
 
 struct PrimaryButton: View {

@@ -126,7 +126,7 @@ struct HomeView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(20)
-                .background(LinearGradient(colors: [Theme.primary.opacity(0.55), Theme.surface], startPoint: .topLeading, endPoint: .bottomTrailing))
+                .background(LinearGradient(colors: [Theme.surface2, Theme.surface], startPoint: .topLeading, endPoint: .bottomTrailing))
                 .cornerRadius(22)
 
                 // 房间码输入

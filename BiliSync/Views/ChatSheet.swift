@@ -22,7 +22,7 @@ struct ChatSheet: View {
                                     Text(u).font(.system(size: 12)).foregroundColor(Theme.text1)
                                     if !state.roomOwner.isEmpty && u == state.roomOwner {
                                         Text("房主").font(.system(size: 9, weight: .semibold))
-                                            .foregroundColor(.white).padding(.horizontal, 4).padding(.vertical, 1)
+                                            .foregroundColor(Theme.onPrimary).padding(.horizontal, 4).padding(.vertical, 1)
                                             .background(Theme.accent).cornerRadius(4)
                                     }
                                 }
@@ -43,7 +43,9 @@ struct ChatSheet: View {
                                     }
                                     Spacer()
                                 }
-                                .padding(10).background(m.mine ? Theme.primary.opacity(0.35) : Theme.surface).cornerRadius(12)
+                                .padding(10).background(m.mine ? Theme.primary : Theme.surface).cornerRadius(12)
+                                // 自己的气泡：白底 + 深色文字（定稿 §6.1 主操作唯一化）
+                                .environment(\.colorScheme, m.mine ? .light : .dark)
                             }
                         }.padding(12)
                     }

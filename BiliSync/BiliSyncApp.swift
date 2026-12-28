@@ -58,24 +58,31 @@ struct BiliSyncApp: App {
 
     var body: some Scene {
         WindowGroup {
-            ZStack {
-                HomeView()
-                if state.showingPlayer {
-                    PlayerView()
-                        .edgesIgnoringSafeArea(.all)
-                        .transition(.move(edge: .bottom))
-                }
-                // Toast
-                if state.toastVisible && !state.toastText.isEmpty {
-                    VStack {
-                        Spacer()
-                        Text(state.toastText)
-                            .font(.system(size: 13)).foregroundColor(.white)
-                            .padding(.horizontal, 16).padding(.vertical, 10)
-                            .background(Theme.surface2.opacity(0.95)).cornerRadius(12)
-                            .padding(.bottom, 100)
+            GeometryReader { geo in
+                ZStack {
+                    // iPad regular（≥768pt）走 HomePadView（定稿 §3）；iPhone / 分屏窄窗口走现有 HomeView
+                    if LayoutMetrics.isRegular(geo.size.width) {
+                        HomePadView()
+                    } else {
+                        HomeView()
                     }
-                    .allowsHitTesting(false)
+                    if state.showingPlayer {
+                        PlayerView()
+                            .edgesIgnoringSafeArea(.all)
+                            .transition(.move(edge: .bottom))
+                    }
+                    // Toast
+                    if state.toastVisible && !state.toastText.isEmpty {
+                        VStack {
+                            Spacer()
+                            Text(state.toastText)
+                                .font(.system(size: 13)).foregroundColor(.white)
+                                .padding(.horizontal, 16).padding(.vertical, 10)
+                                .background(Theme.surface2.opacity(0.95)).cornerRadius(12)
+                                .padding(.bottom, 100)
+                        }
+                        .allowsHitTesting(false)
+                    }
                 }
             }
             .animation(.easeInOut(duration: 0.2), value: state.showingPlayer)
@@ -112,6 +119,11 @@ struct BiliSyncApp: App {
 final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
-        AppState.shared.showingPlayer ? .allButUpsideDown : .portrait
+        // iPad 多任务硬要求：任意窗口尺寸四向支持（定稿 §8.3）；
+        // iPhone 保持原行为：首页竖屏、播放页全向
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            return .allButUpsideDown
+        }
+        return AppState.shared.showingPlayer ? .allButUpsideDown : .portrait
     }
 }

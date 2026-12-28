@@ -219,7 +219,7 @@ struct DanmakuSettingsPanel: View {
                 }
                 Divider().background(Theme.surface2)
                 Button { dismiss() } label: {
-                    Text("完成").font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                    Text("完成").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.onPrimary)
                         .frame(maxWidth: .infinity).padding(.vertical, 14)
                         .background(Theme.accent).cornerRadius(12)
                         .padding(.horizontal, 18).padding(.vertical, 10)
@@ -249,7 +249,7 @@ struct DanmakuSettingsPanel: View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(selected ? .white : Theme.text1)
+                .foregroundColor(selected ? Theme.onPrimary : Theme.text1)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)
                 .background(selected ? Theme.accent : Theme.surface2)
