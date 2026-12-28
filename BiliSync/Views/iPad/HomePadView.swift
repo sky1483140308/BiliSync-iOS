@@ -45,10 +45,13 @@ struct HomePadView: View {
             }
         }
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $showCreate) { CreateRoomSheet(onCreate: { room, url, quark in
-            showCreate = false
-            handleCreate(room: room, url: url, quark: quark)
-        }) }
+        .sheet(isPresented: $showCreate) { CreateRoomSheet(
+            onPickLink: { tab = 1 },
+            onQuark: { showQuark = true },
+            onInviteLink: { applyInviteText($0) },
+            onDemo: { createRoomWithDemo($0) },
+            onHelp: { state.toast("粘贴 B 站链接 / BV 号，或登录夸克网盘选片；体验片会自动搜索 B 站免费视频") }
+        ) }
         .sheet(isPresented: $showQuark) { QuarkBrowserSheet() }
         .sheet(isPresented: $showChat) { ChatSheet() }
         .sheet(isPresented: $showLogin) { LoginSheet() }
@@ -679,6 +682,22 @@ struct HomePadView: View {
             sync.setRoomFallback(fileId: saved.bvid, posSec: saved.posMs > 0 ? Double(saved.posMs) / 1000.0 : -1)
         } else if let b = bvid, !b.isEmpty {
             sync.setRoomFallback(fileId: b, posSec: -1)
+        }
+    }
+
+    private func createRoomWithDemo(_ keyword: String) {
+        state.toast("正在为「\(keyword)」找片源…")
+        DispatchQueue.global(qos: .utility).async {
+            let bvid = BiliParser.searchFirstVideo(keyword)
+            DispatchQueue.main.async {
+                guard let bv = bvid else {
+                    state.toast("没搜到合适的体验片，请手动粘贴链接")
+                    return
+                }
+                urlText = "https://www.bilibili.com/video/\(bv)"
+                tab = 1
+                parseAndPlay()
+            }
         }
     }
 
