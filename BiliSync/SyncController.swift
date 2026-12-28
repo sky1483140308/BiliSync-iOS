@@ -67,6 +67,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var destroyWorks: [String: DispatchWorkItem] = [:]
     // 成员端兜底：已知房主从成员列表消失后的确认计时（防 DESTROY 广播丢失导致成员留在空房间）
     private var ownerGoneWork: DispatchWorkItem?
+    /// 房主离线 20 秒轻提示（不解散），与 ownerGoneWork 一起取消
+    private var ownerOfflineToastWork: DispatchWorkItem?
+
+    /// 取消房主离线的两级定时器（提示 + 解散），任何房主回到列表/房间状态变化时调用
+    private func cancelOwnerGoneChecks() {
+        ownerGoneWork?.cancel(); ownerGoneWork = nil
+        ownerOfflineToastWork?.cancel(); ownerOfflineToastWork = nil
+    }
     // 加入别人的房间前的存在性校验：超时房间里仍只有自己 → 房间码不存在/房间已解散，取消加入
     private var joinVerifyRoom = ""
     private var joinVerifyWork: DispatchWorkItem?
@@ -105,7 +113,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         lastLocalActionAt = Date.distantPast
         lastUsers = []
         roomUsersKnown = false
-        ownerGoneWork?.cancel(); ownerGoneWork = nil
+        cancelOwnerGoneChecks()
         hasSyncedRoomState = false
         connectAt = Date()
         state.roomListWithoutFile = false
@@ -202,7 +210,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             SyncplayClient.sdiag("ignore conflicting owner \(nickname), keep \(state.roomOwner)")
             return
         }
-        ownerGoneWork?.cancel(); ownerGoneWork = nil
+        cancelOwnerGoneChecks()
         state.roomOwner = nickname
         client?.roomOwner = nickname
         SyncplayClient.sdiag("onRoomOwner \(nickname) my=\(state.nickname) isOwner=\(isOwner)")
@@ -215,7 +223,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     /// 房主解散/离开房间：成员立即停播退房、标记房间销毁并关闭播放页
     private func dissolveRoomByOwner(_ message: String) {
-        ownerGoneWork?.cancel(); ownerGoneWork = nil
+        cancelOwnerGoneChecks()
         cancelJoinVerify()
         let code = state.currentRoom
         SyncplayClient.sdiag("dissolveRoomByOwner code=\(code) msg=\(message)")
@@ -251,7 +259,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     func leaveAsOwner() {
         let code = state.currentRoom
         guard !code.isEmpty else { return }
-        ownerGoneWork?.cancel(); ownerGoneWork = nil
+        cancelOwnerGoneChecks()
         cancelJoinVerify()
         client?.sendRoomDestroy(code)
         LocalStore.shared.destroyRoomNow(code)
@@ -280,7 +288,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     }
 
     func disconnect() {
-        ownerGoneWork?.cancel(); ownerGoneWork = nil
+        cancelOwnerGoneChecks()
         cancelJoinVerify()
         // 房主与成员全部退出（房间里只剩自己/已无人）→ 5 分钟后销毁；还有人在线则取消销毁
         let code = state.currentRoom
@@ -329,7 +337,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         joinVerifyRoom = ""
         joinVerifyWork?.cancel(); joinVerifyWork = nil
         SyncplayClient.sdiag("join verify failed room=\(room) users=\(state.users.count)")
-        ownerGoneWork?.cancel(); ownerGoneWork = nil
+        cancelOwnerGoneChecks()
         stateTimer?.invalidate(); stateTimer = nil
         followWork?.cancel(); followWork = nil
         client?.stop(); client = nil
@@ -592,8 +600,21 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 成员端兜底：已知房主不在新成员列表里 → 延迟确认仍不在线则按「房主已退出/房间解散」处理。
         // 房主闪断自动重连通常 1.5~4 秒回来，6 秒仍未回才解散；即使 DESTROY 广播丢失成员也能跟着退出。
         let curOwner = state.roomOwner
-        ownerGoneWork?.cancel(); ownerGoneWork = nil
+        cancelOwnerGoneChecks()
         if !state.currentRoom.isEmpty, !curOwner.isEmpty, curOwner != state.nickname, !users.contains(curOwner) {
+            // 分级处理：20 秒先给轻提示但不解散，150 秒（2.5 分钟）仍不在线才真正解散。
+            // 期间房主重连回到 List → onUsers 会 cancelOwnerGoneChecks() 取消两级定时器。
+            // 既避免网络抖动误判，又不让成员在房主真退时无限僵住。
+            let toastW = DispatchWorkItem { [weak self] in
+                guard let self = self else { return }
+                let o = self.state.roomOwner
+                guard !self.state.currentRoom.isEmpty, !o.isEmpty, o == curOwner,
+                      o != self.state.nickname, !self.state.users.contains(o) else { return }
+                self.state.toast("房主暂时离线，等待重连…")
+            }
+            ownerOfflineToastWork = toastW
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20.0, execute: toastW)
+
             let w = DispatchWorkItem { [weak self] in
                 guard let self = self else { return }
                 let o = self.state.roomOwner
@@ -603,10 +624,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 self.dissolveRoomByOwner("房主已离开，房间已解散")
             }
             ownerGoneWork = w
-            // 房主网络抖动/切后台重连通常 1.5~4 秒，偶发 15~20 秒；6 秒太短会把仍在线的房主误判为离开
-            // （服务端会先广播一条 left:true，随后房主重连回来，成员若已解散就造成「房主还在却显示房间已销毁」）。
-            // 延长到 20 秒，期间只要房主重连回到 List 就会 cancel 掉这个倒计时。
-            DispatchQueue.main.asyncAfter(deadline: .now() + 20.0, execute: w)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 150.0, execute: w)
         }
         let joined = users.filter { !old.contains($0) && $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         let hasOther = users.contains { $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
