@@ -1,6 +1,7 @@
 import SwiftUI
 import UIKit
 import AVFoundation
+import CoreText
 
 @main
 struct BiliSyncApp: App {
@@ -10,6 +11,24 @@ struct BiliSyncApp: App {
     init() {
         // P1：配置音频会话 + 系统媒体中心，让锁屏/控制中心/系统空间识别「正在播放视频」
         MediaCenter.shared.setup()
+        Self.registerBundledCJKFont()
+    }
+
+    /// 把 App 自带的单 face 中文字体注册进 CoreText，供 VLC freetype 使用。
+    /// 根因：iOS 18.4+ / iDroid 的 PingFangUI.ttc 是含大量 named instance 的可变字体集合，
+    /// CoreText descriptor 数组下标（如 180）与 FreeType TTC face index（实际仅 32 个）不一致，
+    /// VLC 3.0 darwin.c 直接用 descriptor 下标当 face index → FT_New_Face 失败 → 中文字幕画成 □□□。
+    /// 参考 VLC 官方修复 commit 6187fe1d (vlc-ios#1867) 与 Apple 开发者论坛 FB15161959 的建议：
+    /// 自带一份单 face 中文字体绕过系统 PingFang。见 https://code.videolan.org/videolan/vlc/-/merge_requests/5284
+    private static func registerBundledCJKFont() {
+        guard let url = Bundle.main.url(forResource: "HYQiHei-55S", withExtension: "ttf") else {
+            SyncplayClient.sdiag("CJK font not found in bundle")
+            return
+        }
+        var err: Unmanaged<CFError>? = nil
+        let ok = CTFontManagerRegisterFontsForURL(url as CFURL, .process, &err)
+        let msg = "CJK font register ok=\(ok) err=\(err?.takeRetainedValue().localizedDescription ?? "nil") url=\(url.lastPathComponent)"
+        SyncplayClient.sdiag(msg)
     }
 
     var body: some Scene {

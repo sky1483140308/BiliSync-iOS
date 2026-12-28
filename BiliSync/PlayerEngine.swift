@@ -332,9 +332,12 @@ final class PlayerEngine: NSObject {
         // UTF-8 字幕仍优先按 UTF-8 解析，非 UTF-8 的中文按 GB18030 转换。
         opts.append("subsdec-encoding=GB18030")
         opts.append("subsdec-autodetect-utf8=1")
-        // iDroid 下 VLC/CoreText 默认字体对中文 fallback 到 PingFangUI.ttc 的错位 face（index 180），
-        // FT_New_Face 失败导致中文画成 □□□。显式指定中文字体族，尽量走正确的 face。
-        opts.append("freetype-font=PingFang SC")
+        // iDroid / iOS 18.4+ 下 VLC/CoreText 对中文 fallback 到 PingFangUI.ttc 的错位 face
+        // （descriptor 下标 180 ≠ FreeType face index，实际仅 32 face）→ FT_New_Face 失败 → □□□。
+        // 改用 App 自带、已注册进 CoreText 的单 face 中文字体 HYQiHei-55S（face index 恒为 0），
+        // 从根上绕开可变字体集合的 index 错位。参考 VLC commit 6187fe1d / vlc-ios#1867。
+        opts.append("freetype-font=HYQiHei-55S")
+        opts.append("freetype-monofont=HYQiHei-55S")
         if spec.isQuark {
             // http-reconnect=0 会让 HLS 分片一次失败就永久卡缓冲，改为允许重连；
             // 绝不能用 http-continuous=1：它让 VLC HTTP access 走 live 模式（读到 EOF 自动重连重读），
