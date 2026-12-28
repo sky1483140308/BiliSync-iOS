@@ -337,7 +337,20 @@ final class PlayerEngine: NSObject {
         if !effReferrer.isEmpty { opts.append("http-referrer=\(effReferrer)") }
         if !effUA.isEmpty { opts.append("http-user-agent=\(effUA)") }
 
-        guard let u = URL(string: spec.url) else { diag("play BAD URL, abort", force: true); return }
+        guard var u = URL(string: spec.url) else { diag("play BAD URL, abort", force: true); return }
+        if spec.isQuark {
+            // 夸克 m3u8 / 分片都强制校验 Cookie，而 VLC 3.0（MobileVLCKit 3.6）没有注入 Cookie 的入口
+            // （http-cookie 字符串选项已移除，只有 http-referrer/http-user-agent 生效）→ 412 黑屏。
+            // 改走本机回环中继（LocalMediaProxy）：由中继带 Cookie 拉上游并重写 m3u8 内的全部分片地址。
+            if let proxied = LocalMediaProxy.shared.proxied(spec.url, cookie: spec.cookie,
+                                                            referrer: effReferrer, userAgent: effUA),
+               let pu = URL(string: proxied) {
+                u = pu
+                diag("play quark via local proxy \(proxied.prefix(96)) upstream=\(spec.url.prefix(110))", force: true)
+            } else {
+                diag("local proxy unavailable, fallback direct VLC (quark will 412)", force: true)
+            }
+        }
         let media = VLCMedia(url: u)
         for o in opts { media.addOption(":\(o)") }
         if let audio = spec.audioUrl, !audio.isEmpty, let au = URL(string: audio) {
