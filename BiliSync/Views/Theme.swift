@@ -3,7 +3,7 @@ import SwiftUI
 /** iOS 深色影院风主题（iPad 适配定稿 v1.0：Apple TV 式纯黑 + 白色主操作，见《iPad 适配设计规格》§6） */
 enum Theme {
     /// 纯黑影院底（定稿 §6.1）
-    static let bg = Color(red: 0, green: 0, blue: 0)
+    static var bg = Color(red: 0, green: 0, blue: 0)
 
     /// iDroid 等模拟 iOS 环境不含 Apple SF Symbols 字体，统一用中文/ASCII 字符画图标，确保任何环境可见
     static func sym(_ name: String) -> String {
@@ -80,7 +80,6 @@ enum Theme {
         text3 = Color(red: 0.522, green: 0.522, blue: 0.549)     // #85858C
         accent = Color(red: 0.510, green: 0.510, blue: 0.510)    // #828282
     }
-        static let warning = Color(red: 1.0, green: 0.706, blue: 0.329)        // #FFB454
 }
 
 struct PrimaryButton: View {
