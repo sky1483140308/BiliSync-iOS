@@ -147,8 +147,12 @@ final class LocalMediaProxy {
     // MARK: - 请求处理
 
     private func handle(_ fd: Int32) {
-        defer { close(fd) }
-        var tv = timeval(tv_sec: 12, tv_usec: 0)
+        var handedOff = false
+        defer { if !handedOff { close(fd) } }
+        // 客户端（VLC）提前断开时不能触发 SIGPIPE 杀进程
+        var noSigPipe: Int32 = 1
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        var tv = timeval(tv_sec: 20, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
         setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
 
@@ -202,6 +206,17 @@ final class LocalMediaProxy {
         if !ua.isEmpty { rq.setValue(ua, forHTTPHeaderField: "User-Agent") }
         if let r = rangeHeader, !r.isEmpty { rq.setValue(r, forHTTPHeaderField: "Range") }
         rq.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+
+        // 非 HLS 直链（夸克 flag=ho 原画直链，常见为 GB 级 mp4/mkv 转封装）：
+        // 旧实现用 dataTask 把整个响应收完才回给 VLC，40 秒等待超时 → 504（player 日志全是 buffering）。
+        // 改为边收边转发、透传 Range/206，VLC 可以立刻起播和任意 seek。
+        let lowerUp = upstreamString.lowercased()
+        let looksPlaylist = lowerUp.contains(".m3u8") || lowerUp.contains("mpegurl")
+        if !looksPlaylist {
+            handedOff = true
+            startStream(fd: fd, request: rq, upstream: upstreamString)
+            return
+        }
 
         let box = RespBox()
         let sem = DispatchSemaphore(value: 0)
@@ -331,6 +346,122 @@ final class LocalMediaProxy {
         return "http://127.0.0.1:\(p)/s/\(Self.b64url(safe))"
     }
 
+    // MARK: - 非 HLS 直链：边收边转发（支持 Range / 206，不整文件缓冲）
+
+    private func startStream(fd: Int32, request: URLRequest, upstream: String) {
+        let cfg = URLSessionConfiguration.ephemeral
+        cfg.httpShouldSetCookies = false
+        cfg.httpCookieAcceptPolicy = .never
+        cfg.requestCachePolicy = .reloadIgnoringLocalAndRemoteCacheData
+        cfg.timeoutIntervalForRequest = 30
+        cfg.timeoutIntervalForResource = 6 * 3600
+        let relay = StreamRelay(fd: fd, upstream: upstream, proxy: self)
+        let session = URLSession(configuration: cfg, delegate: relay, delegateQueue: nil)
+        relay.session = session
+        let task = session.dataTask(with: request)
+        relay.task = task
+        task.resume()
+    }
+
+    final class StreamRelay: NSObject, URLSessionDataDelegate {
+        private let fd: Int32
+        private let upstream: String
+        private weak var proxy: LocalMediaProxy?
+        var session: URLSession?
+        var task: URLSessionDataTask?
+        private var headersSent = false
+        private var finished = false
+        private let lock = NSLock()
+
+        init(fd: Int32, upstream: String, proxy: LocalMediaProxy) {
+            self.fd = fd
+            self.upstream = upstream
+            self.proxy = proxy
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask,
+                        didReceive response: URLResponse,
+                        completionHandler: @escaping (URLSession.ResponseDisposition) -> Void) {
+            guard !finished else { completionHandler(.cancel); return }
+            guard let http = response as? HTTPURLResponse else {
+                proxy?.log("stream bad response url=\(upstream.prefix(90))")
+                completionHandler(.cancel)
+                finish()
+                return
+            }
+            let ct = http.value(forHTTPHeaderField: "Content-Type") ?? "application/octet-stream"
+            let cl = http.value(forHTTPHeaderField: "Content-Length")
+            var head = "HTTP/1.1 \(http.statusCode) \(LocalMediaProxy.reason(http.statusCode))\r\n"
+            head += "Content-Type: \(ct)\r\n"
+            if let cl = cl { head += "Content-Length: \(cl)\r\n" }
+            if let cr = http.value(forHTTPHeaderField: "Content-Range") { head += "Content-Range: \(cr)\r\n" }
+            head += "Accept-Ranges: bytes\r\nConnection: close\r\n\r\n"
+            proxy?.log("stream status=\(http.statusCode) ct=\(ct) len=\(cl ?? "-") url=\(upstream.prefix(90))")
+            if LocalMediaProxy.writeAll(fd: fd, data: Data(head.utf8)) {
+                headersSent = true
+                completionHandler(.allow)
+            } else {
+                completionHandler(.cancel)
+                finish()
+            }
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            guard !finished else { return }
+            if !LocalMediaProxy.writeAll(fd: fd, data: data) {
+                proxy?.log("stream client closed url=\(upstream.prefix(90))")
+                dataTask.cancel()
+                finish()
+            }
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            if let e = error, !finished {
+                proxy?.log("stream err=\(e.localizedDescription) url=\(upstream.prefix(90))")
+            }
+            finish()
+        }
+
+        private func finish() {
+            lock.lock()
+            if finished { lock.unlock(); return }
+            finished = true
+            lock.unlock()
+            session?.invalidateAndCancel()
+            close(fd)
+        }
+    }
+
+    static func reason(_ code: Int) -> String {
+        switch code {
+        case 200: return "OK"
+        case 206: return "Partial Content"
+        case 416: return "Range Not Satisfiable"
+        default: return code < 500 ? "Error" : "Server Error"
+        }
+    }
+
+    static func writeAll(fd: Int32, data: Data) -> Bool {
+        if data.isEmpty { return true }
+        var ok = true
+        data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { ok = false; return }
+            var sent = 0
+            let total = data.count
+            while sent < total {
+                let n = write(fd, base.advanced(by: sent), total - sent)
+                if n < 0 {
+                    if errno == EINTR { continue }
+                    ok = false
+                    return
+                }
+                if n == 0 { ok = false; return }
+                sent += n
+            }
+        }
+        return ok
+    }
+
     // MARK: - 响应输出
 
     private func sendSimple(_ fd: Int32, _ code: Int, _ reason: String) {
@@ -364,7 +495,7 @@ final class LocalMediaProxy {
 
     // MARK: - 日志
 
-    private func log(_ msg: String) {
+    fileprivate func log(_ msg: String) {
         guard let url = logURL else { return }
         let line = "\(Date().timeIntervalSince1970) \(msg)\n"
         guard let d = line.data(using: .utf8) else { return }
