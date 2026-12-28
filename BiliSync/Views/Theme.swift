@@ -129,10 +129,18 @@ struct SettingRow: View {
                     }
                 }
                 Spacer()
-                if chevron { Text(Theme.sym("chevron.right")).font(.system(size: 12)).foregroundColor(Theme.text3) }
+                // 尾随箭头给固定槽位：ASCII ">" 的字宽/基线随字体变化，不锁槽位就会出现
+                // 「同行箭头比上下行的箭头左右跳、垂直偏上」的对不齐问题
+                if chevron {
+                    Text(Theme.sym("chevron.right"))
+                        .font(.system(size: 12, weight: .medium)).foregroundColor(Theme.text3)
+                        .frame(width: 12, alignment: .trailing)
+                }
             }
-            .padding(.vertical, 8)
-            .padding(.horizontal, 4)
+            // 卡片内统一基线：左 14 / 右 12 / 上下 11（与 meToggleRow、分组标题共用同一条竖线）
+            .padding(.vertical, 11)
+            .padding(.leading, 14)
+            .padding(.trailing, 12)
         }
         .disabled(action == nil)
     }

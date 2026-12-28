@@ -38,12 +38,18 @@ struct HomeView: View {
                 }
             }
             // 顶部三胶囊导航（悬浮，安卓 TopNav3 同款）+ 右侧主题切换
+            // 关键：SwiftUI 的 ZStack 默认 alignment = .center，覆盖层只取自身 ideal 高度后被
+            // 竖直居中 → 胶囊条/月亮按钮会漂到屏幕中间（原 bug）。必须显式撑满并 alignment: .top，
+            // 才等价于 Compose Box 的 TopStart / Android 的置顶悬浮层。
             HStack(spacing: 0) {
                 Spacer()
                 themeBtn
             }
             .padding(.horizontal, 14).padding(.top, 6)
-            VStack(spacing: 0) { topNav }.padding(.top, 6)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+            VStack(spacing: 0) { topNav }
+                .padding(.top, 58)                      // 让到主题按钮行（6 + 44）下方
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .sheet(isPresented: $showCreate) { CreateRoomSheet(
             onPickLink: { tab = 1 },
@@ -266,7 +272,8 @@ struct HomeView: View {
                     }
                 }
             }
-            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 90)
+            // 顶部悬浮导航带（主题按钮行 + 胶囊行 ≈104pt）留白：静止时首行不被胶囊压住，滚动时内容从条下方穿过
+            .padding(.horizontal, 16).padding(.top, 104).padding(.bottom, 90)
         }
         // 占满剩余高度并允许纵向滚动：房间超过 4 个时列表可顺畅滑到底部选择后面的房间
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -350,7 +357,7 @@ struct HomeView: View {
                     historyCards
                 }
             }
-            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 90)
+            .padding(.horizontal, 16).padding(.top, 104).padding(.bottom, 90)
         }
     }
 
@@ -394,7 +401,7 @@ struct HomeView: View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 14) {
                 // 外观三档
-                Text("外观").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 4)
+                Text("外观").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
                 HStack(spacing: 0) {
                     ForEach(0..<3, id: \.self) { idx in
                         Button {
@@ -404,32 +411,32 @@ struct HomeView: View {
                             Text(["跟随系统", "深色", "浅色"][idx])
                                 .font(.system(size: 13, weight: LocalStore.shared.themeMode == idx ? .semibold : .regular))
                                 .foregroundColor(LocalStore.shared.themeMode == idx ? Theme.onPrimary : Theme.text2)
-                                .frame(maxWidth: .infinity).padding(.vertical, 10)
+                                .frame(maxWidth: .infinity).padding(.vertical, 11)
                                 .background(LocalStore.shared.themeMode == idx ? Theme.primary : Color.clear)
                                 .cornerRadius(14)
                         }
                     }
                 }
-                .padding(4).background(Theme.surface).cornerRadius(18)
+                .padding(6).background(Theme.surface).cornerRadius(18)
 
                 // 个人
-                Text("个人").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 4)
+                Text("个人").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
                 meCard {
                     SettingRow(title: "昵称", subtitle: nil) { showNickname = true }
                 }
 
                 // 同步与房间
-                Text("同步与房间").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 4)
+                Text("同步与房间").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
                 meCard {
                     SettingRow(title: "同步服务器", subtitle: nil) { showServer = true }
-                    Divider().background(Theme.surface3).padding(.leading, 12)
+                    Divider().background(Theme.surface3).padding(.leading, 14)
                     meToggleRow(title: "房主代取链接下发", sub: "成员可直接加入或复制探针地址",
                                 on: state.shareDirectLink) {
                         state.shareDirectLink.toggle()
                         LocalStore.shared.setShareDirectLink(state.shareDirectLink)
                         state.toast(state.shareDirectLink ? "已开启，可复制房链接" : "已关闭，成员只能房码加入")
                     }
-                    Divider().background(Theme.surface3).padding(.leading, 12)
+                    Divider().background(Theme.surface3).padding(.leading, 14)
                     meToggleRow(title: "房主退出二次确认", sub: "点后房间解散提示",
                                 on: state.ownerExitConfirm) {
                         state.ownerExitConfirm.toggle()
@@ -438,13 +445,13 @@ struct HomeView: View {
                     }
                     Text("房主离开时房间会解散并通知所有成员一起退出")
                         .font(.system(size: 11)).foregroundColor(Theme.text3)
-                        .padding(.horizontal, 12).padding(.bottom, 10)
+                        .padding(.leading, 14).padding(.trailing, 12).padding(.bottom, 11)
                 }
 
                 // 账号
-                Text("账号").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 4)
+                Text("账号").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
                 meCard {
-                    HStack {
+                    HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(state.isLoggedIn ? state.uname : "B 站账号")
                                 .font(.system(size: 14, weight: .medium))
@@ -454,11 +461,11 @@ struct HomeView: View {
                         }
                         Spacer()
                         Button(state.isLoggedIn ? "退出登录" : "扫码登录") { showLogin = true }
-                            .font(.system(size: 13)).foregroundColor(Theme.text2)
+                            .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text2)
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 10)
-                    Divider().background(Theme.surface3).padding(.leading, 12)
-                    HStack {
+                    .padding(.vertical, 11).padding(.leading, 14).padding(.trailing, 12)
+                    Divider().background(Theme.surface3).padding(.leading, 14)
+                    HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text("夸克网盘").font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
                             Text(state.quarkCookie.isEmpty ? "未配置 Cookie · 配置后可播网盘片源" : "Cookie 已配置 · 可播放网盘片源")
@@ -466,10 +473,11 @@ struct HomeView: View {
                         }
                         Spacer()
                         Button("打开") { showQuark = true }
-                            .font(.system(size: 13)).foregroundColor(Theme.text2)
-                        Text(">").font(.system(size: 12)).foregroundColor(Theme.text3)
+                            .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text2)
+                        Text(">").font(.system(size: 12, weight: .medium)).foregroundColor(Theme.text3)
+                            .frame(width: 12, alignment: .trailing)
                     }
-                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .padding(.vertical, 11).padding(.leading, 14).padding(.trailing, 12)
                     .contentShape(Rectangle())
                     .onTapGesture { showQuark = true }
                 }
@@ -477,9 +485,9 @@ struct HomeView: View {
                 // 更多入口（保留功能）
                 meCard {
                     SettingRow(title: "更多设置", subtitle: "画质 / 解码 / 弹幕") { showSettings = true }
-                    Divider().background(Theme.surface3).padding(.leading, 12)
+                    Divider().background(Theme.surface3).padding(.leading, 14)
                     SettingRow(title: "房间聊天", subtitle: "聊天 / 弹幕 / 账号") { showChat = true }
-                    Divider().background(Theme.surface3).padding(.leading, 12)
+                    Divider().background(Theme.surface3).padding(.leading, 14)
                     SettingRow(title: "邀请链接", subtitle: "生成 / 复制房间邀请链接") { showInviteLink = true }
                 }
 
@@ -487,7 +495,7 @@ struct HomeView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 10)
             }
-            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 30)
+            .padding(.horizontal, 16).padding(.top, 104).padding(.bottom, 30)
         }
         .dismissKeyboardOnScroll()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -517,7 +525,7 @@ struct HomeView: View {
             }
             .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
+        .padding(.vertical, 11).padding(.leading, 14).padding(.trailing, 12)
     }
 
     var themeBtn: some View {
