@@ -16,6 +16,7 @@ struct HomeView: View {
     @State private var showInviteLink = false
     @State private var showSettings = false
     @State private var showOwnerExitConfirm = false
+    @State private var sourcesChip = 0  // 0=视频链接 1=播放历史
     @State private var rooms: [LocalStore.RoomEntry] = LocalStore.shared.rooms()
     @State private var joined: [LocalStore.JoinedRoom] = LocalStore.shared.joinedRooms()
     @State private var history: [LocalStore.HistoryEntry] = LocalStore.shared.history()
@@ -44,10 +45,13 @@ struct HomeView: View {
             .padding(.horizontal, 14).padding(.top, 6)
             VStack(spacing: 0) { topNav }.padding(.top, 6)
         }
-        .sheet(isPresented: $showCreate) { CreateRoomSheet(onCreate: { room, url, quark in
-            showCreate = false
-            handleCreate(room: room, url: url, quark: quark)
-        }) }
+        .sheet(isPresented: $showCreate) { CreateRoomSheet(
+            onPickLink: { tab = 1 },
+            onQuark: { showQuark = true },
+            onInviteLink: { applyInviteText($0) },
+            onDemo: { createRoomWithDemo($0) },
+            onHelp: { state.toast("粘贴 B 站链接 / BV 号，或登录夸克网盘选片；体验片会自动搜索 B 站免费视频") }
+        ) }
         .sheet(isPresented: $showQuark) { QuarkBrowserSheet() }
         .sheet(isPresented: $showChat) { ChatSheet() }
         .sheet(isPresented: $showLogin) { LoginSheet() }
@@ -115,27 +119,10 @@ struct HomeView: View {
         }
     }
 
-    // MARK: 房间页
+    // MARK: 房间页（对齐安卓 Clean 定稿截图5）
     var roomsPage: some View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 14) {
-                Text("外观").font(.system(size: 12)).foregroundColor(Theme.text3)
-                HStack(spacing: 8) {
-                    ForEach(0..<3, id: \.self) { idx in
-                        Button {
-                            state.setTheme(mode: idx,
-                                           systemDark: UITraitCollection.current.userInterfaceStyle == .dark)
-                        } label: {
-                            Text(["跟随系统", "深色", "浅色"][idx])
-                                .font(.system(size: 13, weight: LocalStore.shared.themeMode == idx ? .semibold : .regular))
-                                .foregroundColor(LocalStore.shared.themeMode == idx ? Theme.text1 : Theme.text3)
-                                .frame(maxWidth: .infinity).padding(.vertical, 10)
-                                .background(LocalStore.shared.themeMode == idx ? Theme.accent.opacity(0.24) : Theme.surface2)
-                                .cornerRadius(16)
-                        }
-                    }
-                }
-                .padding(.horizontal, 4)
                 // Hero 卡（双猫插画 + 粉色柔光晕，安卓端同款）
                 ZStack(alignment: .trailing) {
                     LinearGradient(colors: [Theme.surface2, Theme.surface], startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -151,37 +138,44 @@ struct HomeView: View {
                                 .frame(maxWidth: .infinity, alignment: .trailing)
                         }
                     }
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("开房间").font(.system(size: 22, weight: .bold)).foregroundColor(Theme.text1)
-                        Text("分享房间码，和好友一起看").font(.system(size: 13)).foregroundColor(Theme.text2)
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("开房间").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+                        Text("分享房间码，和好友一起看").font(.system(size: 12)).foregroundColor(Theme.text2)
                         Button { showCreate = true } label: {
-                            Text("＋ 开房间").font(.system(size: 14, weight: .semibold))
+                            Text("＋ 开房间").font(.system(size: 13, weight: .semibold))
                                 .foregroundColor(Theme.onPrimary)
                                 .padding(.horizontal, 20).padding(.vertical, 10)
                                 .background(Theme.primary).cornerRadius(20)
-                        }.padding(.top, 4)
+                        }.padding(.top, 8)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(20)
                 }
-                .cornerRadius(22)
+                .frame(height: 148)
+                .cornerRadius(24)
 
-                // 房间码输入
+                // 房间码输入（对齐截图5：# 房码 · 扫码图标 · 加入）
                 HStack(spacing: 8) {
-                    Text(Theme.sym("number")).foregroundColor(Theme.text3)
-                    TextField("粘贴链接 / 输入房间码", text: $roomCode)
-                        .foregroundColor(Theme.text1)
+                    Text(Theme.sym("number")).font(.system(size: 16)).foregroundColor(Theme.text3)
+                    TextField("输入房间码", text: $roomCode)
+                        .foregroundColor(Theme.text1).font(.system(size: 14))
                         .focused($focusedField, equals: .roomCode)
                         .disableAutocorrection(true)
+                        .autocapitalization(.allCharacters)
                         .onSubmit { focusedField = nil; applyInviteText(roomCode) }
+                    Button { focusedField = nil; showInviteLink = true } label: {
+                        Text("⌗").font(.system(size: 18)).foregroundColor(Theme.text3)
+                            .frame(width: 30, height: 30)
+                    }
                     Button("加入") { focusedField = nil; applyInviteText(roomCode) }
-                        .font(.system(size: 14, weight: .semibold))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(roomCode.isEmpty ? Theme.text3 : Theme.text1)
                         .padding(.horizontal, 16).padding(.vertical, 10)
-                        .background(Theme.surface2).cornerRadius(20)
+                        .background(Theme.surface3.opacity(0.65)).cornerRadius(20)
                         .disabled(roomCode.isEmpty)
                 }
-                .padding(.horizontal, 14).padding(.vertical, 6)
+                .padding(.horizontal, 12).padding(.vertical, 6)
+                .frame(height: 56)
                 .background(Theme.surface).cornerRadius(22)
 
 
@@ -217,28 +211,32 @@ struct HomeView: View {
                     .padding(12).background(Theme.surface2).cornerRadius(14)
                 }
 
-                Text("我的房间").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.text1)
+                // 我的房间（对齐截图5：房码 + 标题 + 邀请胶囊 + >，整行点击进入）
+                Text("我的房间").font(.system(size: 14, weight: .bold)).foregroundColor(Theme.text1)
                 if rooms.isEmpty {
                     Text("还没有房间，点上方「＋ 开房间」开始").font(.system(size: 13)).foregroundColor(Theme.text3)
                         .frame(maxWidth: .infinity).padding(.vertical, 18)
                 } else {
                     ForEach(rooms, id: \.code) { r in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 3) {
+                        HStack(spacing: 10) {
+                            Text(Theme.sym("number")).font(.system(size: 16)).foregroundColor(Theme.text3)
+                                .frame(width: 28, height: 28).background(Theme.surface2).cornerRadius(8)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(r.code).font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text1)
                                 Text(r.title.isEmpty ? "房间 \(r.code)" : r.title)
-                                    .font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1).lineLimit(1)
-                                Text("房间码 \(r.code)").font(.system(size: 11)).foregroundColor(Theme.text3)
+                                    .font(.system(size: 11)).foregroundColor(Theme.text3).lineLimit(1)
                             }
                             Spacer()
-                            Button("进入") { enterRoom(r) }
-                                .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.onPrimary)
-                                .padding(.horizontal, 16).padding(.vertical, 8)
-                                .background(Theme.primary).cornerRadius(14)
-                            Button { LocalStore.shared.removeRoom(r.code); rooms = LocalStore.shared.rooms() } label: {
-                                Text(Theme.sym("trash")).foregroundColor(Theme.text3)
-                            }
+                            Button("邀请") { showInviteLink = true }
+                                .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text2)
+                                .padding(.horizontal, 14).padding(.vertical, 7)
+                                .background(Theme.surface3.opacity(0.65)).cornerRadius(16)
+                            Text(">").font(.system(size: 14)).foregroundColor(Theme.text3)
                         }
-                        .padding(12).background(Theme.surface).cornerRadius(14)
+                        .padding(.horizontal, 14).padding(.vertical, 12)
+                        .background(Theme.surface).cornerRadius(18)
+                        .contentShape(Rectangle())
+                        .onTapGesture { enterRoom(r) }
                     }
                 }
 
@@ -275,109 +273,251 @@ struct HomeView: View {
         .dismissKeyboardOnScroll()
     }
 
-    // MARK: 片源页
+    // MARK: 片源页（对齐安卓 Clean 定稿截图3）
     var sourcesPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                // B 站链接解析
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("B 站视频").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text1)
-                    HStack {
-                        TextField("粘贴 B 站链接 / BV 号 / 分享文案", text: $urlText)
-                            .foregroundColor(Theme.text1).disableAutocorrection(true)
-                            .focused($focusedField, equals: .urlText)
-                        Button(parsing ? "解析中…" : "解析播放") { parseAndPlay() }
-                            .disabled(parsing || urlText.isEmpty)
-                            .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.onPrimary)
-                            .padding(.horizontal, 14).padding(.vertical, 9)
-                            .background(Theme.primary).cornerRadius(14)
+                // 标题 + 搜索
+                HStack {
+                    Text("片源").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+                    Spacer()
+                    Button { focusedField = .urlText } label: {
+                        Text("⌕").font(.system(size: 22, weight: .medium))
+                            .foregroundColor(Theme.text1).frame(width: 34, height: 34)
                     }
-                    Text("登录后可解锁 1080P / 大会员 4K").font(.system(size: 11)).foregroundColor(Theme.text3)
                 }
-                .padding(14).background(Theme.surface).cornerRadius(16)
+                // 分段胶囊：视频链接 / 播放历史
+                HStack(spacing: 8) {
+                    Chip(text: "视频链接", selected: sourcesChip == 0) { sourcesChip = 0 }
+                    Chip(text: "播放历史", selected: sourcesChip == 1) { sourcesChip = 1 }
+                }
 
-                // 账号卡
-                SettingRow(title: state.isLoggedIn ? state.uname : "未登录",
-                           subtitle: state.isLoggedIn ? (state.vipLabel.isEmpty ? "已登录" : "\(state.vipLabel) · 已解锁 1080P+/4K") : "扫码登录可解锁 1080P") { showLogin = true }
-                    .padding(12).background(Theme.surface).cornerRadius(14)
-
-                // 夸克入口
-                SettingRow(title: "夸克网盘 · 我的网盘", subtitle: state.quarkCookie.isEmpty ? "填 Cookie 浏览我的网盘 · 会员满速" : "已填 Cookie · 会员满速取直链") { showQuark = true }
-                    .padding(12).background(Theme.surface).cornerRadius(14)
-
-                Text("播放历史").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.text1)
-                if history.isEmpty {
-                    Text("暂无历史").font(.system(size: 13)).foregroundColor(Theme.text3)
-                } else {
-                    ForEach(history, id: \.bvid) { h in
-                        Button { urlText = h.bvid; parseAndPlay() } label: {
-                            // 横版卡片：左 16:9 封面 + 右标题/来源（Clean 定稿）
-                            HStack(spacing: 12) {
-                                AsyncImage(url: URL(string: h.cover)) { ph in
-                                    if ph.image != nil {
-                                        ph.image?.resizable().scaledToFill()
-                                    } else {
-                                        Theme.surface2
-                                    }
-                                }
-                                .frame(width: 112, height: 63)
-                                .cornerRadius(14)
-                                .clipped()
-                                VStack(alignment: .leading, spacing: 3) {
-                                    Text(h.title).font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text1).lineLimit(2)
-                                    Text("\(h.owner) · \(h.bvid)").font(.system(size: 11)).foregroundColor(Theme.text3)
-                                }
-                                Spacer()
-                                Text(Theme.sym("play.circle")).foregroundColor(Theme.accent)
-                            }
-                            .padding(10).background(Theme.surface).cornerRadius(20)
-                        }
+                if sourcesChip == 0 {
+                    // 解析输入行
+                    HStack(spacing: 8) {
+                        Text(Theme.sym("link")).font(.system(size: 15)).foregroundColor(Theme.text3)
+                        TextField("粘贴 B 站链接 / BV 号 / 分享文案", text: $urlText)
+                            .foregroundColor(Theme.text1).font(.system(size: 14)).disableAutocorrection(true)
+                            .focused($focusedField, equals: .urlText)
+                        Button(parsing ? "解析中…" : "解析") { parseAndPlay() }
+                            .disabled(parsing || urlText.isEmpty)
+                            .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.onPrimary)
+                            .padding(.horizontal, 18).padding(.vertical, 10)
+                            .background(Theme.primary).cornerRadius(20)
                     }
+                    .padding(.horizontal, 14).padding(.vertical, 6)
+                    .frame(height: 56)
+                    .background(Theme.surface2).cornerRadius(22)
+
+                    // 账号卡
+                    HStack(spacing: 12) {
+                        Text(Theme.sym("person.crop.circle")).font(.system(size: 18)).foregroundColor(Theme.primary)
+                            .frame(width: 34, height: 34).background(Theme.surface2).cornerRadius(10)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(state.isLoggedIn ? state.uname : "未登录")
+                                .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text1)
+                            Text(state.isLoggedIn ? (state.vipLabel.isEmpty ? "已登录" : "\(state.vipLabel) · 已解锁 1080P+/4K") : "扫码登录可解锁 1080P")
+                                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                        }
+                        Spacer()
+                        Button(state.isLoggedIn ? "退出登录" : "扫码登录") { showLogin = true }
+                            .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
+                    }
+                    .padding(12).background(Theme.surface).cornerRadius(18)
+
+                    // 夸克网盘入口
+                    HStack(spacing: 12) {
+                        Text(Theme.sym("link")).font(.system(size: 18)).foregroundColor(Theme.text2)
+                            .frame(width: 34, height: 34).background(Theme.surface2).cornerRadius(10)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("夸克网盘 · 我的网盘")
+                                .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text1)
+                            Text(state.quarkCookie.isEmpty ? "填 Cookie 浏览我的网盘 · 会员满速" : "已填 Cookie · 会员满速取直链")
+                                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                        }
+                        Spacer()
+                        Button("打开") { showQuark = true }
+                            .font(.system(size: 13, weight: .semibold)).foregroundColor(.blue)
+                    }
+                    .padding(12).background(Theme.surface).cornerRadius(18)
+
+                    // 最近播放（横版卡片）
+                    Text("最近播放").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.text1)
+                        .padding(.top, 6)
+                    historyCards
+                } else {
+                    Text("播放历史").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.text1)
+                    historyCards
                 }
             }
             .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 90)
         }
     }
 
-    // MARK: 我的页（设置块自放映页迁入，安卓 Clean 同款分组）
+    private var historyCards: some View {
+        Group {
+            if history.isEmpty {
+                Text("暂无历史").font(.system(size: 13)).foregroundColor(Theme.text3)
+            } else {
+                ForEach(history, id: \.bvid) { h in
+                    Button { urlText = h.bvid; parseAndPlay() } label: {
+                        HStack(spacing: 12) {
+                            ZStack(alignment: .bottomTrailing) {
+                                AsyncImage(url: URL(string: h.cover)) { ph in
+                                    if ph.image != nil { ph.image?.resizable().scaledToFill() }
+                                    else { Theme.surface2 }
+                                }
+                                .frame(width: 112, height: 63).cornerRadius(12).clipped()
+                                if h.durationSec > 0 {
+                                    Text(fmtTime(Double(h.durationSec)))
+                                        .font(.system(size: 10, weight: .medium)).foregroundColor(.white)
+                                        .padding(.horizontal, 5).padding(.vertical, 2)
+                                        .background(Color.black.opacity(0.7)).cornerRadius(5)
+                                        .padding(4)
+                                }
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(h.title).font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text1).lineLimit(2)
+                                Text("时长 \(fmtTime(Double(h.durationSec)))").font(.system(size: 11)).foregroundColor(Theme.text3)
+                            }
+                            Spacer()
+                        }
+                        .padding(10).background(Theme.surface).cornerRadius(20)
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: 我的页（对齐安卓 Clean 定稿截图2：外观 / 个人 / 同步与房间 / 账号 分组卡）
     var mePage: some View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 14) {
-                // 设置入口行
-                VStack(spacing: 2) {
-                    SettingRow(title: "昵称", subtitle: state.nickname.isEmpty ? "点击设置房间内显示的名字" : "当前：\(state.nickname)") { showNickname = true }
-                    SettingRow(title: "同步服务器", subtitle: "\(state.syncHost):\(LocalStore.syncPort)（\(state.syncHost == LocalStore.defaultSyncHost ? "公共" : "自建")）· 点击修改") { showServer = true }
-                    SettingRow(title: "房主代取链下发", subtitle: state.shareDirectLink ? "开（成员免各自解析 · 点击切换）" : "关（成员各自解析 · 点击切换）", chevron: false) {
+                // 外观三档
+                Text("外观").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 4)
+                HStack(spacing: 0) {
+                    ForEach(0..<3, id: \.self) { idx in
+                        Button {
+                            state.setTheme(mode: idx,
+                                           systemDark: UITraitCollection.current.userInterfaceStyle == .dark)
+                        } label: {
+                            Text(["跟随系统", "深色", "浅色"][idx])
+                                .font(.system(size: 13, weight: LocalStore.shared.themeMode == idx ? .semibold : .regular))
+                                .foregroundColor(LocalStore.shared.themeMode == idx ? Theme.onPrimary : Theme.text2)
+                                .frame(maxWidth: .infinity).padding(.vertical, 10)
+                                .background(LocalStore.shared.themeMode == idx ? Theme.primary : Color.clear)
+                                .cornerRadius(14)
+                        }
+                    }
+                }
+                .padding(4).background(Theme.surface).cornerRadius(18)
+
+                // 个人
+                Text("个人").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 4)
+                meCard {
+                    SettingRow(title: "昵称", subtitle: nil) { showNickname = true }
+                }
+
+                // 同步与房间
+                Text("同步与房间").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 4)
+                meCard {
+                    SettingRow(title: "同步服务器", subtitle: nil) { showServer = true }
+                    Divider().background(Theme.surface3).padding(.leading, 12)
+                    meToggleRow(title: "房主代取链接下发", sub: "成员可直接加入或复制探针地址",
+                                on: state.shareDirectLink) {
                         state.shareDirectLink.toggle()
                         LocalStore.shared.setShareDirectLink(state.shareDirectLink)
-                        state.toast(state.shareDirectLink ? "已开启房主代取链下发" : "已关闭，成员各自解析")
+                        state.toast(state.shareDirectLink ? "已开启，可复制房链接" : "已关闭，成员只能房码加入")
                     }
-                    SettingRow(title: "房主退出二次确认", subtitle: state.ownerExitConfirm ? "开（退出会解散房间并踢出成员，防误触）" : "关（房主退出直接解散房间）", chevron: false) {
+                    Divider().background(Theme.surface3).padding(.leading, 12)
+                    meToggleRow(title: "房主退出二次确认", sub: "点后房间解散提示",
+                                on: state.ownerExitConfirm) {
                         state.ownerExitConfirm.toggle()
                         LocalStore.shared.setOwnerExitConfirm(state.ownerExitConfirm)
-                        state.toast(state.ownerExitConfirm ? "已开启房主退出二次确认" : "已关闭房主退出二次确认")
+                        state.toast(state.ownerExitConfirm ? "已开启，房主退出需确认" : "已关闭，房主退出不确认")
                     }
-                    SettingRow(title: "夸克网盘", subtitle: state.quarkCookie.isEmpty ? "填 Cookie 浏览我的网盘 · 会员满速" : "已填 Cookie · 点击浏览我的网盘 · 会员满速") { showQuark = true }
-                    SettingRow(title: "更多设置", subtitle: "画质 / 解码 / 弹幕 / 账号") { showSettings = true }
+                    Text("房主离开时房间会解散并通知所有成员一起退出")
+                        .font(.system(size: 11)).foregroundColor(Theme.text3)
+                        .padding(.horizontal, 12).padding(.bottom, 10)
                 }
-                .padding(.horizontal, 4)
-                Text("账号").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.text1)
-                VStack(spacing: 2) {
-                    SettingRow(title: state.isLoggedIn ? state.uname : "未登录",
-                               subtitle: state.isLoggedIn ? (state.vipLabel.isEmpty ? "已登录" : "\(state.vipLabel) · 可解锁 1080P+/4K") : "扫码登录解锁 1080P") { showLogin = true }
+
+                // 账号
+                Text("账号").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 4)
+                meCard {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(state.isLoggedIn ? state.uname : "B 站账号")
+                                .font(.system(size: 14, weight: .medium))
+                                .foregroundColor(state.isLoggedIn ? .red : .blue)
+                            Text(state.isLoggedIn ? (state.vipLabel.isEmpty ? "普通账号 · 最高 1080P" : "\(state.vipLabel) · 可观看 1080P+ / 4K") : "未登录 · 最高 720P")
+                                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                        }
+                        Spacer()
+                        Button(state.isLoggedIn ? "退出登录" : "扫码登录") { showLogin = true }
+                            .font(.system(size: 13)).foregroundColor(Theme.text2)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    Divider().background(Theme.surface3).padding(.leading, 12)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("夸克网盘").font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
+                            Text(state.quarkCookie.isEmpty ? "未配置 Cookie · 配置后可播网盘片源" : "Cookie 已配置 · 可播放网盘片源")
+                                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                        }
+                        Spacer()
+                        Button("打开") { showQuark = true }
+                            .font(.system(size: 13)).foregroundColor(Theme.text2)
+                        Text(">").font(.system(size: 12)).foregroundColor(Theme.text3)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .contentShape(Rectangle())
+                    .onTapGesture { showQuark = true }
+                }
+
+                // 更多入口（保留功能）
+                meCard {
+                    SettingRow(title: "更多设置", subtitle: "画质 / 解码 / 弹幕") { showSettings = true }
+                    Divider().background(Theme.surface3).padding(.leading, 12)
                     SettingRow(title: "房间聊天", subtitle: "聊天 / 弹幕 / 账号") { showChat = true }
+                    Divider().background(Theme.surface3).padding(.leading, 12)
                     SettingRow(title: "邀请链接", subtitle: "生成 / 复制房间邀请链接") { showInviteLink = true }
                 }
-                .padding(.horizontal, 4)
 
-                Text("放映厅 Clean · v0.48").font(.system(size: 11)).foregroundColor(Theme.text3)
+                Text("放映厅 Clean · v0.48-clean.1").font(.system(size: 11)).foregroundColor(Theme.text3)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 10)
             }
-            .padding(.horizontal, 16).padding(.top, 64).padding(.bottom, 30)
+            .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 30)
         }
         .dismissKeyboardOnScroll()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    private func meCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) { content() }
+            .background(Theme.surface).cornerRadius(18)
+    }
+
+    private func meToggleRow(title: String, sub: String, on: Bool, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
+                Text(sub).font(.system(size: 11)).foregroundColor(Theme.text3)
+            }
+            Spacer()
+            Button(action: action) {
+                RoundedRectangle(cornerRadius: 13)
+                    .fill(on ? Theme.primary : Theme.surface3.opacity(0.85))
+                    .frame(width: 46, height: 28)
+                    .overlay(
+                        Circle().fill(on ? Theme.onPrimary : .white)
+                            .frame(width: 22, height: 22)
+                            .offset(x: on ? 9 : -9)
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 10)
     }
 
     var themeBtn: some View {
@@ -553,6 +693,24 @@ struct HomeView: View {
             sync.setRoomFallback(fileId: saved.bvid, posSec: saved.posMs > 0 ? Double(saved.posMs) / 1000.0 : -1)
         } else if let b = bvid, !b.isEmpty {
             sync.setRoomFallback(fileId: b, posSec: -1)
+        }
+    }
+
+    /// 体验片：B 站搜索关键词取第一个视频 → 建房播放（对齐安卓 createRoomWithDemo）
+    func createRoomWithDemo(_ keyword: String) {
+        state.toast("正在为「\(keyword)」找片源…")
+        DispatchQueue.global(qos: .utility).async {
+            let bvid = BiliParser.searchFirstVideo(keyword)
+            DispatchQueue.main.async {
+                guard let bv = bvid else {
+                    state.toast("没搜到合适的体验片，请手动粘贴链接")
+                    return
+                }
+                let link = "https://www.bilibili.com/video/\(bv)"
+                urlText = link
+                tab = 1
+                parseAndPlay()
+            }
         }
     }
 

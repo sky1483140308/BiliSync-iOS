@@ -146,10 +146,11 @@ struct Chip: View {
         Button(action: action) {
             Text(text)
                 .font(.system(size: 13, weight: selected ? .semibold : .regular))
-                .foregroundColor(selected ? Theme.onPrimary : Theme.text1)
+                // 容器染色选中态：选中标签保持可读墨色文字，用强调色容器底标记（定稿 §2.2）
+                .foregroundColor(selected ? Theme.text1 : Theme.text3)
                 .padding(.horizontal, 14).padding(.vertical, 8)
-                .background(selected ? Theme.primary : Theme.surface2)
-                .cornerRadius(14)
+                .background(selected ? Theme.accent.opacity(0.28) : Theme.surface)
+                .cornerRadius(16)
         }
     }
 }
