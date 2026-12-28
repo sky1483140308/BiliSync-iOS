@@ -860,7 +860,7 @@ struct PlayerView: View {
                 set: { subtitles.setFontSize(Int($0.rounded())) }
             ), in: 12...32, step: 2)
             if isEmbedded {
-                Text("内嵌字幕字号将在下次切换片源或重播后生效")
+                Text("内嵌字幕字号受当前环境限制，建议使用网盘外挂字幕")
                     .font(.system(size: 11)).foregroundColor(Theme.text3)
             }
         }
