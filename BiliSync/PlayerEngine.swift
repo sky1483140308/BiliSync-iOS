@@ -332,10 +332,14 @@ final class PlayerEngine: NSObject {
         opts.append("avcodec-threads=2")
         // VLC 3.0 文本内嵌字幕默认 subsdec-encoding="" → 回退 CP1252（不支持中文），
         // GBK/GB18030 内封字幕会解成乱码/□□□。设 GB18030 并保留 subsdec-autodetect-utf8=1。
-        // 注：libVLC 3 的 freetype-* 选项只从实例配置读，media option 对字幕无效；但
-        // VLCMediaPlayer(options:) 在 iDroid 上会崩，故此处仅保留无副作用的编码选项。
         opts.append("subsdec-encoding=GB18030")
         opts.append("subsdec-autodetect-utf8=1")
+        // iDroid 实测：media option 里的 freetype-font 指向 App 自带并注册进 CoreText 的
+        // 单 face 中文字体 HYQiHei-55S，能让繁体/简体内嵌字幕正常显示（owner17 验证）。
+        // owner19 回退共享实例时误删了这两行，导致又落回 PingFangUI.ttc - 180 全是 □□□。
+        // 注意：只加 media option，绝不用 VLCMediaPlayer(options:)（会分配独立 libVLC 致 iDroid 闪退）。
+        opts.append("freetype-font=HYQiHei-55S")
+        opts.append("freetype-monofont=HYQiHei-55S")
         if spec.isQuark {
             // http-reconnect=0 会让 HLS 分片一次失败就永久卡缓冲，改为允许重连；
             // 绝不能用 http-continuous=1：它让 VLC HTTP access 走 live 模式（读到 EOF 自动重连重读），
