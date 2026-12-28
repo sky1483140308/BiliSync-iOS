@@ -175,9 +175,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         c.roomOwner = state.roomOwner
         client = c
         c.start(fileId: fileId, durationSec: durationSec)
-        stateTimer = Timer.scheduledTimer(withTimeInterval: 1.0, repeats: true) { [weak self] _ in
+        let heart = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
             self?.syncTick()
         }
+        // 心跳必须挂 .common：scheduledTimer 只进 default 模式，一旦手指按住屏幕
+        // （拖进度条、滑房间列表）就停跳；服务器端会按「上次上报位置 + 已过时间」推算，
+        // 停跳期间算出来的本机进度是假的，安卓侧就表现为把你拉回老位置
+        RunLoop.main.add(heart, forMode: .common)
+        stateTimer = heart
         // 加入别人的房间：先确认房间里确实有房主/成员在线，避免输错房间码也能“进入”一个不存在的空房间
         if isOwner {
             cancelJoinVerify()
@@ -825,8 +830,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             }
             return
         }
-        // 本地正在拖动/等待 seek 生效：不做常规纠偏，避免把进度条拉回旧位置
-        if state.seekingByUser || PlayerEngine.shared.isSeeking { return }
+        // 本地正在拖动/等待 seek 生效：不做常规纠偏，避免把进度条拉回旧位置。
+        // 用 userSeekActive（带到期时间）而不是裸标志位：裸标志一旦等不到抬手/seek 完成回调
+        // 就永久为真，本机将永远拒绝房间纠偏 —— 跨端「彻底不再同步」就是这么来的。
+        if state.userSeekActive || PlayerEngine.shared.isSeeking { return }
+        if state.seekingByUser { state.endUserSeek() }
         // 安卓点暂停是明确的同步指令：iOS 端夸克片源缓冲状态抖动（state=buffering 频繁），
         // 若被下面的缓冲保护吞掉，就表现为「安卓暂停 iOS 不生效、进度条不动」。
         // 暂停态必须穿透缓冲保护，并把进度条对齐到房间暂停位置。
@@ -872,6 +880,16 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         state.posSec = target
     }
 
+    /// 本机上报进度：以 VLC 的真实播放位置为准，不再取界面镜像 state.posSec。
+    /// 界面镜像天生会滞后/冻结（控件 4.5s 自动隐藏会卸载 Slider 子树、拖动标志可能等不到
+    /// 抬手回调、切主题时 .id(themeRevision) 整树重建把 @State 归零）。而 handleState 每收到
+    /// 一条房间状态就用本函数回一条 playstate —— 假位置会被反复广播，污染全局进度，
+    /// 表现为「iOS 上报的位置根本不是它在放的位置」，安卓/苹果互相往回撤。
+    private func reportPosition() -> Double {
+        let p = PlayerEngine.shared.position
+        return p.isFinite && p >= 0 ? p : state.posSec
+    }
+
     func getLocalState() -> (position: Double, paused: Bool, doSeek: Bool)? {
         guard state.result != nil || state.waitingForSource else { return nil }
         // 预览暂停等待用户点播放：不上报任何 playstate，避免把房间其他人的播放暂停或进度拉回
@@ -891,7 +909,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 导致其他成员（尤其播放顺畅的一端）被不断往回拉。
         if PlayerEngine.shared.isBuffering { return nil }
         if PlayerEngine.shared.hasStarted || PlayerEngine.shared.isPlaying {
-            return (state.posSec, state.paused, false)
+            return (reportPosition(), state.paused, false)
         }
         // 起播缓冲期：本机明确处于播放 intent 时上报期望状态，避免房间一直停留在 paused@0、
         // 反复下发暂停把刚点播放的 VLC 掐死（对齐安卓 applyResult 后 reportLocal(false)）

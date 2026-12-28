@@ -35,6 +35,8 @@ struct PlayerView: View {
     @State private var switchingPart = false
     @State private var seekValue: Double = 0
     @State private var dragging = false
+    // 拖动保护保险丝：「抬手」回调如果因为控件被卸载/手势截断而没送到，超时强制解除
+    @State private var dragWatchdog: DispatchWorkItem?
     // 拖动结束后的短暂保护窗口：期间不让 tick/房间同步把 seekValue 拉回旧位置（修复播放中拖动「没反应」）
     @State private var seekHoldUntil: Date = Date.distantPast
     @State private var hideWork: DispatchWorkItem?
@@ -551,10 +553,20 @@ struct PlayerView: View {
                     .foregroundColor(.white).frame(width: 46)
                 Slider(value: $seekValue, in: 0...max(1, state.durationSec), onEditingChanged: { editing in
                     dragging = editing
+                    dragWatchdog?.cancel(); dragWatchdog = nil
                     if editing {
-                        state.seekingByUser = true
+                        // 拖动期间必须取消自动隐藏：4.5s 到点会把整条 bottomBar（连同 Slider 和
+                        // onEditingChanged 回调）从视图树上卸载，「抬手」就永远不会执行 →
+                        // dragging 卡在真，进度条冻结且本机从此不接受房间纠偏
+                        hideWork?.cancel()
+                        state.beginUserSeek(ttl: 15)
+                        let w = DispatchWorkItem { self.releaseDragGuard() }
+                        dragWatchdog = w
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: w)
                     } else {
+                        state.endUserSeek()
                         seekTo(seekValue)
+                        scheduleAutoHide()
                     }
                 })
                 .onChange(of: state.posSec) { _ in
@@ -697,6 +709,7 @@ struct PlayerView: View {
     private func lockScreen() {
         hideWork?.cancel()
         unlockHideWork?.cancel()
+        releaseDragGuard(resumeAutoHide: false)   // 控件整块被卸载，抬手回调同样收不到
         withAnimation(.easeInOut(duration: 0.18)) {
             locked = true
             unlockVisible = false
@@ -727,17 +740,26 @@ struct PlayerView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: w)
     }
 
+    /// 解除「正在拖动」保护：抬手、被锁屏/隐藏打断、或保险丝超时时调用。
+    /// 没有它，一次丢失的抬手回调就能让本机永久停留在 dragging=true 的假状态。
+    private func releaseDragGuard(resumeAutoHide: Bool = true) {
+        dragWatchdog?.cancel(); dragWatchdog = nil
+        dragging = false
+        state.endUserSeek()
+        if resumeAutoHide { scheduleAutoHide() }
+    }
+
     /// 进度拖动 / ±10s：乐观更新 UI + 1.8s 保护窗口，避免 VLC seek 生效前被旧位置回调或房间状态拉回
     private func seekTo(_ target: Double) {
         let t = max(0, min(target, max(1, state.durationSec)))
         seekHoldUntil = Date().addingTimeInterval(1.8)
         seekValue = t
         state.posSec = t
-        state.seekingByUser = true
+        state.beginUserSeek(ttl: 2.5)
         PlayerEngine.shared.seek(t)
         sync.noteLocalAction()
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
-            if !PlayerEngine.shared.isSeeking { state.seekingByUser = false }
+            if !PlayerEngine.shared.isSeeking { state.endUserSeek() }
         }
     }
 

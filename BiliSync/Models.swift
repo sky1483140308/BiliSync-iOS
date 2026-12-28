@@ -231,6 +231,25 @@ final class AppState: ObservableObject {
     @Published var durationSec: Double = 0
     @Published var paused: Bool = false
     @Published var seekingByUser: Bool = false
+    /// seek 保护窗口的到期时间。必须是带期限的：这个标志一旦被置真又等不到「抬手/seek 完成」
+    /// 回调（控件 4.5s 自动隐藏把 Slider 子树连同回调一起卸载、锁屏、手势被浮层吃掉），
+    /// 就会永久为真 —— 同步层从此拒绝一切房间纠偏，界面进度条也不再跟随播放器，
+    /// 表现就是「本机条冻住 + 安卓苹果互相同步不上」。
+    private var seekingDeadline = Date.distantPast
+
+    /// 进入用户 seek 保护窗口（ttl 秒后自动失效，不依赖任何 UI 回调）
+    func beginUserSeek(ttl: TimeInterval = 2.5) {
+        seekingByUser = true
+        seekingDeadline = Date().addingTimeInterval(ttl)
+    }
+
+    func endUserSeek() {
+        seekingByUser = false
+        seekingDeadline = Date.distantPast
+    }
+
+    /// 同步层判定位：纯读取（不在 getter 里改 @Published），到期即为假
+    var userSeekActive: Bool { seekingByUser && Date() < seekingDeadline }
     @Published var toastText: String = ""
     @Published var toastVisible: Bool = false
     private var toastTimer: Timer?

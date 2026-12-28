@@ -109,7 +109,7 @@ final class PlayerEngine: NSObject {
             }
         }
         observePlayer(player)
-        self.tickTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        let tick = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self = self, self.player.isPlaying else { return }
             // 拖动 seek 生效前：VLC 仍会短时间返回旧位置，跳过回调避免进度条被拉回
             if let tgt = self.seekTargetPos {
@@ -127,6 +127,10 @@ final class PlayerEngine: NSObject {
             self.onStateChange?(true, pos, dur)
             self.syncMediaCenter(playing: true)
         }
+        // 必须挂到 .common：scheduledTimer 只进 default 模式，手指按住屏幕/滑列表期间
+        // 整个取时链会停摆，界面与上报同时冻结（松手才追上 → 跨端进度对不上）
+        RunLoop.main.add(tick, forMode: .common)
+        self.tickTimer = tick
     }
 
     private func observePlayer(_ p: VLCMediaPlayer) {
