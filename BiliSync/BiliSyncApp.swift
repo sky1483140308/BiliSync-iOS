@@ -84,16 +84,17 @@ struct BiliSyncApp: App {
                         .allowsHitTesting(false)
                     }
                 }
-            }
+                }
+            .id(state.themeRevision)
+            .preferredColorScheme(state.themeMode == 2 ? .light : (state.themeMode == 1 ? .dark : nil))
             .animation(.easeInOut(duration: 0.2), value: state.showingPlayer)
-            // 进房/打开播放器时收起首页输入框残留的键盘（ZStack 覆盖不会自动 resignFirstResponder）
+            // 进房/打开播放器时收起首页输入框
             .onChange(of: state.showingPlayer) { showing in
                 if showing { Self.dismissKeyboard() }
             }
             .onOpenURL { url in
                 handleDeepLink(url)
             }
-            .preferredColorScheme(.dark)
         }
     }
 
@@ -117,6 +118,11 @@ struct BiliSyncApp: App {
 }
 
 final class AppDelegate: NSObject, UIApplicationDelegate {
+    func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        Theme.applyTheme(mode: LocalStore.shared.themeMode,
+                         systemDark: UITraitCollection.current.userInterfaceStyle == .dark)
+        return true
+    }
     func application(_ application: UIApplication,
                      supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
         // iPad 多任务硬要求：任意窗口尺寸四向支持（定稿 §8.3）；

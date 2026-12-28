@@ -6,8 +6,8 @@ options:
   generateEmptyDirectories: true
 settings:
   base:
-    PRODUCT_BUNDLE_IDENTIFIER: top.bilisync.clean
-    MARKETING_VERSION: "0.48-clean.1"
+    PRODUCT_BUNDLE_IDENTIFIER: top.bilisync
+    MARKETING_VERSION: "0.48"
     CURRENT_PROJECT_VERSION: "48"
     SWIFT_VERSION: "5.9"
     TARGETED_DEVICE_FAMILY: "1,2"
@@ -34,6 +34,6 @@ targets:
     settings:
       base:
         PRODUCT_NAME: BiliSync
-        PRODUCT_BUNDLE_IDENTIFIER: top.bilisync.clean
+        PRODUCT_BUNDLE_IDENTIFIER: top.bilisync
         INFOPLIST_FILE: BiliSync/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

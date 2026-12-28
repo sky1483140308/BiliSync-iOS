@@ -5,6 +5,12 @@ final class LocalStore {
     static let shared = LocalStore()
     private let defs = UserDefaults.standard
 
+    // ---- 外观主题（Clean 规范）：0 跟随系统 / 1 深色 / 2 浅色 ----
+    var themeMode: Int {
+        get { defs.integer(forKey: "clean_theme_mode") }
+        set { defs.set(newValue, forKey: "clean_theme_mode") }
+    }
+
     struct RoomEntry: Codable {
         var code: String
         var title: String

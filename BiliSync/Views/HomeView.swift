@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct HomeView: View {
     @ObservedObject var state = AppState.shared
@@ -35,7 +36,12 @@ struct HomeView: View {
                     mePage
                 }
             }
-            // 顶部三胶囊导航（悬浮，安卓 TopNav3 同款）
+            // 顶部三胶囊导航（悬浮，安卓 TopNav3 同款）+ 右侧主题切换
+            HStack(spacing: 0) {
+                Spacer()
+                themeBtn
+            }
+            .padding(.horizontal, 14).padding(.top, 6)
             VStack(spacing: 0) { topNav }.padding(.top, 6)
         }
         .sheet(isPresented: $showCreate) { CreateRoomSheet(onCreate: { room, url, quark in
@@ -113,6 +119,23 @@ struct HomeView: View {
     var roomsPage: some View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 14) {
+                Text("外观").font(.system(size: 12)).foregroundColor(Theme.text3)
+                HStack(spacing: 8) {
+                    ForEach(0..<3, id: \.self) { idx in
+                        Button {
+                            state.setTheme(mode: idx,
+                                           systemDark: UITraitCollection.current.userInterfaceStyle == .dark)
+                        } label: {
+                            Text(["跟随系统", "深色", "浅色"][idx])
+                                .font(.system(size: 13, weight: LocalStore.shared.themeMode == idx ? .semibold : .regular))
+                                .foregroundColor(LocalStore.shared.themeMode == idx ? Theme.text1 : Theme.text3)
+                                .frame(maxWidth: .infinity).padding(.vertical, 10)
+                                .background(LocalStore.shared.themeMode == idx ? Theme.accent.opacity(0.24) : Theme.surface2)
+                                .cornerRadius(16)
+                        }
+                    }
+                }
+                .padding(.horizontal, 4)
                 // Hero 卡（双猫插画 + 粉色柔光晕，安卓端同款）
                 ZStack(alignment: .trailing) {
                     LinearGradient(colors: [Theme.surface2, Theme.surface], startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -121,7 +144,7 @@ struct HomeView: View {
                             RadialGradient(colors: [Color(red: 0.98, green: 0.61, blue: 0.71).opacity(0.20), .clear],
                                            center: UnitPoint(x: 0.72, y: 0.52),
                                            startRadius: 0, endRadius: geo.size.width * 0.55)
-                            Image("HeroCats")
+                            Image(Theme.isDark ? "HeroCats" : "HeroCatsLight")
                                 .resizable().scaledToFit()
                                 .frame(width: geo.size.width * 0.42, alignment: .bottom)
                                 .frame(maxHeight: .infinity, alignment: .bottom)
@@ -355,6 +378,18 @@ struct HomeView: View {
         }
         .dismissKeyboardOnScroll()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    var themeBtn: some View {
+        Button {
+            state.setTheme(mode: Theme.isDark ? 2 : 1,
+                           systemDark: UITraitCollection.current.userInterfaceStyle == .dark)
+        } label: {
+            Image(systemName: Theme.isDark ? "sun.max.fill" : "moon.fill")
+                .font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
+                .frame(width: 44, height: 44)
+                .background(Theme.surface.opacity(0.92)).cornerRadius(22)
+        }
     }
 
     // 顶部三胶囊导航（安卓 TopNav3 同款）

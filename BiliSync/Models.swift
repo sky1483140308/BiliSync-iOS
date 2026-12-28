@@ -175,6 +175,16 @@ enum BiliQuality {
 // MARK: - 全局共享状态（对应 Android PlayBridge + MainActivity 的播放/同步状态）
 
 final class AppState: ObservableObject {
+    @Published var themeRevision = 0
+    @Published var themeMode = 0
+
+    /// 切换主题：持久化 + 应用 + 触发全量重建（iOS 静态色板需要重建视图树）
+    func setTheme(mode: Int, systemDark: Bool) {
+        LocalStore.shared.themeMode = mode
+        themeMode = mode
+        Theme.applyTheme(mode: mode, systemDark: systemDark)
+        themeRevision += 1
+    }
     static let shared = AppState()
 
     // 账号

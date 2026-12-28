@@ -313,7 +313,7 @@ struct PlayerView: View {
                     RoomChatDock(compact: true, onClose: {
                         withAnimation(.easeInOut(duration: 0.18)) { showChatOverlay = false }
                         BiliSyncApp.dismissKeyboard()
-                    })
+                    }, onPickParts: { withAnimation { showParts.toggle() } }, onInvite: { showInvite = true }, onSwitchSource: { showSwitch = true })
                         .frame(width: min(330, size.width * 0.42))
                         .padding(.trailing, 10).padding(.top, 10).padding(.bottom, 10 + keyboardHeight)
                         .background(Theme.surface.opacity(0.96)).cornerRadius(18)
@@ -337,7 +337,7 @@ struct PlayerView: View {
                 RoomChatDock(compact: true, onClose: {
                     withAnimation(.easeInOut(duration: 0.18)) { padChatCollapsed = true }
                     BiliSyncApp.dismissKeyboard()
-                })
+                }, onPickParts: { withAnimation { showParts.toggle() } }, onInvite: { showInvite = true }, onSwitchSource: { showSwitch = true })
                     .frame(width: sidebarWidth)
                     .frame(maxHeight: .infinity)
                     .background(Theme.surface)
@@ -1270,6 +1270,10 @@ struct RoomChatDock: View {
     var compact: Bool = false
     /// 横屏浮层：面板内也能关闭（与底栏评论按钮 toggle 双向一致）
     var onClose: (() -> Void)? = nil
+    /// 胶囊行动作（安卓 Clean 同款）：换P / 邀请 / 换源
+    var onPickParts: (() -> Void)? = nil
+    var onInvite: (() -> Void)? = nil
+    var onSwitchSource: (() -> Void)? = nil
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1316,6 +1320,15 @@ struct RoomChatDock: View {
                         }
                     }
                 }.padding(.horizontal, 14).padding(.bottom, 7)
+            }
+
+            if onPickParts != nil || onInvite != nil || onSwitchSource != nil {
+                HStack(spacing: 8) {
+                    dockPill("换P / 分集", onPickParts)
+                    dockPill("邀请好友", onInvite)
+                    dockPill("粘贴换源", onSwitchSource)
+                }
+                .padding(.horizontal, 14).padding(.bottom, 8)
             }
 
             Divider().background(Theme.surface2)
@@ -1365,6 +1378,17 @@ struct RoomChatDock: View {
             .padding(12)
         }
         .background(Theme.bg)
+    }
+
+    private func dockPill(_ title: String, _ action: (() -> Void)?) -> some View {
+        Button {
+            action?()
+        } label: {
+            Text(title)
+                .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text1)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .background(Theme.surface2).cornerRadius(16)
+        }
     }
 
     func send() {
