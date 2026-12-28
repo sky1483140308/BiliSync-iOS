@@ -9,12 +9,10 @@ struct HomeView: View {
     @State private var urlText = ""
     @State private var showCreate = false
     @State private var showQuark = false
-    @State private var showChat = false
     @State private var showLogin = false
     @State private var showServer = false
     @State private var showNickname = false
     @State private var showInviteLink = false
-    @State private var showSettings = false
     @State private var showOwnerExitConfirm = false
     @State private var sourcesChip = 0  // 0=视频链接 1=播放历史
     @State private var rooms: [LocalStore.RoomEntry] = LocalStore.shared.rooms()
@@ -59,12 +57,10 @@ struct HomeView: View {
             onHelp: { state.toast("粘贴 B 站链接 / BV 号，或登录夸克网盘选片；体验片会自动搜索 B 站免费视频") }
         ) }
         .sheet(isPresented: $showQuark) { QuarkBrowserSheet() }
-        .sheet(isPresented: $showChat) { ChatSheet() }
         .sheet(isPresented: $showLogin) { LoginSheet() }
         .sheet(isPresented: $showServer) { ServerSheet() }
         .sheet(isPresented: $showNickname) { NicknameSheet() }
         .sheet(isPresented: $showInviteLink) { InviteLinkSheet() }
-        .sheet(isPresented: $showSettings) { MoreSettingsSheet() }
         .alert("解散房间？", isPresented: $showOwnerExitConfirm) {
             Button("取消", role: .cancel) {}
             Button("解散房间", role: .destructive) { doLeaveRoom() }
@@ -480,15 +476,6 @@ struct HomeView: View {
                     .padding(.vertical, 11).padding(.leading, 14).padding(.trailing, 12)
                     .contentShape(Rectangle())
                     .onTapGesture { showQuark = true }
-                }
-
-                // 更多入口（保留功能）
-                meCard {
-                    SettingRow(title: "更多设置", subtitle: "画质 / 解码 / 弹幕") { showSettings = true }
-                    Divider().background(Theme.surface3).padding(.leading, 14)
-                    SettingRow(title: "房间聊天", subtitle: "聊天 / 弹幕 / 账号") { showChat = true }
-                    Divider().background(Theme.surface3).padding(.leading, 14)
-                    SettingRow(title: "邀请链接", subtitle: "生成 / 复制房间邀请链接") { showInviteLink = true }
                 }
 
                 Text("放映厅 Clean · v0.48-clean.1").font(.system(size: 11)).foregroundColor(Theme.text3)
