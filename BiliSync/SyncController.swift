@@ -603,7 +603,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 self.dissolveRoomByOwner("房主已离开，房间已解散")
             }
             ownerGoneWork = w
-            DispatchQueue.main.asyncAfter(deadline: .now() + 6.0, execute: w)
+            // 房主网络抖动/切后台重连通常 1.5~4 秒，偶发 15~20 秒；6 秒太短会把仍在线的房主误判为离开
+            // （服务端会先广播一条 left:true，随后房主重连回来，成员若已解散就造成「房主还在却显示房间已销毁」）。
+            // 延长到 20 秒，期间只要房主重连回到 List 就会 cancel 掉这个倒计时。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20.0, execute: w)
         }
         let joined = users.filter { !old.contains($0) && $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         let hasOther = users.contains { $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }

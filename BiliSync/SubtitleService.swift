@@ -129,12 +129,33 @@ final class SubtitleStore: ObservableObject {
         }
     }
 
-    /// PlayerEngine 在文件加载后回报内嵌字幕轨
+    /// 内嵌轨语言优先级：简体中文 > 其他中文 > 繁体 > 英文 > 日文 > 其他
+    static func languageRank(_ name: String) -> Int {
+        let l = name.lowercased()
+        if l.contains("chs") || l.contains("simplified") || l.contains("zh-cn") || l.contains("zh_cn") ||
+            l.contains("简体") || (l.contains("sc") && (l.contains("chinese") || l.contains("zh"))) { return 0 }
+        if l.contains("cht") || l.contains("traditional") || l.contains("zh-tw") || l.contains("zh_tw") ||
+            l.contains("繁体") { return 10 }
+        if l.contains("chi") || l.contains("chinese") || l.contains("中文") || l.contains("zh") { return 5 }
+        if l.contains("eng") || l.contains("english") || l.contains("英文") { return 20 }
+        if l.contains("jpn") || l.contains("japanese") || l.contains("日文") || l.contains("日语") { return 30 }
+        return 40
+    }
+
+    /// PlayerEngine 在文件加载后回报内嵌字幕轨：按语言排序，简体中文优先
     func updateEmbedded(_ list: [EmbeddedSubtitle]) {
-        embeddedTracks = list
+        let sorted = list.sorted { Self.languageRank($0.name) < Self.languageRank($1.name) }
+        embeddedTracks = sorted
+        // 没有 B 站字幕、没有网盘外挂字幕、且用户未选字幕时，自动启用第一条简体中文内嵌轨，
+        // 避免默认落在繁体/日文/英文轨上（表现为一堆看不懂的字幕或乱码）
+        if selectedLan.isEmpty, tracks.isEmpty, extFid.isEmpty,
+           let first = sorted.first, Self.languageRank(first.name) == 0 {
+            select("emb:\(first.id)")
+            return
+        }
         if selectedLan.hasPrefix("emb:") {
             let idx = Int(selectedLan.dropFirst(4)) ?? -1
-            if !list.contains(where: { $0.id == idx }) {
+            if !sorted.contains(where: { $0.id == idx }) {
                 selectedLan = ""
                 PlayerEngine.shared.setEmbeddedSubtitle(nil)
             }
