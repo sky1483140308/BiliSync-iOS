@@ -122,6 +122,8 @@ final class SubtitleStore: ObservableObject {
                     self.extCues = parsed
                     self.selectedLan = "ext"
                     self.cues = parsed
+                    // 外挂字幕走本地叠加渲染，必须关闭 VLC 内嵌轨，否则两者同时显示/交替造成闪烁重影
+                    PlayerEngine.shared.setEmbeddedSubtitle(nil)
                     self.statusText = "外挂字幕 · \(parsed.count) 条"
                     SyncplayClient.sdiag("ext subtitle loaded fid=\(fid) cues=\(parsed.count) name=\(name)")
                 }
@@ -146,9 +148,10 @@ final class SubtitleStore: ObservableObject {
     func updateEmbedded(_ list: [EmbeddedSubtitle]) {
         let sorted = list.sorted { Self.languageRank($0.name) < Self.languageRank($1.name) }
         embeddedTracks = sorted
-        // 没有 B 站字幕、没有网盘外挂字幕、且用户未选字幕时，自动启用第一条简体中文内嵌轨，
-        // 避免默认落在繁体/日文/英文轨上（表现为一堆看不懂的字幕或乱码）
-        if selectedLan.isEmpty, tracks.isEmpty, extFid.isEmpty,
+        // 没有 B 站字幕、没有网盘外挂字幕、外挂未在加载、且用户未选字幕时，自动启用第一条简体中文内嵌轨，
+        // 避免默认落在繁体/日文/英文轨上（表现为一堆看不懂的字幕或乱码）；
+        // 若正在加载外挂字幕，则不要自动开内嵌，等外挂加载完再决定，避免两者竞争闪烁。
+        if !loading, selectedLan.isEmpty, tracks.isEmpty, extFid.isEmpty,
            let first = sorted.first, Self.languageRank(first.name) == 0 {
             select("emb:\(first.id)")
             return

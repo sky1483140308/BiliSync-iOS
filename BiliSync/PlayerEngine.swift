@@ -327,6 +327,11 @@ final class PlayerEngine: NSObject {
         opts.append("network-caching=\(spec.isQuark ? 5000 : 1500)")
         opts.append("no-video-title-show")
         opts.append("avcodec-threads=2")
+        // VLC 3.0 文本内嵌字幕默认 subsdec-encoding="" → 回退 CP1252（不支持中文），
+        // GBK/GB18030 内封字幕会解成乱码/□□□。设 GB18030 并保留 subsdec-autodetect-utf8=1：
+        // UTF-8 字幕仍优先按 UTF-8 解析，非 UTF-8 的中文按 GB18030 转换。
+        opts.append("subsdec-encoding=GB18030")
+        opts.append("subsdec-autodetect-utf8=1")
         if spec.isQuark {
             // http-reconnect=0 会让 HLS 分片一次失败就永久卡缓冲，改为允许重连；
             // 绝不能用 http-continuous=1：它让 VLC HTTP access 走 live 模式（读到 EOF 自动重连重读），
@@ -503,7 +508,7 @@ final class PlayerEngine: NSObject {
         diag("set embedded subtitle index=\(target)", force: true)
     }
 
-    private func reportEmbeddedSubtitles() {
+    private func reportEmbeddedSubtitles() -> Bool {
         var names: [String] = []
         var indexes: [Int] = []
         if let arr = readObjc("videoSubTitlesNames") as? NSArray {
@@ -521,6 +526,8 @@ final class PlayerEngine: NSObject {
             list.append(EmbeddedSubtitle(id: idx, name: trimmed))
         }
         SubtitleStore.shared.updateEmbedded(list)
+        // 只按 SubtitleStore 的当前选择同步 VLC 内嵌轨；外挂/B站本地叠加时必须保持 -1，
+        // 避免内嵌轨与本地叠加字幕同时渲染造成闪烁/重影。
         let lan = SubtitleStore.shared.selectedLan
         if lan.hasPrefix("emb:"), let idx = Int(lan.dropFirst(4)), list.contains(where: { $0.id == idx }) {
             setEmbeddedSubtitle(idx)
@@ -528,6 +535,7 @@ final class PlayerEngine: NSObject {
             setEmbeddedSubtitle(nil)
         }
         diag("embedded subtitle tracks=\(list.map { "\($0.id):\($0.name)" }.joined(separator: ","))", force: true)
+        return !list.isEmpty
     }
 
     var position: Double { Double(player.time.intValue) / 1000.0 }
@@ -556,19 +564,26 @@ final class PlayerEngine: NSObject {
             hasStarted = true
             watchdog?.cancel(); watchdog = nil
             applyPendingSeekIfNeeded()
-            // 首次进入 playing 后枚举内嵌字幕轨；先立即关闭 VLC 自动内嵌，避免与本地叠加字幕同时出现
+            // 首次进入 playing 后枚举内嵌字幕轨；夸克起播常长时间 buffering，固定 0.4/1.5s 两次
+            // 可能都撞上 buffering 而跳过，导致这一代永远识别不到内嵌轨。改为轮询重试，
+            // 直到拿到轨列表或超过 12 次（6 秒）；期间只要外挂/B站本地叠加启用就保持内嵌 -1。
             if embeddedReportedGen != playGeneration {
-                embeddedReportedGen = playGeneration
                 let gen = playGeneration
                 setEmbeddedSubtitle(nil)
-                for delay in [0.4, 1.5] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                        guard let self = self, self.playGeneration == gen, !self.suspended else { return }
-                        if self.player.state == .playing || self.player.state == .paused {
-                            self.reportEmbeddedSubtitles()
+                var attempts = 0
+                func pollEmbedded() {
+                    guard let self = self, self.playGeneration == gen, !self.suspended else { return }
+                    if self.player.state == .playing || self.player.state == .paused {
+                        let got = self.reportEmbeddedSubtitles()
+                        if got || attempts >= 12 {
+                            self.embeddedReportedGen = gen
+                            return
                         }
                     }
+                    attempts += 1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: pollEmbedded)
                 }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: pollEmbedded)
             }
             if intendedPaused && lastSpec?.paused == true {
                 player.pause()
