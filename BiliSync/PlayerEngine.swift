@@ -109,6 +109,10 @@ final class PlayerEngine: NSObject {
             }
         }
         observePlayer(player)
+        // 旧 tick 必须先停：这里原先从不 invalidate，切片源/重建实例会累积多个定时器。
+        // 挂到 .common 之后它们不再因滑动而停摆，会同时重复回调 onStateChange（进度双写、上报抖动）
+        tickTimer?.invalidate()
+        tickTimer = nil
         let tick = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self = self, self.player.isPlaying else { return }
             // 拖动 seek 生效前：VLC 仍会短时间返回旧位置，跳过回调避免进度条被拉回
