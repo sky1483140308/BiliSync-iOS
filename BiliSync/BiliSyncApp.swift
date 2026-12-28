@@ -27,8 +27,37 @@ struct BiliSyncApp: App {
         }
         var err: Unmanaged<CFError>? = nil
         let ok = CTFontManagerRegisterFontsForURL(url as CFURL, .process, &err)
-        let msg = "CJK font register ok=\(ok) err=\(err?.takeRetainedValue().localizedDescription ?? "nil") url=\(url.lastPathComponent)"
-        SyncplayClient.sdiag(msg)
+        SyncplayClient.sdiag("CJK font register ok=\(ok) err=\(err?.takeRetainedValue().localizedDescription ?? "nil") url=\(url.lastPathComponent)")
+
+        // 诊断：模拟 VLC darwin.c 的字体选择，确认 iDroid CoreText 对中文的 fallback 目标
+        let desc = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL)
+        SyncplayClient.sdiag("CJK desc count=\(desc.map { CFArrayGetCount($0) } ?? -1)")
+        for name in ["HYQiHei-55S", "汉仪旗黑-55S"] {
+            if let f = CTFontCreateWithName(name as CFString, 0, nil) {
+                let fam = CTFontCopyFamilyName(f) as String? ?? "?"
+                let ps = CTFontCopyPostScriptName(f) as String? ?? "?"
+                SyncplayClient.sdiag("CTFontCreateWithName(\(name)) fam=\(fam) ps=\(ps)")
+            } else {
+                SyncplayClient.sdiag("CTFontCreateWithName(\(name)) = nil")
+            }
+        }
+        // 中文字符 fallback：CTFontCreateForString 是 VLC CoreText_GetFallbacks 的核心
+        let base = CTFontCreateWithName("HYQiHei-55S" as CFString, 0, nil)
+            ?? CTFontCreateWithName("Helvetica Neue" as CFString, 0, nil)
+        let s = "中" as CFString
+        let fb = CTFontCreateForString(base, s, CFRangeMake(0, 1))
+        let fbFam = CTFontCopyFamilyName(fb) as String? ?? "?"
+        let fbPs = CTFontCopyPostScriptName(fb) as String? ?? "?"
+        let fbDesc = CTFontDescriptorCreateWithNameAndSize(fbPs as CFString, 0)
+        let fbURL = CTFontDescriptorCopyAttribute(fbDesc, kCTFontURLAttribute) as? CFURL
+        let fbPath = (fbURL as URL?)?.path ?? "nil"
+        SyncplayClient.sdiag("CTFontCreateForString(中) fam=\(fbFam) ps=\(fbPs) path=\(fbPath)")
+        // PingFangUI.ttc 的 descriptor 数：验证 VLC darwin.c 的下标错位
+        let pfPath = "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc"
+        if FileManager.default.fileExists(atPath: pfPath) {
+            let pfDesc = CTFontManagerCreateFontDescriptorsFromURL(URL(fileURLWithPath: pfPath) as CFURL)
+            SyncplayClient.sdiag("PingFangUI.ttc desc count=\(pfDesc.map { CFArrayGetCount($0) } ?? -1)")
+        }
     }
 
     var body: some Scene {
