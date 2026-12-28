@@ -565,25 +565,22 @@ final class PlayerEngine: NSObject {
             watchdog?.cancel(); watchdog = nil
             applyPendingSeekIfNeeded()
             // 首次进入 playing 后枚举内嵌字幕轨；夸克起播常长时间 buffering，固定 0.4/1.5s 两次
-            // 可能都撞上 buffering 而跳过，导致这一代永远识别不到内嵌轨。改为轮询重试，
-            // 直到拿到轨列表或超过 12 次（6 秒）；期间只要外挂/B站本地叠加启用就保持内嵌 -1。
+            // 可能都撞上 buffering 而跳过，导致这一代永远识别不到内嵌轨。改为多次固定延迟重试，
+            // 且 buffering 期间也尝试（VLC 此时轨道信息通常已就绪）；拿到轨即停，最多 8 秒。
             if embeddedReportedGen != playGeneration {
                 let gen = playGeneration
                 setEmbeddedSubtitle(nil)
-                var attempts = 0
-                func pollEmbedded() {
-                    guard playGeneration == gen, !suspended else { return }
-                    if player.state == .playing || player.state == .paused {
-                        let got = reportEmbeddedSubtitles()
-                        if got || attempts >= 12 {
-                            embeddedReportedGen = gen
-                            return
+                var done = false
+                for delay in [0.4, 1.0, 1.8, 2.8, 4.0, 6.0, 8.0] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                        guard let self = self, !done, self.playGeneration == gen, !self.suspended else { return }
+                        let got = self.reportEmbeddedSubtitles()
+                        if got || delay >= 8.0 {
+                            done = true
+                            self.embeddedReportedGen = gen
                         }
                     }
-                    attempts += 1
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5, execute: pollEmbedded)
                 }
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: pollEmbedded)
             }
             if intendedPaused && lastSpec?.paused == true {
                 player.pause()
