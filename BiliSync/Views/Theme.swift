@@ -4,6 +4,8 @@ import SwiftUI
 enum Theme {
     /// 纯黑影院底（定稿 §6.1）
     static var bg = Color(red: 0, green: 0, blue: 0)
+    /// 当前是否深色主题（applyTheme 更新，HomeView 用于切换图标/主题色）
+    static var isDark = true
 
     /// iDroid 等模拟 iOS 环境不含 Apple SF Symbols 字体，统一用中文/ASCII 字符画图标，确保任何环境可见
     static func sym(_ name: String) -> String {
