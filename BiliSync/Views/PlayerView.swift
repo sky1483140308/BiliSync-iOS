@@ -442,17 +442,17 @@ struct PlayerView: View {
             if locked && unlockVisible {
                 Button { unlockScreen() } label: {
                     ZStack {
-                        Circle().fill(Color.black.opacity(0.55)).frame(width: 88, height: 88)
-                        Circle().stroke(Color.white.opacity(0.28), lineWidth: 1).frame(width: 88, height: 88)
+                        Circle().fill(Color.black.opacity(0.55)).frame(width: 64, height: 64)
+                        Circle().stroke(Color.white.opacity(0.28), lineWidth: 1).frame(width: 68, height: 88)
                         VStack(spacing: 4) {
-                            IconView(icon: .lock, size: 30)
+                            IconView(icon: .lock, size: 20)
                             Text("解锁")
-                                .font(.system(size: 12, weight: .semibold))
+                                .font(.system(size: 10, weight: .semibold))
                                 .foregroundColor(.white)
                         }
                     }
                     // 扩大点击热区，且显式 contentShape 确保 88 圆外圈也稳定响应点击
-                    .frame(width: 124, height: 124)
+                    .frame(width: 96, height: 96)
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -479,7 +479,14 @@ struct PlayerView: View {
         let qualityText = (res?.isQuark ?? false) ? "夸克" : BiliQuality.name(res?.quality ?? state.currentQn)
         return HStack(spacing: 8) {
             // 返回胶囊（图标 + 返回）
-            Button { closePlayer() } label: {
+            Button {
+                if isLandscape && !padRegular {
+                    // 全屏：返回 = 退出全屏（竖屏下返回才是退出房间）
+                    requestOrientation(landscape: false)
+                } else {
+                    closePlayer()
+                }
+            } label: {
                 HStack(spacing: 2) {
                     IconView(icon: .back, size: 20, lineWidth: 2.2)
                     Text("返回").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
@@ -697,7 +704,6 @@ struct PlayerView: View {
             showMore = false
             showParts = false
         }
-        state.toast("已锁定屏幕，点一下屏幕显示「解锁」按钮")
     }
 
     private func unlockScreen() {
@@ -972,26 +978,31 @@ struct PlayerView: View {
     // MARK: - 分P选择：右侧半透明悬浮框（可上下滑动）
 
     private func partsPanel(size: CGSize, safeTop: CGFloat) -> some View {
-        let panelW = min(290, size.width - 64)
-        let panelMaxH = min(size.height - safeTop - 36, 460)
         let res = state.result
         let cur = res?.currentP ?? 1
         let total = res?.pages.count ?? 0
-        return ZStack(alignment: .trailing) {
-            // 半透明遮罩：点空白收起（不退出播放器）
+        let panelH = min(size.height - safeTop - 60, 430)
+        return ZStack(alignment: .bottom) {
             Color.black.opacity(0.28).ignoresSafeArea()
                 .onTapGesture { closePartsPanel() }
             VStack(spacing: 0) {
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(Theme.surface3)
+                    .frame(width: 36, height: 4)
+                    .padding(.top, 10)
+                    .frame(maxWidth: .infinity)
                 HStack(spacing: 8) {
-                    Text("选集 \(cur)/\(total)")
-                        .font(.system(size: 15, weight: .semibold)).foregroundColor(.white)
+                    Text("选择分P")
+                        .font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
+                    Text("共 \(total) P · 视频将继续播放")
+                        .font(.system(size: 11)).foregroundColor(Theme.text3)
                     Spacer()
                     Button { closePartsPanel() } label: {
-                        Text("关闭").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
+                        Text("关闭").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text2)
                     }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
-                Divider().background(Color.white.opacity(0.10))
+                Divider().background(Color.white.opacity(0.08))
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: true) {
                         LazyVStack(spacing: 0) {
@@ -1006,26 +1017,17 @@ struct PlayerView: View {
                     }
                 }
             }
-            .frame(width: panelW)
-            .frame(maxHeight: panelMaxH, alignment: .top)
-            // 半透明悬浮框：深色半透明底 + 细描边，可透出下方画面
+            .frame(maxHeight: panelH, alignment: .top)
             .background(
-                RoundedRectangle(cornerRadius: 18)
-                    .fill(Color(red: 0.09, green: 0.08, blue: 0.13).opacity(0.76))
+                RoundedRectangle(cornerRadius: 22)
+                    .fill(Theme.surface)
             )
-            .overlay(
-                RoundedRectangle(cornerRadius: 18)
-                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 18))
-            .shadow(color: Color.black.opacity(0.45), radius: 16, x: -4, y: 2)
-            .padding(.trailing, 10)
-            .padding(.top, safeTop + 8)
-            .padding(.bottom, 8)
-            .transition(.move(edge: .trailing).combined(with: .opacity))
+            .clipShape(RoundedRectangle(cornerRadius: 22))
+            .padding(.horizontal, 14)
+            .padding(.bottom, 14)
+            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
-
     /// 换源/切P仅房主可用：成员点击提示无权（协议层 handleUsers 也只认房主片源）
     private func guardOwnerSwitch() -> Bool {
         guard sync.isOwner else {
@@ -1272,8 +1274,16 @@ struct RoomChatDock: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Text(state.currentRoom.isEmpty ? "房间聊天" : "房间 \(state.currentRoom)")
-                    .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
+                Text(state.currentRoom.isEmpty ? "房间聊天" : "房码 \(state.currentRoom)")
+                    .font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.text1)
+                    .padding(.horizontal, 10).padding(.vertical, 5)
+                    .background(Theme.surface2).cornerRadius(14)
+                    .onTapGesture {
+                        if !state.currentRoom.isEmpty {
+                            UIPasteboard.general.string = state.currentRoom
+                            state.toast("房码已复制：\(state.currentRoom)")
+                        }
+                    }
                 Text("· \(state.users.count) 人").font(.system(size: 12)).foregroundColor(Theme.text3)
                 Spacer()
                 if !state.syncStatus.isEmpty {

@@ -27,9 +27,16 @@ struct HomeView: View {
         ZStack {
             Theme.bg.ignoresSafeArea()
             VStack(spacing: 0) {
-                if tab == 0 { roomsPage } else { sourcesPage }
-                bottomNav
+                if tab == 0 {
+                    roomsPage
+                } else if tab == 1 {
+                    sourcesPage
+                } else {
+                    mePage
+                }
             }
+            // 顶部三胶囊导航（悬浮，安卓 TopNav3 同款）
+            VStack(spacing: 0) { topNav }.padding(.top, 6)
         }
         .sheet(isPresented: $showCreate) { CreateRoomSheet(onCreate: { room, url, quark in
             showCreate = false
@@ -106,27 +113,34 @@ struct HomeView: View {
     var roomsPage: some View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text("BiliSync").font(.system(size: 26, weight: .black, design: .rounded)).italic().foregroundColor(Theme.text1)
-                    Spacer()
-                    navIcon("calendar") { tab = 1 }
-                    navIcon("link") { showInviteLink = true }
-                    navIcon("bubble.left.and.bubble.right") { showChat = true }
+                // Hero 卡（双猫插画 + 粉色柔光晕，安卓端同款）
+                ZStack(alignment: .trailing) {
+                    LinearGradient(colors: [Theme.surface2, Theme.surface], startPoint: .topLeading, endPoint: .bottomTrailing)
+                    GeometryReader { geo in
+                        ZStack {
+                            RadialGradient(colors: [Color(red: 0.98, green: 0.61, blue: 0.71).opacity(0.20), .clear],
+                                           center: UnitPoint(x: 0.72, y: 0.52),
+                                           startRadius: 0, endRadius: geo.size.width * 0.55)
+                            Image("HeroCats")
+                                .resizable().scaledToFit()
+                                .frame(width: geo.size.width * 0.42, alignment: .bottom)
+                                .frame(maxHeight: .infinity, alignment: .bottom)
+                                .frame(maxWidth: .infinity, alignment: .trailing)
+                        }
+                    }
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("开房间").font(.system(size: 22, weight: .bold)).foregroundColor(Theme.text1)
+                        Text("分享房间码，和好友一起看").font(.system(size: 13)).foregroundColor(Theme.text2)
+                        Button { showCreate = true } label: {
+                            Text("＋ 开房间").font(.system(size: 14, weight: .semibold))
+                                .foregroundColor(Theme.onPrimary)
+                                .padding(.horizontal, 20).padding(.vertical, 10)
+                                .background(Theme.primary).cornerRadius(20)
+                        }.padding(.top, 4)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(20)
                 }
-                // Hero 卡
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("开启一场放映").font(.system(size: 22, weight: .bold)).foregroundColor(Theme.text1)
-                    Text("分享房间码，和好友一起看").font(.system(size: 13)).foregroundColor(Theme.text2)
-                    Button { showCreate = true } label: {
-                        Text("＋ 开房间").font(.system(size: 14, weight: .semibold))
-                            .foregroundColor(Theme.onPrimary)
-                            .padding(.horizontal, 20).padding(.vertical, 10)
-                            .background(Theme.primary).cornerRadius(20)
-                    }.padding(.top, 4)
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
-                .background(LinearGradient(colors: [Theme.surface2, Theme.surface], startPoint: .topLeading, endPoint: .bottomTrailing))
                 .cornerRadius(22)
 
                 // 房间码输入
@@ -147,24 +161,6 @@ struct HomeView: View {
                 .padding(.horizontal, 14).padding(.vertical, 6)
                 .background(Theme.surface).cornerRadius(22)
 
-                // 设置入口行
-                VStack(spacing: 2) {
-                    SettingRow(title: "昵称", subtitle: state.nickname.isEmpty ? "点击设置房间内显示的名字" : "当前：\(state.nickname)") { showNickname = true }
-                    SettingRow(title: "同步服务器", subtitle: "\(state.syncHost):\(LocalStore.syncPort)（\(state.syncHost == LocalStore.defaultSyncHost ? "公共" : "自建")）· 点击修改") { showServer = true }
-                    SettingRow(title: "房主代取链下发", subtitle: state.shareDirectLink ? "开（成员免各自解析 · 点击切换）" : "关（成员各自解析 · 点击切换）", chevron: false) {
-                        state.shareDirectLink.toggle()
-                        LocalStore.shared.setShareDirectLink(state.shareDirectLink)
-                        state.toast(state.shareDirectLink ? "已开启房主代取链下发" : "已关闭，成员各自解析")
-                    }
-                    SettingRow(title: "房主退出二次确认", subtitle: state.ownerExitConfirm ? "开（退出会解散房间并踢出成员，防误触）" : "关（房主退出直接解散房间）", chevron: false) {
-                        state.ownerExitConfirm.toggle()
-                        LocalStore.shared.setOwnerExitConfirm(state.ownerExitConfirm)
-                        state.toast(state.ownerExitConfirm ? "已开启房主退出二次确认" : "已关闭房主退出二次确认")
-                    }
-                    SettingRow(title: "夸克网盘", subtitle: state.quarkCookie.isEmpty ? "填 Cookie 浏览我的网盘 · 会员满速" : "已填 Cookie · 点击浏览我的网盘 · 会员满速") { showQuark = true }
-                    SettingRow(title: "更多设置", subtitle: "画质 / 解码 / 弹幕 / 账号") { showSettings = true }
-                }
-                .padding(.horizontal, 4)
 
                 // 同步状态
                 if !state.currentRoom.isEmpty {
@@ -260,12 +256,6 @@ struct HomeView: View {
     var sourcesPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                HStack {
-                    Text("片源").font(.system(size: 26, weight: .black, design: .rounded)).foregroundColor(Theme.text1)
-                    Spacer()
-                    navIcon("link") { showInviteLink = true }
-                    navIcon("person.crop.circle") { showLogin = true }
-                }
                 // B 站链接解析
                 VStack(alignment: .leading, spacing: 8) {
                     Text("B 站视频").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text1)
@@ -298,15 +288,26 @@ struct HomeView: View {
                 } else {
                     ForEach(history, id: \.bvid) { h in
                         Button { urlText = h.bvid; parseAndPlay() } label: {
-                            HStack {
+                            // 横版卡片：左 16:9 封面 + 右标题/来源（Clean 定稿）
+                            HStack(spacing: 12) {
+                                AsyncImage(url: URL(string: h.cover)) { ph in
+                                    if ph.image != nil {
+                                        ph.image?.resizable().scaledToFill()
+                                    } else {
+                                        Theme.surface2
+                                    }
+                                }
+                                .frame(width: 112, height: 63)
+                                .cornerRadius(14)
+                                .clipped()
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text(h.title).font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1).lineLimit(1)
+                                    Text(h.title).font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text1).lineLimit(2)
                                     Text("\(h.owner) · \(h.bvid)").font(.system(size: 11)).foregroundColor(Theme.text3)
                                 }
                                 Spacer()
                                 Text(Theme.sym("play.circle")).foregroundColor(Theme.accent)
                             }
-                            .padding(12).background(Theme.surface).cornerRadius(14)
+                            .padding(10).background(Theme.surface).cornerRadius(20)
                         }
                     }
                 }
@@ -315,7 +316,69 @@ struct HomeView: View {
         }
     }
 
-    var bottomNav: some View {
+    // MARK: 我的页（设置块自放映页迁入，安卓 Clean 同款分组）
+    var mePage: some View {
+        ScrollView(.vertical, showsIndicators: true) {
+            VStack(alignment: .leading, spacing: 14) {
+                // 设置入口行
+                VStack(spacing: 2) {
+                    SettingRow(title: "昵称", subtitle: state.nickname.isEmpty ? "点击设置房间内显示的名字" : "当前：\(state.nickname)") { showNickname = true }
+                    SettingRow(title: "同步服务器", subtitle: "\(state.syncHost):\(LocalStore.syncPort)（\(state.syncHost == LocalStore.defaultSyncHost ? "公共" : "自建")）· 点击修改") { showServer = true }
+                    SettingRow(title: "房主代取链下发", subtitle: state.shareDirectLink ? "开（成员免各自解析 · 点击切换）" : "关（成员各自解析 · 点击切换）", chevron: false) {
+                        state.shareDirectLink.toggle()
+                        LocalStore.shared.setShareDirectLink(state.shareDirectLink)
+                        state.toast(state.shareDirectLink ? "已开启房主代取链下发" : "已关闭，成员各自解析")
+                    }
+                    SettingRow(title: "房主退出二次确认", subtitle: state.ownerExitConfirm ? "开（退出会解散房间并踢出成员，防误触）" : "关（房主退出直接解散房间）", chevron: false) {
+                        state.ownerExitConfirm.toggle()
+                        LocalStore.shared.setOwnerExitConfirm(state.ownerExitConfirm)
+                        state.toast(state.ownerExitConfirm ? "已开启房主退出二次确认" : "已关闭房主退出二次确认")
+                    }
+                    SettingRow(title: "夸克网盘", subtitle: state.quarkCookie.isEmpty ? "填 Cookie 浏览我的网盘 · 会员满速" : "已填 Cookie · 点击浏览我的网盘 · 会员满速") { showQuark = true }
+                    SettingRow(title: "更多设置", subtitle: "画质 / 解码 / 弹幕 / 账号") { showSettings = true }
+                }
+                .padding(.horizontal, 4)
+                Text("账号").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.text1)
+                VStack(spacing: 2) {
+                    SettingRow(title: state.isLoggedIn ? state.uname : "未登录",
+                               subtitle: state.isLoggedIn ? (state.vipLabel.isEmpty ? "已登录" : "\(state.vipLabel) · 可解锁 1080P+/4K") : "扫码登录解锁 1080P") { showLogin = true }
+                    SettingRow(title: "房间聊天", subtitle: "聊天 / 弹幕 / 账号") { showChat = true }
+                    SettingRow(title: "邀请链接", subtitle: "生成 / 复制房间邀请链接") { showInviteLink = true }
+                }
+                .padding(.horizontal, 4)
+
+                Text("放映厅 Clean · v0.48").font(.system(size: 11)).foregroundColor(Theme.text3)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 10)
+            }
+            .padding(.horizontal, 16).padding(.top, 64).padding(.bottom, 30)
+        }
+        .dismissKeyboardOnScroll()
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+    }
+
+    // 顶部三胶囊导航（安卓 TopNav3 同款）
+    var topNav: some View {
+        HStack(spacing: 4) {
+            ForEach(0..<3, id: \.self) { idx in
+                Button {
+                    withAnimation(.easeInOut(duration: 0.15)) { tab = idx }
+                } label: {
+                    Text(["放映", "片源库", "我的"][idx])
+                        .font(.system(size: 14, weight: tab == idx ? .semibold : .regular))
+                        .foregroundColor(tab == idx ? Theme.text1 : Theme.text3)
+                        .padding(.horizontal, 18).padding(.vertical, 8)
+                        .background(tab == idx ? Theme.accent.opacity(0.24) : Color.clear)
+                        .cornerRadius(18)
+                }
+            }
+        }
+        .padding(4)
+        .background(Theme.surface.opacity(0.92))
+        .cornerRadius(22)
+    }
+
+    var oldBottomNav: some View {
         HStack {
             tabButton(0, icon: "house", title: "房间")
             tabButton(1, icon: "clock.arrow.circlepath", title: "片源")
