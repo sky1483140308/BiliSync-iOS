@@ -572,11 +572,11 @@ final class PlayerEngine: NSObject {
                 setEmbeddedSubtitle(nil)
                 var attempts = 0
                 func pollEmbedded() {
-                    guard let self = self, self.playGeneration == gen, !self.suspended else { return }
-                    if self.player.state == .playing || self.player.state == .paused {
-                        let got = self.reportEmbeddedSubtitles()
+                    guard playGeneration == gen, !suspended else { return }
+                    if player.state == .playing || player.state == .paused {
+                        let got = reportEmbeddedSubtitles()
                         if got || attempts >= 12 {
-                            self.embeddedReportedGen = gen
+                            embeddedReportedGen = gen
                             return
                         }
                     }
