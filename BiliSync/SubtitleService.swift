@@ -148,14 +148,9 @@ final class SubtitleStore: ObservableObject {
     func updateEmbedded(_ list: [EmbeddedSubtitle]) {
         let sorted = list.sorted { Self.languageRank($0.name) < Self.languageRank($1.name) }
         embeddedTracks = sorted
-        // 没有 B 站字幕、没有网盘外挂字幕、外挂未在加载、且用户未选字幕时，自动启用第一条简体中文内嵌轨，
-        // 避免默认落在繁体/日文/英文轨上（表现为一堆看不懂的字幕或乱码）；
-        // 若正在加载外挂字幕，则不要自动开内嵌，等外挂加载完再决定，避免两者竞争闪烁。
-        if !loading, selectedLan.isEmpty, tracks.isEmpty, extFid.isEmpty,
-           let first = sorted.first, Self.languageRank(first.name) == 0 {
-            select("emb:\(first.id)")
-            return
-        }
+        // 内嵌字幕由 VLC 渲染：iDroid 环境下 VLC/CoreText 加载中文字体有缺陷（PingFangUI.ttc face
+        // 索引错位 → 中文变 □□□），因此不自动启用内嵌轨，避免一进来就显示方块；
+        // 由用户在字幕面板手动选择。外挂字幕（本地 SwiftUI 叠加，用系统字体）则仍自动启用。
         if selectedLan.hasPrefix("emb:") {
             let idx = Int(selectedLan.dropFirst(4)) ?? -1
             if !sorted.contains(where: { $0.id == idx }) {

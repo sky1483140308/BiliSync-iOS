@@ -332,6 +332,9 @@ final class PlayerEngine: NSObject {
         // UTF-8 字幕仍优先按 UTF-8 解析，非 UTF-8 的中文按 GB18030 转换。
         opts.append("subsdec-encoding=GB18030")
         opts.append("subsdec-autodetect-utf8=1")
+        // iDroid 下 VLC/CoreText 默认字体对中文 fallback 到 PingFangUI.ttc 的错位 face（index 180），
+        // FT_New_Face 失败导致中文画成 □□□。显式指定中文字体族，尽量走正确的 face。
+        opts.append("freetype-font=PingFang SC")
         if spec.isQuark {
             // http-reconnect=0 会让 HLS 分片一次失败就永久卡缓冲，改为允许重连；
             // 绝不能用 http-continuous=1：它让 VLC HTTP access 走 live 模式（读到 EOF 自动重连重读），
@@ -459,11 +462,14 @@ final class PlayerEngine: NSObject {
             diag("ignore setPaused(\(paused)) while suspended")
             return
         }
+        // 缓冲期也要记住暂停意图：安卓点暂停时 iOS 可能还没起播（hasStarted=false），
+        // 若直接 return， intent 不记录，等缓冲结束进入 playing 又会继续播（暂停丢失）。
+        // 这里仅记录 intendedPaused 后返回， playing 时 handleStateChange 会据此暂停。
+        intendedPaused = paused
         if paused && !hasStarted && !player.isPlaying {
-            diag("ignore pause while buffering (hasStarted=false)")
+            diag("remember pause while buffering (hasStarted=false)")
             return
         }
-        intendedPaused = paused
         if paused {
             if player.state != .paused { player.pause() }
         } else {
@@ -582,7 +588,8 @@ final class PlayerEngine: NSObject {
                     }
                 }
             }
-            if intendedPaused && lastSpec?.paused == true {
+            // 远端暂停/缓冲期暂停意图都应生效，不能只依赖起播时的 lastSpec.paused
+            if intendedPaused {
                 player.pause()
                 return
             }

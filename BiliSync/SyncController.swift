@@ -827,6 +827,20 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         }
         // 本地正在拖动/等待 seek 生效：不做常规纠偏，避免把进度条拉回旧位置
         if state.seekingByUser || PlayerEngine.shared.isSeeking { return }
+        // 安卓点暂停是明确的同步指令：iOS 端夸克片源缓冲状态抖动（state=buffering 频繁），
+        // 若被下面的缓冲保护吞掉，就表现为「安卓暂停 iOS 不生效、进度条不动」。
+        // 暂停态必须穿透缓冲保护，并把进度条对齐到房间暂停位置。
+        if paused && target > 0.5 {
+            if paused != globalPaused {
+                PlayerEngine.shared.setPaused(true)
+                state.paused = true
+                globalPaused = true
+            }
+            if abs(target - state.posSec) > 0.5 {
+                state.posSec = target
+            }
+            return
+        }
         // 以下为常规状态纠偏，保留起播/缓冲防抖（修复进房反复暂停、拖动后播放→暂停→播放）
         // 1) 本地刚操作过（600ms）忽略远端覆盖，避免「一点播放就被房间 paused@0 拉停」
         if Date().timeIntervalSince(lastLocalActionAt) < 0.6 { return }
