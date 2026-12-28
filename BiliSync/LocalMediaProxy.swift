@@ -183,7 +183,14 @@ final class LocalMediaProxy {
             }
         }
 
-        guard let upURL = URL(string: upstreamString) else { sendSimple(fd, 400, "Bad URL"); return }
+        // 夸克分片 URL 的 x-oss-process 参数带 `{}`（如 if_status_eq_404{hls/ts,from_...}）；
+        // 老 URL 解析器会直接返回 nil → 400。这里先显式转义再用作上游 URL（实测 %7B/%7D 返回 206）。
+        var safeUp = upstreamString
+        for (bad, good) in [("{", "%7B"), ("}", "%7D"), (" ", "%20"), ("\"", "%22"),
+                            ("|", "%7C"), ("\\", "%5C"), ("^", "%5E"), ("<", "%3C"), (">", "%3E")] {
+            safeUp = safeUp.replacingOccurrences(of: bad, with: good)
+        }
+        guard let upURL = URL(string: safeUp) else { sendSimple(fd, 400, "Bad URL"); return }
         var rq = URLRequest(url: upURL)
         rq.httpMethod = "GET"
         rq.timeoutInterval = 30
