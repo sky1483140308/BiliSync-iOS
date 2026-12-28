@@ -326,10 +326,11 @@ final class PlayerEngine: NSObject {
         opts.append("no-video-title-show")
         opts.append("avcodec-threads=2")
         if spec.isQuark {
-            // http-reconnect=0 会让 HLS 分片一次失败就永久卡缓冲，改为允许重连
+            // http-reconnect=0 会让 HLS 分片一次失败就永久卡缓冲，改为允许重连；
+            // 绝不能用 http-continuous=1：它让 VLC HTTP access 走 live 模式（读到 EOF 自动重连重读），
+            // 对本地中继返回的有限 m3u8 会每 0.25s 重拉一次播放列表、解析器永远等不到结尾 → 卡 buffering。
             opts.append("http-reconnect=1")
             opts.append("adaptive-logic=predictive")
-            opts.append("http-continuous=1")
         }
         let effReferrer = spec.referrer.isEmpty ? (spec.isQuark ? "" : Net.biliReferer) : spec.referrer
         let effUA = spec.userAgent.isEmpty ? (spec.isQuark ? "" : Net.biliUA) : spec.userAgent

@@ -348,7 +348,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         state.roomListWithoutFile = false
         state.users = []
         state.syncStatus = "未加入房间"
-        state.toast("房间 \(room) 不存在或已解散，请检查房间码")
+        let hint = (room.contains("B") || room.contains("8")) ? "（注意 8 与 B 不要看混）" : ""
+        state.toast("房间 \(room) 不存在或已解散，请检查房间码\(hint)")
         NotificationCenter.default.post(name: .bilisyncRoomChanged, object: nil)
     }
 

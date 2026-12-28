@@ -297,20 +297,38 @@ final class LocalMediaProxy {
     }
 
     private func proxyString(for uri: String, base: URL) -> String? {
-        var abs: URL?
-        if let u = URL(string: uri, relativeTo: base) {
-            abs = u.absoluteURL
+        // 不能用 URL(string: uri, relativeTo: base)：它会把分片 URL 里已有的 %2B/%3D 转义成 %252B/%253D（签名失效 → 上游 400）。
+        // 这里按字符串规则解析相对地址并保留原有百分号转义，只补花括号/空格等非法字符。
+        let absString: String
+        if uri.hasPrefix("http://") || uri.hasPrefix("https://") {
+            absString = uri
+        } else if uri.hasPrefix("//") {
+            let baseStr = base.absoluteString
+            if let schemeEnd = baseStr.range(of: "://") {
+                absString = String(baseStr[..<schemeEnd.lowerBound]) + ":" + uri
+            } else { absString = uri }
+        } else if uri.hasPrefix("/") {
+            let baseStr = base.absoluteString
+            if let schemeEnd = baseStr.range(of: "://"),
+               let hostEnd = baseStr[schemeEnd.upperBound...].firstIndex(of: "/") {
+                absString = String(baseStr[..<hostEnd]) + uri
+            } else { absString = uri }
         } else {
-            // 分片 URL 里带 `{}`（夸克 OSS 的 x-oss-process 参数），老系统解析失败时先转义再解析
-            let safe = uri.replacingOccurrences(of: "{", with: "%7B").replacingOccurrences(of: "}", with: "%7D")
-            abs = URL(string: safe, relativeTo: base)?.absoluteURL
+            // 相对路径：拼到 base 所在目录（base 为 m3u8 自身的 URL）
+            let baseStr = base.absoluteString
+            if let slash = baseStr.lastIndex(of: "/") {
+                absString = String(baseStr[...slash]) + uri
+            } else { absString = uri }
         }
-        guard let a = abs else { return nil }
+        let safe = absString
+            .replacingOccurrences(of: "{", with: "%7B")
+            .replacingOccurrences(of: "}", with: "%7D")
+            .replacingOccurrences(of: " ", with: "%20")
         lock.lock()
         let p = port
         lock.unlock()
         guard p > 0 else { return nil }
-        return "http://127.0.0.1:\(p)/s/\(Self.b64url(a.absoluteString))"
+        return "http://127.0.0.1:\(p)/s/\(Self.b64url(safe))"
     }
 
     // MARK: - 响应输出
