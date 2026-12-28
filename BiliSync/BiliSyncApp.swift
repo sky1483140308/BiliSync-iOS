@@ -33,24 +33,20 @@ struct BiliSyncApp: App {
         let desc = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL)
         SyncplayClient.sdiag("CJK desc count=\(desc.map { CFArrayGetCount($0) } ?? -1)")
         for name in ["HYQiHei-55S", "汉仪旗黑-55S"] {
-            if let f = CTFontCreateWithName(name as CFString, 0, nil) {
-                let fam = CTFontCopyFamilyName(f) as String? ?? "?"
-                let ps = CTFontCopyPostScriptName(f) as String? ?? "?"
-                SyncplayClient.sdiag("CTFontCreateWithName(\(name)) fam=\(fam) ps=\(ps)")
-            } else {
-                SyncplayClient.sdiag("CTFontCreateWithName(\(name)) = nil")
-            }
+            let f = CTFontCreateWithName(name as CFString, 0, nil)
+            let fam = CTFontCopyFamilyName(f) as String? ?? "?"
+            let ps = CTFontCopyPostScriptName(f) as String? ?? "?"
+            SyncplayClient.sdiag("CTFontCreateWithName(\(name)) fam=\(fam) ps=\(ps)")
         }
         // 中文字符 fallback：CTFontCreateForString 是 VLC CoreText_GetFallbacks 的核心
         let base = CTFontCreateWithName("HYQiHei-55S" as CFString, 0, nil)
-            ?? CTFontCreateWithName("Helvetica Neue" as CFString, 0, nil)
         let s = "中" as CFString
         let fb = CTFontCreateForString(base, s, CFRangeMake(0, 1))
         let fbFam = CTFontCopyFamilyName(fb) as String? ?? "?"
         let fbPs = CTFontCopyPostScriptName(fb) as String? ?? "?"
         let fbDesc = CTFontDescriptorCreateWithNameAndSize(fbPs as CFString, 0)
-        let fbURL = CTFontDescriptorCopyAttribute(fbDesc, kCTFontURLAttribute) as? CFURL
-        let fbPath = (fbURL as URL?)?.path ?? "nil"
+        let fbURL = CTFontDescriptorCopyAttribute(fbDesc, kCTFontURLAttribute)
+        let fbPath = (fbURL as? URL)?.path ?? "nil"
         SyncplayClient.sdiag("CTFontCreateForString(中) fam=\(fbFam) ps=\(fbPs) path=\(fbPath)")
         // PingFangUI.ttc 的 descriptor 数：验证 VLC darwin.c 的下标错位
         let pfPath = "/System/Library/PrivateFrameworks/FontServices.framework/CorePrivate/PingFangUI.ttc"
