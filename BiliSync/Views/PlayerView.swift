@@ -342,8 +342,12 @@ struct PlayerView: View {
         let colW = size.width - vw
         return VStack(spacing: 0) {
             if immersive {
+                // 全屏态：聊天入口就在播放器底栏（评论键），点击直接弹出悬浮框
                 playerStage(landscape: true)
                     .frame(width: size.width, height: size.height)
+                    .overlay(alignment: .trailing) {
+                        if showChatOverlay { padChatFloating(size: size) }
+                    }
             } else {
                 Spacer(minLength: 0).frame(height: topSafe)
                 HStack(alignment: .top, spacing: 0) {
@@ -363,7 +367,6 @@ struct PlayerView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        .overlay(Group { if immersive { padChatRail } })
         .overlay(
             PadKeyboardShortcuts(
                 keyboardVisible: keyboardHeight > 0,
@@ -374,26 +377,22 @@ struct PlayerView: View {
         )
     }
 
-    /// 全屏态右侧窄条：只占 52pt 且是覆盖层，不改视频 frame，播放/弹幕/进度都不受影响
-    private var padChatRail: some View {
-        HStack(spacing: 0) {
-            Spacer(minLength: 0)
-            Button {
-                withAnimation(.easeInOut(duration: 0.18)) { padChatCollapsed = false }
-            } label: {
-                VStack(spacing: 8) {
-                    IconView(icon: .comment, size: 20, color: .white)
-                    Text("聊天").font(.system(size: 11)).foregroundColor(Theme.text2)
-                    Text("\(max(1, state.users.count))人").font(.system(size: 11)).foregroundColor(Theme.text3)
-                }
-                .frame(width: 52)
-                .frame(maxHeight: .infinity)
-                .background(Theme.surface.opacity(0.92))
-                .overlay(Rectangle().fill(Theme.surface3).frame(width: 1), alignment: .leading)
-            }
-            .buttonStyle(.plain)
-        }
-        .ignoresSafeArea()
+    /// 全屏态聊天悬浮框：只覆盖在画面上，不改 playerStage 的 frame，
+    /// 因此视频尺寸、弹幕轨道、进度条与控件位置全部不受影响；面板内含房码/邀请/换源胶囊与输入框。
+    private func padChatFloating(size: CGSize) -> some View {
+        RoomChatDock(compact: true,
+                     onClose: {
+                         withAnimation(.easeInOut(duration: 0.18)) { showChatOverlay = false }
+                         BiliSyncApp.dismissKeyboard()
+                     },
+                     onPickParts: { withAnimation { showParts.toggle() } },
+                     onInvite: { showInvite = true },
+                     onSwitchSource: { showSwitch = true })
+            .frame(width: min(390, max(280, size.width * 0.34)))
+            .padding(.trailing, 12).padding(.top, 12).padding(.bottom, 12 + keyboardHeight)
+            .background(Theme.surface.opacity(0.97))
+            .cornerRadius(18)
+            .shadow(color: Color.black.opacity(0.35), radius: 12)
     }
 
     /// 右列「历史片源」：横版 16:9 封面 + 标题/UP主 + 时长角标，竖向滚动，当前在播高亮
@@ -708,6 +707,7 @@ struct PlayerView: View {
                 barBtn {
                     if padRegular {
                         withAnimation(.easeInOut(duration: 0.18)) { padChatCollapsed.toggle() }
+                        if !padChatCollapsed { showChatOverlay = false }
                     } else {
                         requestOrientation(landscape: !landscape)
                     }
