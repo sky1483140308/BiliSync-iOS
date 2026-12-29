@@ -838,13 +838,15 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 安卓点暂停是明确的同步指令：iOS 端夸克片源缓冲状态抖动（state=buffering 频繁），
         // 若被下面的缓冲保护吞掉，就表现为「安卓暂停 iOS 不生效、进度条不动」。
         // 暂停态必须穿透缓冲保护，并把进度条对齐到房间暂停位置。
-        if paused && target > 0.5 {
+        // 远端暂停：不再要求 target>0.5。夸克片源被上游时长/分片表限制时房间进度常落在 0 附近，
+        // 一旦要求 target>0.5 就会跳过本分支、掉进下面的 buffering 保护里 return，暂停彻底丢失。
+        if paused && (paused != globalPaused || target > 0.5) {
             if paused != globalPaused {
                 PlayerEngine.shared.setPaused(true)
                 state.paused = true
                 globalPaused = true
             }
-            if abs(target - state.posSec) > 0.5 {
+            if target > 0.5, abs(target - state.posSec) > 0.5 {
                 state.posSec = target
             }
             return
@@ -877,7 +879,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             state.paused = paused
             globalPaused = paused
         }
-        state.posSec = target
+        // 房间「暂停在 0 附近」多为片源刚切换/对端未起播的占位状态，不能据此把本机进度抹回开头
+        if !(paused && target <= 0.5 && state.posSec > 1.0) {
+            state.posSec = target
+        }
     }
 
     /// 本机上报进度：以 VLC 的真实播放位置为准，不再取界面镜像 state.posSec。
@@ -904,6 +909,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 安卓端会把它当成持续拖动指令疯狂 seek（进度条乱跳、无法播放）。
         if let t = PlayerEngine.shared.seekingTarget {
             return (t, state.paused, false)
+        }
+        // 暂停是明确指令，必须穿透缓冲保护：夸克走本机中继 HLS，player.state 会长时间
+        // 在 buffering/playing 之间抖动。原实现在这里直接 return nil → 本机点暂停既广播不出去、
+        // 每秒心跳也不带 playstate，安卓端看不到 iOS 的暂停，表现就是「暂停无法互相同步」。
+        if state.paused {
+            let p = reportPosition()
+            return (p > 0 ? p : state.posSec, true, false)
         }
         // 本机缓冲/起播中不上报旧位置：避免房间把缓冲前冻结的进度当成房间进度，
         // 导致其他成员（尤其播放顺畅的一端）被不断往回拉。
@@ -1154,8 +1166,15 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 进房/恢复场景（播放器未在播）则严格使用房间进度（无房间进度时从 0 开始，等第一条 State 对齐）
         var safeStart = max(0, startPos)
         if sameSource, safeStart <= 1.0, state.posSec > 1.0, pe.isActive { safeStart = state.posSec }
-        // 超出/接近片尾的位置无效（常见于切换片源瞬间拿到旧片源进度）：从 0 开始，等房间新 State 对齐
-        if res.durationSec > 0, safeStart >= Double(res.durationSec) - 1.0 { safeStart = 0 }
+        // 越界位置无效（换源瞬间拿到旧片源进度）→ B 站直接归零，等房间新 State 对齐。
+        // 但夸克不能这么做：QuarkParser 拿不到 duration 时给的是 0，拿到的是元数据时长
+        // （与 m3u8 实际分片总时长常有出入），用它判断越界会把房间进度硬刷成 0
+        // —— 这就是「夸克片源同步只能同步到开头」的直接成因。
+        // 同一片源时优先采信播放器已报出的真实时长；仍越界也只收到片尾前 5s，不丢进度。
+        let effDur = (res.isQuark && sameSource) ? max(res.durationSec, Int(state.durationSec)) : res.durationSec
+        if effDur > 0, safeStart >= Double(effDur) - 1.0 {
+            safeStart = res.isQuark ? max(0, Double(effDur) - 5.0) : 0
+        }
         state.posSec = safeStart
         previewPaused = previewPause
         if previewPause {
@@ -1185,7 +1204,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 ts: Int64(Date().timeIntervalSince1970 * 1000),
                 room: state.currentRoom))
         }
-        state.durationSec = Double(res.durationSec)
+        // 夸克直链常不带 duration（QuarkParser 返回 0）。此时绝不能用 0 覆盖播放器已经报出的时长：
+        // durationSec=0 会让进度条量程退化成 0...1、seekTo 把任何目标夹到 1 秒，直接表现为「只能从头同步」
+        if res.durationSec > 0 || !res.isQuark { state.durationSec = Double(res.durationSec) }
         state.paused = !autoPlay || previewPause
         globalPaused = !autoPlay || previewPause
         firstGlobalApplied = false

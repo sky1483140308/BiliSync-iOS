@@ -354,6 +354,12 @@ final class PlayerEngine: NSObject {
             // 对本地中继返回的有限 m3u8 会每 0.25s 重拉一次播放列表、解析器永远等不到结尾 → 卡 buffering。
             opts.append("http-reconnect=1")
             opts.append("adaptive-logic=predictive")
+            // 带房间进度起播时，把起点同时交给 VLC 的 input 选项（秒）：
+            // 中继 HLS 在刚建好分片表时 player.time= 有概率被静默忽略 → 卡在开头；
+            // start-time 让 VLC 打开流时就直接定位到目标分片，比事后 seek 可靠。
+            if spec.startSec > 0.5 {
+                opts.append("start-time=\(Int(spec.startSec))")
+            }
         }
         let effReferrer = spec.referrer.isEmpty ? (spec.isQuark ? "" : Net.biliReferer) : spec.referrer
         let effUA = spec.userAgent.isEmpty ? (spec.isQuark ? "" : Net.biliUA) : spec.userAgent
@@ -395,6 +401,7 @@ final class PlayerEngine: NSObject {
                 if self.player.state == .playing { self.applyPendingSeekIfNeeded() }
             }
         }
+        if spec.startSec > 0.5 { armStartSeekRetry(spec.startSec, gen: gen) }
         if spec.paused {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
                 guard let self = self, self.playGeneration == gen, self.intendedPaused else { return }
@@ -434,6 +441,24 @@ final class PlayerEngine: NSObject {
         }
         watchdog = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: w)
+    }
+
+    /// 起播位置补跳：夸克（本机中继 HLS）在起播头几秒最容易出现「seek 被吞」——
+    /// 分片表/时长还没建好就 set time，VLC 不报错也不生效，房间进度就永远停在开头。
+    /// 这里在 1.8 / 3.4 / 5.5 秒各复查一次：位置没到位就再 seek 一遍。
+    /// 期间若本机或房间另发了别的 seek（seekTargetPos 指向别处）则放弃，不抢用户操作。
+    private func armStartSeekRetry(_ target: Double, gen: Int) {
+        for delay in [1.8, 3.4, 5.5] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self, self.playGeneration == gen, !self.suspended else { return }
+                if let t = self.seekTargetPos, abs(t - target) > 1.0 { return }
+                guard self.player.isPlaying else { return }
+                if abs(self.position - target) > 2.0 {
+                    self.diag("起播位置未生效 cur=\(self.position) target=\(target) → 补跳", force: true)
+                    self.seek(target)
+                }
+            }
+        }
     }
 
     private func applyPendingSeekIfNeeded() {
