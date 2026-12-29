@@ -336,10 +336,20 @@ struct PlayerView: View {
     private func padSplitLayout(_ size: CGSize, safeTop: CGFloat) -> some View {
         let immersive = padChatCollapsed
         let topSafe = immersive ? CGFloat(0) : safeTop
-        let vw = immersive ? size.width : max(280, size.width * padVideoRatio)
-        let vh = immersive ? size.height - topSafe
-                           : min(vw * 9 / 16, (size.height - topSafe) * 0.66)
-        let colW = size.width - vw
+        let availH = max(200, size.height - topSafe)
+        // 历史列目标宽度 40%（夹在 260…460）；太窄就不开列，视频铺满可用区
+        let colTarget = min(460.0, max(260.0, size.width * 0.40))
+        let useColumn = (size.width - colTarget) >= 320
+        let videoColW = useColumn ? size.width - colTarget : size.width
+        // 视频框严格 16:9：先按可用高度设上限，再由高度反推宽度。
+        // 原写法 `vh = min(vw*9/16, availH*0.66)` 是照竖屏手机推的：iPad 横屏会拿到
+        // 1366×573 这种「宽框 + 16:9 画面」的组合，画面只能占约 1018pt 宽，左右各留 ~170pt 黑边，
+        // 看着就是视频偏小、两侧发虚。现在宽度由高度反推，画面永远铺满视频框，
+        // 高度受限被压缩的是视频框本身，省出来的横向空间归右侧历史列。
+        let vh = immersive ? availH
+                           : min(videoColW * 9 / 16, max(180.0, useColumn ? availH * 0.66 : availH * 0.50))
+        let vw = immersive ? size.width : vh * 16 / 9
+        let colW = useColumn ? min(size.width - vw, colTarget) : 0
         return VStack(spacing: 0) {
             if immersive {
                 // 全屏态：聊天入口就在播放器底栏（评论键），点击直接弹出悬浮框
@@ -387,7 +397,9 @@ struct PlayerView: View {
                      },
                      onPickParts: { withAnimation { showParts.toggle() } },
                      onInvite: { showInvite = true },
-                     onSwitchSource: { showSwitch = true })
+                     onSwitchSource: { showSwitch = true },
+                     historyList: historyItems,
+                     onPickHistory: { switchToHistory($0) })
             .frame(width: min(390, max(280, size.width * 0.34)))
             .padding(.trailing, 12).padding(.top, 12).padding(.bottom, 12 + keyboardHeight)
             .background(Theme.surface.opacity(0.97))
@@ -1284,6 +1296,54 @@ struct RoomChatDock: View {
     var onPickParts: (() -> Void)? = nil
     var onInvite: (() -> Void)? = nil
     var onSwitchSource: (() -> Void)? = nil
+    /// 播放列表：iPad 全屏态的聊天悬浮框内使用（横滑历史片源，点击切源）。
+    /// 不传 onPickHistory 或列表为空时整块不渲染，因此 iPhone 停靠区与原有浮层行为不变。
+    var historyList: [LocalStore.HistoryEntry] = []
+    var onPickHistory: ((LocalStore.HistoryEntry) -> Void)? = nil
+
+    /// 悬浮框里的紧凑历史卡：16:9 封面 + 两行标题 + 时长角标，当前在播高亮
+    private func historyMiniCard(_ h: LocalStore.HistoryEntry) -> some View {
+        var coverStr = h.cover
+        if coverStr.hasPrefix("//") { coverStr = "https:" + coverStr }
+        let cur = state.result?.bvid == h.bvid || state.result?.roomFileId == h.bvid
+        return Button {
+            onPickHistory?(h)
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                ZStack(alignment: .bottomTrailing) {
+                    AsyncImage(url: URL(string: coverStr)) { ph in
+                        if ph.image != nil { ph.image?.resizable().scaledToFill() }
+                        else { Theme.surface2 }
+                    }
+                    .frame(width: 148, height: 84).clipped().cornerRadius(8)
+                    if h.durationSec > 0 {
+                        Text(fmtTime(Double(h.durationSec)))
+                            .font(.system(size: 10, weight: .medium)).foregroundColor(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(Color.black.opacity(0.7)).cornerRadius(5).padding(3)
+                    }
+                    if cur {
+                        Text("在播").font(.system(size: 10, weight: .bold)).foregroundColor(Theme.onPrimary)
+                            .padding(.horizontal, 6).padding(.vertical, 2)
+                            .background(Theme.accent).cornerRadius(5)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                            .padding(3)
+                    }
+                }
+                Text(h.title).font(.system(size: 11, weight: cur ? .semibold : .regular))
+                    .foregroundColor(Theme.text1).lineLimit(2)
+                    .frame(width: 148, alignment: .leading)
+            }
+            .padding(6)
+            .frame(width: 160, alignment: .leading)
+            .background(cur ? Theme.surface2 : Theme.surface)
+            .cornerRadius(10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(RoundedRectangle(cornerRadius: 10)
+            .stroke(cur ? Theme.accent.opacity(0.6) : Color.clear, lineWidth: 1))
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -1370,6 +1430,28 @@ struct RoomChatDock: View {
                 }
                 .onChange(of: state.chat.count) { _ in
                     if let last = state.chat.last { withAnimation { proxy.scrollTo(last.id, anchor: .bottom) } }
+                }
+            }
+
+            // 播放列表（全屏悬浮框内）：横滑历史片源，点一下就切过去（仅房主生效，成员点了会提示）
+            if onPickHistory != nil && !historyList.isEmpty {
+                Divider().background(Theme.surface2)
+                HStack(spacing: 6) {
+                    Text("播放列表").font(.system(size: 11, weight: .semibold)).foregroundColor(Theme.text2)
+                    Text("\(historyList.count) 部").font(.system(size: 11)).foregroundColor(Theme.text3)
+                    Spacer()
+                    if !sync.isOwner {
+                        Text("仅房主可切换").font(.system(size: 10)).foregroundColor(Theme.text3)
+                    }
+                }
+                .padding(.horizontal, 12).padding(.top, 8)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        ForEach(historyList.prefix(20), id: \.bvid) { h in
+                            historyMiniCard(h)
+                        }
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 8)
                 }
             }
 
