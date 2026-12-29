@@ -178,8 +178,11 @@ struct QuarkBrowserSheet: View {
     private func playQuark(f: QuarkParser.QuarkFile, parts: [LocalStore.QuarkPart], index: Int) {
         let ck = QuarkParser.cleanCookie(cookieInput)
         let part = parts.first(where: { $0.fid == f.fid })
-        let sub = part?.subFid.flatMap { sid in files.first(where: { $0.fid == sid }) }
-            ?? QuarkParser.matchSubtitles(videoName: f.name, files: files).first
+        // 不要写成 part?.subFid.flatMap { }：可选链会吃掉整条后缀链，Swift 会把它解析成
+        // String.flatMap（逐 Character），$0.fid 就对不上了。用显式分支取该集配对的字幕。
+        var sub: QuarkParser.QuarkFile? = nil
+        if let p = part, !p.subFid.isEmpty { sub = files.first(where: { $0.fid == p.subFid }) }
+        if sub == nil { sub = QuarkParser.matchSubtitles(videoName: f.name, files: files).first }
         let dirName = dirStack.count > 1 ? QuarkParser.seriesTitle(fromDir: dirStack.last!.name) : f.name
         let title = parts.isEmpty ? f.name : dirName
         state.toast("正在获取会员播放流：\(part?.name ?? f.name)" + (sub != nil ? "（附带字幕）" : ""))
