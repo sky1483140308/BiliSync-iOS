@@ -330,26 +330,19 @@ struct PlayerView: View {
     // MARK: - iPad 分栏（参考 B 站 iPad 版：视频左上 + 历史右列 + 聊天在下）
 
     /// 视频列宽比例。B 站 iPad 约为 0.62，这里收窄一点给右侧历史列留出可用宽度；
-    /// 想更接近 B 站观感，只改这一个常数即可。
-    private var padVideoRatio: CGFloat { 0.54 }
+    // iPad 分栏间距基线（数值与 HomePadView 的 colGap/blockGap 保持一致）
+    private let padColGap: CGFloat = 16       // 播放列 ↔ 历史列缝隙
+    private let padBlockGap: CGFloat = 12     // 播放列内：视频 ↔ 聊天面板
 
     private func padSplitLayout(_ size: CGSize, safeTop: CGFloat) -> some View {
         let immersive = padChatCollapsed
         let topSafe = immersive ? CGFloat(0) : safeTop
         let availH = max(200, size.height - topSafe)
-        // 历史列目标宽度 40%（夹在 260…460）；太窄就不开列，视频铺满可用区
-        let colTarget = min(460.0, max(260.0, size.width * 0.40))
-        let useColumn = (size.width - colTarget) >= 320
-        let videoColW = useColumn ? size.width - colTarget : size.width
-        // 视频框严格 16:9：先按可用高度设上限，再由高度反推宽度。
-        // 原写法 `vh = min(vw*9/16, availH*0.66)` 是照竖屏手机推的：iPad 横屏会拿到
-        // 1366×573 这种「宽框 + 16:9 画面」的组合，画面只能占约 1018pt 宽，左右各留 ~170pt 黑边，
-        // 看着就是视频偏小、两侧发虚。现在宽度由高度反推，画面永远铺满视频框，
-        // 高度受限被压缩的是视频框本身，省出来的横向空间归右侧历史列。
-        let vh = immersive ? availH
-                           : min(videoColW * 9 / 16, max(180.0, useColumn ? availH * 0.66 : availH * 0.50))
-        let vw = immersive ? size.width : vh * 16 / 9
-        let colW = useColumn ? min(size.width - vw, colTarget) : 0
+        // 左列（播放列）= 视频 + 聊天面板，两样东西共用同一个宽度 vw：
+        // 三个胶囊 / 输入框的右边界就落在播放器右缘（实测原来胶囊右缘 985、播放器右缘 598，
+        // 胶囊横跨到历史列下面去了）。视频框仍然严格 16:9。
+        let vw = min(size.width * 0.62, max(180.0, availH * 0.60) * 16 / 9)
+        let vh = vw * 9 / 16
         return VStack(spacing: 0) {
             if immersive {
                 // 全屏态：聊天入口就在播放器底栏（评论键），点击直接弹出悬浮框
@@ -360,20 +353,28 @@ struct PlayerView: View {
                     }
             } else {
                 Spacer(minLength: 0).frame(height: topSafe)
-                HStack(alignment: .top, spacing: 0) {
-                    playerStage(landscape: false)
-                        .frame(width: vw, height: vh)
-                    if colW >= 220 {
-                        padHistoryColumn(width: colW, height: vh + topSafe)
+                HStack(alignment: .top, spacing: padColGap) {
+                    VStack(alignment: .leading, spacing: padBlockGap) {
+                        playerStage(landscape: false)
+                            .frame(width: vw, height: vh)
+                        RoomChatDock(onPickParts: { withAnimation { showParts.toggle() } },
+                                     onInvite: { showInvite = true },
+                                     onSwitchSource: { showSwitch = true })
+                            .frame(width: vw, maxHeight: .infinity, alignment: .top)
+                            .padding(.bottom, keyboardHeight)
                     }
+                    .frame(width: vw, alignment: .topLeading)
+
+                    // 右列（历史）整行通高：之前只给到视频框那么高（可见区仅约 171pt），
+                    // 往下滑的卡片就落在父层 Theme.bg 上 —— 浅色被白盖、深色被黑吃，
+                    // 看起来像「历史记录被标题那边的底色遮掉」。现在从导航下方一直铺到屏幕底，
+                    // 并 clipped 到自身边界，滚动时只在列内裁切，不与视频/聊天互相侵占。
+                    padHistoryColumn(width: max(220.0, size.width - vw - padColGap),
+                                     height: availH)
+                        .frame(maxWidth: .infinity, alignment: .top)
+                        .clipped()
                 }
-                // 聊天面板在下方整行：内含房码胶囊（点一下复制）、观众、消息流、输入框，
-                // 以及「换P / 分集」「邀请好友」「粘贴换源」胶囊（后两枚按房主权限显示）
-                RoomChatDock(onPickParts: { withAnimation { showParts.toggle() } },
-                             onInvite: { showInvite = true },
-                             onSwitchSource: { showSwitch = true })
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .padding(.bottom, keyboardHeight)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
