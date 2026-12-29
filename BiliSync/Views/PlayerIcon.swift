@@ -6,7 +6,7 @@ import Foundation
  * 路径见 PlayerSymbol.swift，由安卓矢量资源精确转换；iDroid 等环境不含 SF Symbols 字体，
  * 用 Path 填充保证任何环境可见，双端图标观感统一。
  */
-enum PlayerIcon {
+enum PlayerIcon: String {
     case back, share, chat, more, play, pause, backward, forward
     case sync, fullscreen, portrait, switchSource, speed, quality, check, close
     // 对齐 Android PlayerActivity 按钮分布所需图标
