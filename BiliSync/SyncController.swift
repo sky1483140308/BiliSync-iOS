@@ -463,9 +463,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     bvid: "quark|\(part.fid)", cid: 0, title: title, pages: pages,
                     playUrl: link.url, videoUrl: nil, audioUrl: nil, isDash: false,
                     quality: 0, acceptQuality: [0], durationSec: link.durationSec,
-                    sourceKind: "quark", sourceFid: part.fid, quarkResolution: link.resolution,
+                    sourceKind: "quark", sourceFid: part.fid,
                     httpCookie: ck, httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua,
-                    subFid: part.subFid, subName: part.subName)
+                    subFid: part.subFid, subName: part.subName,
+                    quarkResolution: link.resolution)
                 nres.currentP = page
                 DispatchQueue.main.async {
                     self.quarkPartBusy = false

@@ -295,8 +295,8 @@ enum QuarkParser {
                         .compactMap { $0["resolution"] as? String }
         let rank = ["4k": 0, "2k": 1, "super": 2, "high": 3, "normal": 4, "low": 5]
         var seen = Set<String>(); var out: [(String, String)] = []
-        for k in ready.sorted({ (rank[$0.lowercased()] ?? 9) < (rank[$1.lowercased()] ?? 9) })
-        where !k.isEmpty && !seen.contains(k.lowercased()) {
+        let ordered = ready.sorted { (rank[$0.lowercased()] ?? 9) < (rank[$1.lowercased()] ?? 9) }
+        for k in ordered where !k.isEmpty && !seen.contains(k.lowercased()) {
             seen.insert(k.lowercased()); out.append((k.lowercased(), resolutionLabel(k)))
         }
         out.append(("raw", "原文件"))
