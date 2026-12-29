@@ -150,7 +150,7 @@ enum QuarkParser {
         let ck = effective
         if ck.isEmpty { throw NSError(domain: "Quark", code: 1, userInfo: [NSLocalizedDescriptionKey: "缺少夸克 Cookie，无法下载外挂字幕"]) }
         let dl = try downloadRaw(ck, fid: fid)
-        let r = Net.request(dl, headers: baseHeaders(ck), timeout: 25)
+        let r = Net.request(dl.url, headers: baseHeaders(dl.cookie), timeout: 25)
         guard r.ok, !r.data.isEmpty else {
             throw NSError(domain: "Quark", code: 7, userInfo: [NSLocalizedDescriptionKey: "下载外挂字幕失败 HTTP \(r.code)"])
         }
