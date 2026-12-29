@@ -94,39 +94,59 @@ struct HomePadView: View {
     // MARK: - 顶部导航
 
     private var topNav: some View {
-        HStack(spacing: 28) {
-            navTab(0, title: "放映")
-            navTab(1, title: "片源库")
-            navTab(2, title: "我的")
-            Spacer()
-            if !state.currentRoom.isEmpty {
-                HStack(spacing: 6) {
-                    Circle().fill(state.connected ? Theme.success : Theme.warning).frame(width: 7, height: 7)
-                    Text("房间 \(state.currentRoom)").font(.system(size: 12)).foregroundColor(Theme.text2)
+        GeometryReader { geo in
+            // 窗口越窄，右侧状态区越紧凑：否则居中的三栏标题会和「房间胶囊 + 成员头像」重叠
+            let w = geo.size.width
+            let tight = w < 940
+            let avatars = w < 860 ? 2 : 3
+            return ZStack {
+                // 三栏标题按整行宽度严格居中（原来 tabs 和状态控件同处一个 HStack、
+                // 中间只有一个 Spacer，标题组整组被顶到最左，看着就是没居中）
+                HStack(spacing: tight ? 26 : 38) {
+                    navTab(0, title: "放映")
+                    navTab(1, title: "片源库")
+                    navTab(2, title: "我的")
                 }
-                .padding(.horizontal, 12).padding(.vertical, 6)
-                .background(Theme.surface2).cornerRadius(16)
+                .frame(maxWidth: .infinity, alignment: .center)
             }
-            if !state.users.isEmpty {
-                Button { showChat = true } label: {
-                    HStack(spacing: 4) {
-                        // 成员头像排（最多 4 个 + 计数）
-                        ForEach(state.users.prefix(4), id: \.self) { u in
-                            Text(String(u.prefix(1))).font(.system(size: 11, weight: .semibold))
-                                .foregroundColor(u == state.roomOwner ? Theme.onPrimary : Theme.text1)
-                                .frame(width: 26, height: 26)
-                                .background(u == state.roomOwner ? Theme.success.opacity(0.85) : Theme.surface2)
-                                .clipShape(Circle())
+            .overlay(alignment: .trailing) {
+                HStack(spacing: tight ? 8 : 12) {
+                    if !state.currentRoom.isEmpty {
+                        Button { showChat = true } label: {
+                            HStack(spacing: 6) {
+                                Circle().fill(state.connected ? Theme.success : Theme.warning).frame(width: 7, height: 7)
+                                if !tight {
+                                    Text("房间 \(state.currentRoom)").font(.system(size: 11)).foregroundColor(Theme.text2)
+                                }
+                            }
+                            .padding(.horizontal, tight ? 8 : 12).padding(.vertical, 6)
+                            .background(Theme.surface2).cornerRadius(16)
                         }
-                        if state.users.count > 4 {
-                            Text("+\(state.users.count - 4)").font(.system(size: 11)).foregroundColor(Theme.text3)
+                        .buttonStyle(.plain)
+                    }
+                    if !state.users.isEmpty {
+                        Button { showChat = true } label: {
+                            HStack(spacing: 4) {
+                                ForEach(state.users.prefix(avatars), id: \.self) { u in
+                                    Text(String(u.prefix(1))).font(.system(size: 11, weight: .semibold))
+                                        .foregroundColor(u == state.roomOwner ? Theme.onPrimary : Theme.text1)
+                                        .frame(width: 26, height: 26)
+                                        .background(u == state.roomOwner ? Theme.success.opacity(0.85) : Theme.surface2)
+                                        .clipShape(Circle())
+                                }
+                                if state.users.count > avatars {
+                                    Text("+\(state.users.count - avatars)").font(.system(size: 11)).foregroundColor(Theme.text3)
+                                }
+                            }
                         }
+                        .buttonStyle(.plain)
                     }
                 }
-                .buttonStyle(.plain)
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .center)
         }
-        .padding(.horizontal, 24).padding(.vertical, 14)
+        .frame(height: 52)
+        .padding(.horizontal, padX)
     }
 
     private func navTab(_ idx: Int, title: String) -> some View {
@@ -134,7 +154,7 @@ struct HomePadView: View {
             withAnimation(.easeInOut(duration: 0.15)) { tab = idx }
         } label: {
             Text(title)
-                .font(.system(size: tab == idx ? 16 : 14, weight: tab == idx ? .bold : .regular))
+                .font(.system(size: tab == idx ? 20 : 17, weight: tab == idx ? .bold : .medium))
                 .foregroundColor(tab == idx ? Theme.text1 : Theme.text3)
         }
         .buttonStyle(.plain)
