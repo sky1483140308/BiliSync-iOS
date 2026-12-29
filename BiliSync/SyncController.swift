@@ -1033,7 +1033,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 明确暂停（远端 doSeek、本机主动点暂停 state.paused=true）不受此保护拦截。
         let placeholderPause = paused && target <= 0.5
         let inStartGuard = Date().timeIntervalSince(lastLocalActionAt) < 1.5
-        if placeholderPause && inStartGuard && !state.paused {
+        // 本机正在缓冲或拖动 seek 时，房间「暂停在 0 附近」几乎都是别的成员缓冲保活/未起播的占位态
+        // （安卓 sendStateNow 在无本地状态时发 paused=true@0），不是真实暂停意愿。
+        // 起播保护窗口只有 1.5s，而夸克 HLS 拖动后缓冲常持续几十秒：一旦被这种占位态掐停，
+        // intendedPaused/state.paused 被钉死为 true，进而 getLocalState 持续上报 paused=true，
+        // 把安卓一起暂停、双方陷入「暂停回声」永不复播。缓冲/拖动期同样要挡住占位暂停。
+        let localBusy = PlayerEngine.shared.isBuffering || PlayerEngine.shared.isSeeking || state.userSeekActive
+        if placeholderPause && (inStartGuard || localBusy) && !PlayerEngine.shared.pauseIntended {
             client?.reportState(false)
             return
         }
@@ -1049,6 +1055,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 state.posSec = target
             }
             return
+        }
+        // 房间明确要求复播（paused=false）而本机仍停在暂停态：必须穿透缓冲保护执行 setPaused(false)，
+        // 否则拖动后缓冲期收到的「继续播放」会被下面的 isBuffering return 吞掉，
+        // 表现为「安卓/房主点播放后 iOS 不复播、且继续上报 paused=true 让安卓也不复播」。
+        if !paused && globalPaused {
+            PlayerEngine.shared.setPaused(false)
+            state.paused = false
+            globalPaused = false
         }
         // 以下为常规状态纠偏，保留起播/缓冲防抖（修复进房反复暂停、拖动后播放→暂停→播放）
         // 1) 本地刚操作过（600ms）忽略远端覆盖，避免「一点播放就被房间 paused@0 拉停」
@@ -1106,17 +1120,23 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         if !hasSyncedRoomState && Date().timeIntervalSince(connectAt) < 2.5 {
             return nil
         }
+        // 上报的 paused 一律取播放器真实暂停意图 pauseIntended，而不是 UI 镜像 state.paused：
+        // 拖动 seek 进 buffering 时 onStateChange 不回调，state.paused 会滞留拖动前的旧值；
+        // 一旦被房间 paused@0 占位态掐停一次又恢复播放，state.paused 与真实播放态可能脱节，
+        // 缓冲期持续上报过期的 paused=true 会把安卓掐停并陷入「暂停回声」永不复播（对齐安卓
+        // localStateForSync 用 mpv pause 标志而非 UI 状态）。
+        let paused = PlayerEngine.shared.pauseIntended
         // 本地拖动 seek 进行中：上报目标位置，但 doSeek 必须恒为 false！
         // doSeek 只在用户操作瞬间由 reportState(true) 显式发一次；若这里返回 true，
         // 每收到一条房间 State 回显、以及每秒心跳都会带 doSeek=true 再次广播，
         // 安卓端会把它当成持续拖动指令疯狂 seek（进度条乱跳、无法播放）。
         if let t = PlayerEngine.shared.seekingTarget {
-            return (t, state.paused, false)
+            return (t, paused, false)
         }
         // 暂停是明确指令，必须穿透缓冲保护：夸克走本机中继 HLS，player.state 会长时间
         // 在 buffering/playing 之间抖动。原实现在这里直接 return nil → 本机点暂停既广播不出去、
         // 每秒心跳也不带 playstate，安卓端看不到 iOS 的暂停，表现就是「暂停无法互相同步」。
-        if state.paused {
+        if paused {
             let p = reportPosition()
             return (p > 0 ? p : state.posSec, true, false)
         }
@@ -1124,11 +1144,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 导致其他成员（尤其播放顺畅的一端）被不断往回拉。
         if PlayerEngine.shared.isBuffering { return nil }
         if PlayerEngine.shared.hasStarted || PlayerEngine.shared.isPlaying {
-            return (reportPosition(), state.paused, false)
+            return (reportPosition(), paused, false)
         }
         // 起播缓冲期：本机明确处于播放 intent 时上报期望状态，避免房间一直停留在 paused@0、
         // 反复下发暂停把刚点播放的 VLC 掐死（对齐安卓 applyResult 后 reportLocal(false)）
-        if !state.paused && state.result != nil {
+        if !paused && state.result != nil {
             return (state.posSec, false, false)
         }
         return nil

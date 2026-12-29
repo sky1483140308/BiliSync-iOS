@@ -71,6 +71,10 @@ final class PlayerEngine: NSObject {
     var isSeeking: Bool { seekTargetPos != nil }
     var seekingTarget: Double? { seekTargetPos }
 
+    /// 真实暂停意图（由 setPaused / play(spec) 维护），与 UI 镜像 state.paused 区分。
+    /// 拖动 seek 进 buffering 时 onStateChange 不回调，UI 镜像会滞留旧值；同步上报必须以本属性为准，
+    /// 否则缓冲期会把过期的 paused=true 广播给房间，把安卓掐停并陷入「暂停回声」永不复播。
+    var pauseIntended: Bool { intendedPaused }
     /// VLC 是否处于 opening/buffering（等价于安卓 pausedForCache/loading）
     var isBuffering: Bool {
         player.state == .opening || player.state == .buffering
