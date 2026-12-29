@@ -25,7 +25,7 @@ final class SyncplayClient {
         func onRemoteDirectLink(_ json: String)
         func onRemoteFile(_ fileId: String, fromList: Bool)
         func onRoomListWithoutFile()
-        func onRoomListState(_ position: Double, _ paused: Bool)
+        func onRoomListState(_ position: Double, _ paused: Bool, _ fromOwner: Bool)
         func onGlobalState(_ position: Double, _ paused: Bool, _ doSeek: Bool, _ setBy: String?, _ messageAge: Double)
         func onRoomOwner(_ nickname: String)
         func onRoomDestroy()
@@ -682,10 +682,10 @@ final class SyncplayClient {
                 }
             }
             self.callbacks?.onUsers(Array(self.userList.keys))
-            // 房主已知时对齐房主进度，否则取房间最长进度
+            // 房主进度是权威基准：房主已知时对齐房主进度（fromOwner=true），否则才退回房间最长进度
             let alignPos = ownerPos >= 0 ? ownerPos : remotePos
             let alignPaused = ownerPos >= 0 ? ownerPaused : remotePaused
-            if alignPos >= 0 { self.callbacks?.onRoomListState(alignPos, alignPaused) }
+            if alignPos >= 0 { self.callbacks?.onRoomListState(alignPos, alignPaused, ownerPos >= 0) }
             // 权威片源 = 房主的 file（房主已知时），否则退回众数
             let candidate: String
             if !self.roomOwner.isEmpty, let ownerFile = self.userList[self.roomOwner], !ownerFile.isEmpty {

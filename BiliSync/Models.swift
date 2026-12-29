@@ -97,11 +97,14 @@ struct DirectLink: Codable {
     var cover: String = ""
     /// 夸克命中档位，成员端顶栏据此显示 4K/1080P
     var resolution: String = ""
+    /// 当前分 P 序号（1-based）。夸克片源 fileId=quark|fid 里不含集号，成员端靠这个字段定位当前集
+    /// （安卓 DirectLink 已有同名字段，iOS 之前缺省恒为 1 → 安卓跟随 iOS 切集永远显示 P1）
+    var page: Int = 1
 
     enum CodingKeys: String, CodingKey {
         case fileId, videoUrl, audioUrl, playUrl, isDash, quality, durationSec
         case title, sentAt, cookie, referrer, userAgent, sourceKind, pages
-        case subFid, subName, cover, resolution
+        case subFid, subName, cover, resolution, page
     }
 
     static let ttlMs: Int64 = 20 * 60 * 1000
@@ -137,6 +140,7 @@ extension DirectLink {
         // 老版本安卓/ iOS 下发的 JSON 没有这两个键 → 默认空，解码不抛错
         cover = try c.decodeIfPresent(String.self, forKey: .cover) ?? ""
         resolution = try c.decodeIfPresent(String.self, forKey: .resolution) ?? ""
+        page = try c.decodeIfPresent(Int.self, forKey: .page) ?? 1
     }
 }
 

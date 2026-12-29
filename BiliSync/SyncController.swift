@@ -63,6 +63,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     // 新用户预览暂停期间记录「房间最长进度」：房间内各成员进度不一致时取最大（最靠前）的位置对齐，
     // 避免被某个正在缓冲/落后的成员旧进度拉回前面去。
     private var joinPreviewTarget: Double = -1
+    /// 新成员进房对齐目标：房主广播的进度是权威基准（优先于其他成员的 max），-1 表示尚未收到
+    private var joinHostTarget: Double = -1
+    /// 最近加入房间的成员昵称 → 加入时刻：新成员刚进房时的 0 进度/paused@0 占位态不得
+    /// 反过来覆盖房主正在播放的进度（房主是基准，新成员向房主对齐，而不是房主被拉到开头）
+    private var recentJoinAt: [String: Date] = [:]
     // 房间销毁定时器（房主与成员全部退出后 5 分钟销毁；有人重新进房即取消）
     private var destroyWorks: [String: DispatchWorkItem] = [:]
     // 成员端兜底：已知房主从成员列表消失后的确认计时（防 DESTROY 广播丢失导致成员留在空房间）
@@ -140,6 +145,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         previewPaused = false
         joinPreviewPending = true
         joinPreviewTarget = -1
+        joinHostTarget = -1
+        recentJoinAt.removeAll()
         lastSourceSwitchAt = Date.distantPast
         lastSourceSwitchFile = ""
         appliedRemoteLinkFor = ""
@@ -453,7 +460,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         quarkPartBusy = true
         state.toast("正在切换到 \(part.name)…")
         let title = res.title
-        let pages = res.pages
+        let seriesParts = series.parts
+        // pages 必须始终是「整季」列表：若当前 result.pages 因历史路径退化成单集（旧 restore 兜底），
+        // 用本地分 P 映射重建，保证选集面板始终能看到全部分 P。
+        let pages: [BiliPage] = (res.pages.count >= seriesParts.count && seriesParts.count >= 2)
+            ? res.pages
+            : seriesParts.enumerated().map { BiliPage(cid: Int64($0.offset + 1), page: $0.offset + 1,
+                                                       part: $0.element.name, duration: 0) }
         let ck = res.httpCookie.isEmpty ? state.quarkCookie : res.httpCookie
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
@@ -561,7 +574,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             // 这修的是「解析视频后成员端有概率丢掉 B 站封面」——成员命中 dl.fresh() 分支时
             // cover 只能来自本机 sameVideoOld，跨房间/换源那一下没旧结果可继承 → 空封面。
             cover: res.normalizedCover,
-            resolution: res.quarkResolution
+            resolution: res.quarkResolution,
+            // 当前分 P 序号随直链下发：夸克 fileId=quark|fid 不含集号，成员端只能靠 page 定位当前集；
+            // 缺省恒为 1 时，房主切到 P2/P3 后成员端与选集面板仍显示第一 P。
+            page: max(1, res.currentP)
         )
     }
 
@@ -744,6 +760,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             DispatchQueue.main.asyncAfter(deadline: .now() + 150.0, execute: w)
         }
         let joined = users.filter { !old.contains($0) && $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+        if !joined.isEmpty {
+            let now = Date()
+            for u in joined { recentJoinAt[u] = now }
+            if recentJoinAt.count > 32 { recentJoinAt = recentJoinAt.filter { now.timeIntervalSince($0.value) < 60 } }
+        }
         let hasOther = users.contains { $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         if (!first && !joined.isEmpty) || (first && hasOther) {
             guard !state.currentRoom.isEmpty else { return }
@@ -759,6 +780,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                    dl.fileId == self.state.result?.roomFileId {
                     self.sendDirectLink(dl)
                 }
+                // 房主是新成员的进度基准：有新人加入时立即广播一次房主当前进度/暂停态，
+                // 让新成员一进房就对齐到房主进度（而不是等房主下一次每秒心跳）。
+                if self.isOwner { self.client?.reportState(false) }
             }
         }
     }
@@ -857,10 +881,25 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         state.syncStatus = "已加入，等待房主发布片源…"
     }
 
-    func onRoomListState(_ position: Double, _ paused: Bool) {
+    func onRoomListState(_ position: Double, _ paused: Bool, _ fromOwner: Bool) {
+        // 新成员以房主进度为基准：房主已知时直接用房主进度（fromOwner），不再和其他成员的
+        // max 比较/混合；只有房主进度未知时才退回「房间最长进度」兜底。
+        if fromOwner {
+            joinHostTarget = position
+            state.pendingRoomPos = position
+            state.pendingRoomPaused = paused
+            if joinPreviewPending || previewPaused {
+                joinPreviewTarget = position
+            } else {
+                joinPreviewTarget = max(joinPreviewTarget, position)
+            }
+            SyncplayClient.sdiag("roomList owner pos=\(position) paused=\(paused)")
+            return
+        }
+        guard joinHostTarget < 0 else { return }
         state.pendingRoomPos = max(state.pendingRoomPos, position)
         state.pendingRoomPaused = paused
-        if position >= 0 { joinPreviewTarget = max(joinPreviewTarget, position) }
+        joinPreviewTarget = max(joinPreviewTarget, position)
     }
 
     func onGlobalState(_ position: Double, _ paused: Bool, _ doSeek: Bool, _ setBy: String?, _ messageAge: Double) {
@@ -874,10 +913,20 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 新加入预览暂停态：本地保持暂停，只把进度条/画面位置对齐到房间「最长进度」（取见过的最大位置，
         // 避免被某个成员缓冲中的旧进度拉回）；不上报房间，用户点播放后才真正开始播放并参与同步。
         if previewPaused || joinPreviewPending {
-            let best = max(max(joinPreviewTarget, target), state.pendingRoomPos)
-            if best >= 0 {
-                joinPreviewTarget = best
-                state.pendingRoomPos = max(state.pendingRoomPos, best)
+            // 房主主动拖动（doSeek 且 setBy==房主）：以房主新位置为基准，允许回退
+            let hostSeek = doSeek && !state.roomOwner.isEmpty && (setBy ?? "") == state.roomOwner
+            if hostSeek {
+                joinHostTarget = target
+                joinPreviewTarget = target
+                state.pendingRoomPos = target
+            } else {
+                // 基准 = 房主进度（List 的 ownerPos/房主 seek）+ 已见过的最长进度，
+                // 避免被某个成员缓冲中的旧进度/占位 0 拉回
+                let best = max(max(joinHostTarget, joinPreviewTarget), max(target, state.pendingRoomPos))
+                if best >= 0 {
+                    joinPreviewTarget = best
+                    state.pendingRoomPos = max(state.pendingRoomPos, best)
+                }
             }
             hasSyncedRoomState = true
             firstGlobalApplied = true
@@ -893,6 +942,29 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 globalPaused = true
                 lastCorrectAt = now
             }
+            return
+        }
+        // 新成员进房对齐窗口：刚加入的成员在完成对齐前会自动上报一次自己的初始位置/doSeek（约 0~1s）
+        // 或「暂停 + 低进度」占位态。这些不是房间的真实意愿，绝不能反过来把正在播放的房主或其他成员
+        // 拉回开头 —— 新成员以房主进度为基准，而不是相反。
+        if let s = setBy, s != state.nickname, let jt = recentJoinAt[s] {
+            let age = now.timeIntervalSince(jt)
+            if age < 12.0 {
+                let pullsBack = state.posSec > 2.0 && target + 2.0 < state.posSec
+                if remoteSeek && (pullsBack || target <= 2.0) {
+                    SyncplayClient.sdiag("ignore recent-joiner seek setBy=\(s) age=\(String(format: "%.1f", age)) target=\(target) my=\(state.posSec)")
+                    return
+                }
+                if paused && !globalPaused && pullsBack {
+                    SyncplayClient.sdiag("ignore recent-joiner pause placeholder setBy=\(s) target=\(target) my=\(state.posSec)")
+                    return
+                }
+            }
+        }
+        // 新成员加入窗口内（setBy 缺失的）「暂停 + 明显落后进度」占位态同样不能把正在播放的房主掐停
+        if paused && !globalPaused, state.posSec > 2.0, target + 2.0 < state.posSec,
+           recentJoinAt.values.contains(where: { now.timeIntervalSince($0) < 8.0 }) {
+            SyncplayClient.sdiag("ignore recent-join pause placeholder setBy=\(setBy ?? "nil") target=\(target) my=\(state.posSec)")
             return
         }
         // 0) 进房后的第一条房间状态：房间实时进度是最高优先级（优先于上次退出的记忆进度）。
@@ -1002,8 +1074,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             state.paused = paused
             globalPaused = paused
         }
-        // 房间「暂停在 0 附近」多为片源刚切换/对端未起播的占位状态，不能据此把本机进度抹回开头
-        if !(paused && target <= 0.5 && state.posSec > 1.0) {
+        // 房间「暂停在 0 附近」多为片源刚切换/对端未起播的占位状态，不能据此把本机进度抹回开头；
+        // 另外本机领先时不得把界面镜像往回拽（其他成员缓冲中的旧进度/new joiner 占位态每秒上报低位置
+        // 时，进度条会被持续往回拖，表现为「进度条同步有问题/被拉回开头」）。
+        if !(paused && target <= 0.5 && state.posSec > 1.0), paused || target >= state.posSec - threshold {
             state.posSec = target
         }
     }
@@ -1020,6 +1094,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     func getLocalState() -> (position: Double, paused: Bool, doSeek: Bool)? {
         guard state.result != nil || state.waitingForSource else { return nil }
+        // 等待房主片源/直链期间本机没有可上报的真实播放位置：不上报 playstate，只发 ping 保活
+        if state.waitingForSource { return nil }
         // 预览暂停等待用户点播放：不上报任何 playstate，避免把房间其他人的播放暂停或进度拉回
         if previewPaused || joinPreviewPending { return nil }
         // 进房对齐房间状态前不上报本机旧进度（最多等 2.5s），避免把房间正在播放的进度覆盖成上次退出的位置
@@ -1182,14 +1258,35 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             guard let self = self else { return }
             do {
                 let link = try QuarkParser.getDownloadUrl(cookie, fid: fid)
-                let res = BiliResult(
-                    bvid: fileId, cid: 0, title: "夸克视频", pages: [BiliPage(cid: 0, page: 1, part: "夸克视频", duration: link.durationSec)],
+                // 整季分 P 恢复：重进房间/空房回退时按本机保存的分 P 映射还原完整 pages 与 currentP，
+                // 否则恢复后 pages 只剩单集 → 换 P 面板只展示第一 P。
+                let series = LocalStore.shared.quarkSeries(videoFid: fid)
+                var pages: [BiliPage] = [BiliPage(cid: 0, page: 1, part: "夸克视频", duration: link.durationSec)]
+                var curP = 1
+                var title = "夸克视频"
+                var subFid = ""
+                var subName = ""
+                if let s = series, s.parts.count >= 2 {
+                    pages = s.parts.enumerated().map {
+                        BiliPage(cid: Int64($0.offset + 1), page: $0.offset + 1, part: $0.element.name, duration: 0)
+                    }
+                    if let idx = s.parts.firstIndex(where: { $0.fid == fid }) {
+                        curP = idx + 1
+                        subFid = s.parts[idx].subFid
+                        subName = s.parts[idx].subName
+                    }
+                    if !s.dirName.isEmpty { title = s.dirName }
+                }
+                var res = BiliResult(
+                    bvid: fileId, cid: 0, title: title, pages: pages,
                     playUrl: link.url, videoUrl: nil, audioUrl: nil, isDash: false, quality: 0, acceptQuality: [0],
                     durationSec: link.durationSec, sourceKind: "quark", sourceFid: fid,
                     httpCookie: link.cookie.isEmpty ? cookie : link.cookie,
                     httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua,
+                    subFid: subFid, subName: subName,
                     quarkResolution: link.resolution
                 )
+                res.currentP = curP
                 DispatchQueue.main.async {
                     self.state.toast("已用本机夸克账号恢复播放，并重新下发链接给房间成员")
                     self.apply(res, autoPlay: true, startPos: Double(resumeMs) / 1000.0)
@@ -1223,14 +1320,33 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // BiliResult.bvid 保持纯 BV 号（弹幕/切P/画质重载依赖它），夸克则维持 quark|fid
         let resBvid = parsed.isQuark ? dl.fileId : parsed.bvid
         // 分P元数据：优先用房主直链里带的完整 pages；没有则沿用本机同视频已解析的 pages；
-        // 再没有才退化成单P（否则跟随直链后 pages 只剩一页 → 客户端认为是单P视频，切P控件失效）。
-        let sameVideoOld = state.result?.bvid == parsed.bvid ? state.result : nil
+        // 夸克再退回本机保存的整季分 P 映射（restore/直链缺 pages 时不至于退化成单 P）。
+        let sameVideoOld: BiliResult? = {
+            guard let cur = state.result else { return nil }
+            if parsed.isQuark { return (cur.isQuark && cur.sourceFid == parsed.fid) ? cur : nil }
+            return cur.bvid == parsed.bvid ? cur : nil
+        }()
         let pages: [BiliPage] = {
             if let p = dl.pages, !p.isEmpty { return p }
             if let old = sameVideoOld, !old.pages.isEmpty { return old.pages }
+            if parsed.isQuark, let s = LocalStore.shared.quarkSeries(videoFid: parsed.fid), s.parts.count >= 2 {
+                return s.parts.enumerated().map {
+                    BiliPage(cid: Int64($0.offset + 1), page: $0.offset + 1, part: $0.element.name, duration: 0)
+                }
+            }
             return [BiliPage(cid: parsed.cid, page: 1, part: dl.title, duration: dl.durationSec)]
         }()
-        let hitPage = pages.first(where: { $0.cid == parsed.cid })?.page ?? 1
+        // 当前 P：夸克按直链 page（fileId 无集号，这是唯一来源）；B 站按 fileId 里的 cid 定位
+        let hitPage: Int = {
+            if parsed.isQuark {
+                let want = max(1, dl.page)
+                if pages.contains(where: { $0.page == want }) { return want }
+                if let p = pages.first(where: { $0.cid == Int64(want) }) { return p.page }
+                return 1
+            }
+            if let p = pages.first(where: { $0.cid == parsed.cid }) { return p.page }
+            return min(max(1, dl.page), max(1, pages.count))
+        }()
         var res = BiliResult(
             bvid: resBvid, cid: parsed.cid, title: dl.title.isEmpty ? "房间片源" : dl.title,
             pages: pages,
@@ -1269,13 +1385,21 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             state.showingPlayer = true
             if !res.isQuark { loadDanmaku(res) }
             if pe.isActive {
-                if previewPause { previewPaused = true; state.paused = true; pe.setPaused(true) }
+                if previewPause {
+                    previewPaused = true; joinPreviewPending = false
+                    state.paused = true; pe.setPaused(true)
+                } else if !state.paused {
+                    // 已在播且本次是正常起播（非预览）：确保退出进房预览态
+                    joinPreviewPending = false; joinHostTarget = -1
+                }
                 return
             }
             if autoPlay {
                 let target = max(0, startPos)
                 state.posSec = target
                 state.paused = false
+                joinPreviewPending = false
+                joinHostTarget = -1
                 globalPaused = false
                 lastLocalActionAt = Date()
                 pe.setPaused(false)
@@ -1307,6 +1431,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         if previewPause {
             joinPreviewPending = false
             if safeStart > 0.5 { joinPreviewTarget = max(joinPreviewTarget, safeStart) }
+        } else {
+            // 正常起播（房主自己解析/切 P、成员点播放等）退出「进房预览」状态，
+            // 否则 joinPreviewPending 残留会让 getLocalState 永远返回 nil → 本机不再上报进度。
+            joinPreviewPending = false
+            joinHostTarget = -1
         }
         // 持久化房间最新片源：即使 App 被杀/没走 onDisappear，下次进房回退用的也是最新片源而不是创房旧片源；
         // 同时更新「我的房间」标题并通知首页刷新（不进房间/不重进播放页也立刻显示新片源）

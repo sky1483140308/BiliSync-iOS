@@ -725,6 +725,10 @@ struct HomeView: View {
                 DispatchQueue.main.async {
                     parsing = false
                     sync.connect(room: room, fileId: res.roomFileId, durationSec: Double(res.durationSec), createAsOwner: true)
+                    // 关键：房主本机必须自己 apply 起播（同 QuarkBrowserSheet.playQuark / PlayerView.switchPage）。
+                    // publish 只做 Set.file + 下发直链，不会置 showingPlayer、不会起播；
+                    // 只 publish 不 apply 时表现就是「点解析后一直停在首页、进不了播放页」。
+                    sync.apply(res, autoPlay: true, startPos: 0)
                     sync.publish(res)
                     self.saveRoom(room, res)
                 }
@@ -747,12 +751,16 @@ struct HomeView: View {
                                                maxAllowedQn: BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip))
                 DispatchQueue.main.async {
                     parsing = false
-                    if state.currentRoom.isEmpty {
+                    // 不在房间，或当前只是别人房间的成员：解析新链接即建房（成为房主）。
+                    // 否则 publish 的房主门禁会把这次解析直接挡掉，表现为「点解析没反应、进不了房间」。
+                    if state.currentRoom.isEmpty || !sync.isOwner {
                         let room = String(format: "%06d", Int.random(in: 100000...999999))
                         state.currentRoom = room
                         roomCode = room
                         sync.connect(room: room, fileId: res.roomFileId, durationSec: Double(res.durationSec), createAsOwner: true)
                     }
+                    // 房主本机必须自己 apply：置 showingPlayer 进入播放页并起播（缺这步就是「解析不动」的根因）
+                    sync.apply(res, autoPlay: true, startPos: 0)
                     sync.publish(res)
                     saveRoom(state.currentRoom, res)
                     LocalStore.shared.addHistory(LocalStore.HistoryEntry(bvid: res.bvid, title: res.title, cover: res.cover,

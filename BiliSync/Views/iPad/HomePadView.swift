@@ -717,6 +717,8 @@ struct HomePadView: View {
                 DispatchQueue.main.async {
                     parsing = false
                     sync.connect(room: room, fileId: res.roomFileId, durationSec: Double(res.durationSec), createAsOwner: true)
+                    // 房主本机必须自己 apply 起播（publish 只广播，不会进入播放页）
+                    sync.apply(res, autoPlay: true, startPos: 0)
                     sync.publish(res)
                     saveRoom(room, res)
                 }
@@ -739,12 +741,14 @@ struct HomePadView: View {
                                                maxAllowedQn: BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip))
                 DispatchQueue.main.async {
                     parsing = false
-                    if state.currentRoom.isEmpty {
+                    // 不在房间/只是成员：解析即建房成为房主，避免被 publish 的房主门禁挡掉
+                    if state.currentRoom.isEmpty || !sync.isOwner {
                         let room = String(format: "%06d", Int.random(in: 100000...999999))
                         state.currentRoom = room
                         roomCode = room
                         sync.connect(room: room, fileId: res.roomFileId, durationSec: Double(res.durationSec), createAsOwner: true)
                     }
+                    sync.apply(res, autoPlay: true, startPos: 0)
                     sync.publish(res)
                     saveRoom(state.currentRoom, res)
                     LocalStore.shared.addHistory(LocalStore.HistoryEntry(bvid: res.bvid, title: res.title, cover: res.cover,
