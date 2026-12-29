@@ -142,43 +142,78 @@ struct HomePadView: View {
 
     // MARK: - 放映 Tab（Hero + 货架）
 
+    // MARK: - iPad 版式基线
+    // 整页只允许一套数值：左右边距对称、列缝/块内缝/区块缝分级、字号只用 5 级。
+    // 之前 padX=24 而卡内 22/18/14 混用 → 文字右滑出现三条左线；右卡用
+    // frame(maxWidth:.infinity, alignment:.trailing) 吞掉 HStack 剩余空隙 → 实测
+    // 「两卡之间 152px、右卡到屏幕右边 280px」，且两卡不等高（190 vs 278）底部参差，
+    // 这就是"卡片贴边、缝隙不对"的全部来源。
+    private let padX: CGFloat = 28
+    private let colGap: CGFloat = 16
+    private let sectionGap: CGFloat = 26
+    private let blockGap: CGFloat = 12
+    private let cardInset: CGFloat = 18
+    private let cardRadius: CGFloat = 16
+    private let shelfCardW: CGFloat = 224
+    private var shelfCardH: CGFloat { shelfCardW * 9 / 16 }
+    private let heroColW: CGFloat = 300
+    private let heroRowH: CGFloat = 236
+
+    /// 跨房间历史可能同 bvid 多条：LocalStore 的去重键是 (bvid, room)，而这里取全量，
+    /// ForEach(id: \.bvid) 出现重复 id 会让网格错位/丢条目（"乱飞"的另一半成因）
+    private func distinctHistory(_ limit: Int) -> [LocalStore.HistoryEntry] {
+        var seen = Set<String>()
+        var out: [LocalStore.HistoryEntry] = []
+        for h in history where !seen.contains(h.bvid) {
+            seen.insert(h.bvid); out.append(h)
+            if out.count >= limit { break }
+        }
+        return out
+    }
+
     private var fangYingPage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 22) {
-                Text("一起看电影")
-                    .font(.system(size: 30, weight: .heavy))
-                    .foregroundColor(Theme.text1)
-                Text("选一部片，把房间码发给朋友")
-                    .font(.system(size: 13)).foregroundColor(Theme.text2)
-                    .padding(.top, -14).padding(.bottom, 2)
+            VStack(alignment: .leading, spacing: sectionGap) {
+                // 标题块自己管间距（原来的 .padding(.top, -14) 是把副标硬拽上去的）
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("一起看电影")
+                        .font(.system(size: 26, weight: .bold)).foregroundColor(Theme.text1)
+                    Text("选一部片，把房间码发给朋友")
+                        .font(.system(size: 13)).foregroundColor(Theme.text2)
+                }
 
                 heroRow
 
-                shelfHeader("历史房间")
-                roomShelf
+                VStack(alignment: .leading, spacing: blockGap) {
+                    shelfHeader("历史房间")
+                    roomShelf
+                }
 
-                shelfHeader("继续观看 · 历史片源")
-                historyShelf
+                VStack(alignment: .leading, spacing: blockGap) {
+                    shelfHeader("继续观看 · 历史片源")
+                    historyShelf
+                }
 
                 if state.connected && state.roomListWithoutFile && !state.showingPlayer {
                     waitingBanner
                 }
             }
-            .padding(.horizontal, 24).padding(.vertical, 18)
-            .frame(maxWidth: 1180, alignment: .leading)
+            .padding(.horizontal, padX)
+            .padding(.vertical, 20)
+            .frame(maxWidth: 1180)                       // 去掉 alignment: .leading → 左右留白对称
             .frame(maxWidth: .infinity, alignment: .center)
         }
         .dismissKeyboardOnScroll()
     }
 
     private var heroRow: some View {
-        HStack(alignment: .top, spacing: 14) {
-            VStack(spacing: 12) {
+        HStack(alignment: .top, spacing: colGap) {
+            VStack(alignment: .leading, spacing: blockGap) {
                 Button { showCreate = true } label: {
                     VStack(alignment: .leading, spacing: 6) {
                         Spacer(minLength: 8)
                         Text("开一场放映")
-                            .font(.system(size: 24, weight: .heavy)).foregroundColor(Theme.text1)
+                            .font(.system(size: 22, weight: .bold)).foregroundColor(Theme.text1)
                         Text("粘贴 B站链接或从夸克选片 → 自动建房")
                             .font(.system(size: 12)).foregroundColor(Theme.text2)
                         Text("＋ 开一场放映")
@@ -190,7 +225,7 @@ struct HomePadView: View {
                         Spacer(minLength: 8)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
-                    .padding(.horizontal, 22)
+                    .padding(.horizontal, cardInset)
                     .background(
                         LinearGradient(colors: [Theme.surface2, Theme.surface],
                                        startPoint: .topLeading, endPoint: .bottomTrailing)
@@ -214,22 +249,36 @@ struct HomePadView: View {
                         .background(Theme.surface2).cornerRadius(999)
                         .disabled(roomCode.isEmpty)
                 }
-                .padding(.horizontal, 18).padding(.vertical, 8)
-                .background(Theme.surface2).cornerRadius(14)
-                .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.surface3, lineWidth: 1))
+                .padding(.horizontal, cardInset).padding(.vertical, 10)
+                .frame(maxWidth: .infinity)
+                .background(Theme.surface).cornerRadius(cardRadius)
+                .overlay(RoundedRectangle(cornerRadius: cardRadius).stroke(Theme.surface3, lineWidth: 1))
             }
+            .frame(maxWidth: .infinity, alignment: .top)
 
-            // 吉祥物卡：暖橘猫咪喝咖啡（黑底界面唯一暖色块 / 空状态视觉）
-            Image("MascotCoffee")
-                .resizable().aspectRatio(contentMode: .fill)
-                .frame(width: 340, height: 212)
-                .clipShape(RoundedRectangle(cornerRadius: 16))
-                .frame(maxWidth: .infinity, alignment: .trailing)
+            // 右卡：浅色用「抠掉粉底」的双猫、深色用「抠掉白底」的双猫。
+            // 贴图已透明 → 不再有粉/白方块；宽度固定且高度与左列严格相等，
+            // 富余宽度全部归左列 → 缝隙=colGap、右留白=padX，两侧对称。
+            heroCatCard
+                .frame(width: heroColW, height: heroRowH)
+        }
+        .frame(height: heroRowH, alignment: .top)
+    }
+
+    private var heroCatCard: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: cardRadius)
+                .fill(Theme.surface)
+                .overlay(RoundedRectangle(cornerRadius: cardRadius).stroke(Theme.surface3, lineWidth: 1))
+            Image(Theme.isDark ? "HeroCats" : "HeroCatsLight")
+                .resizable().interpolation(.high)
+                .aspectRatio(contentMode: .fit)
+                .padding(cardInset)
         }
     }
 
     private func shelfHeader(_ title: String) -> some View {
-        Text(title).font(.system(size: 17, weight: .bold)).foregroundColor(Theme.text1)
+        Text(title).font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
     }
 
     /// 历史房间货架：「我的房间 + 历史加入」合并去重，销毁房间不展示，房码退居元信息行
@@ -283,7 +332,7 @@ struct HomePadView: View {
                         .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text3)
                         .lineLimit(1).padding(.horizontal, 10)
                 }
-                .frame(width: 216, height: 122)
+                .frame(width: shelfCardW, height: shelfCardH)
                 .overlay(alignment: .topLeading) {
                     if state.currentRoom == e.code {
                         Text(state.connected ? "放映中" : "已加入")
@@ -294,9 +343,9 @@ struct HomePadView: View {
                             .padding(8)
                     }
                 }
-                Text(e.title).font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1).lineLimit(1)
+                Text(e.title).font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1).lineLimit(1)
                 Text("房码 \(e.code)")
-                    .font(.system(size: 10.5)).foregroundColor(Theme.text3)
+                    .font(.system(size: 12)).foregroundColor(Theme.text3)
             }
         }
         .buttonStyle(.plain)
@@ -311,9 +360,9 @@ struct HomePadView: View {
                         .background(Theme.surface2.clipShape(RoundedRectangle(cornerRadius: 12)))
                     Text("＋ 新建").font(.system(size: 13)).foregroundColor(Theme.text3)
                 }
-                .frame(width: 216, height: 122)
-                Text("新房间").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
-                Text("创建并发布片源").font(.system(size: 10.5)).foregroundColor(Theme.text3)
+                .frame(width: shelfCardW, height: shelfCardH)
+                Text("新房间").font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
+                Text("创建并发布片源").font(.system(size: 12)).foregroundColor(Theme.text3)
             }
         }
         .buttonStyle(.plain)
@@ -322,8 +371,8 @@ struct HomePadView: View {
     /// 继续观看：历史片源 16:9 横版封面墙（数据源 LocalStore.history()，点封面重播，行为同 iPhone 版）
     private var historyShelf: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 14) {
-                ForEach(history.prefix(12), id: \.bvid) { h in
+            HStack(spacing: colGap) {
+                ForEach(distinctHistory(12), id: \.bvid) { h in
                     posterCard(h)
                 }
                 parseCard
@@ -351,7 +400,7 @@ struct HomePadView: View {
                                            startPoint: .topLeading, endPoint: .bottomTrailing)
                         }
                     }
-                    .frame(width: 216, height: 122)
+                    .frame(width: shelfCardW, height: shelfCardH)
                     .clipped()
                     VStack(alignment: .leading, spacing: 3) {
                         Text(h.title)
@@ -407,12 +456,12 @@ struct HomePadView: View {
 
     private var sourcesPage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 20) {
-                Text("片源库").font(.system(size: 30, weight: .heavy)).foregroundColor(Theme.text1)
+            VStack(alignment: .leading, spacing: sectionGap) {
+                Text("片源库").font(.system(size: 26, weight: .bold)).foregroundColor(Theme.text1)
 
-                HStack(alignment: .top, spacing: 14) {
+                HStack(alignment: .top, spacing: colGap) {
                     // B站解析 + 账号 + 夸克（左列）
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: blockGap) {
                         VStack(alignment: .leading, spacing: 10) {
                             Text("解析播放").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
                             TextField("粘贴 B站链接 / BV 号 / 分享文案", text: $urlText)
@@ -435,10 +484,10 @@ struct HomePadView: View {
                             }
                             .disabled(parsing || urlText.isEmpty)
                             Text("登录后可解锁 1080P / 大会员 4K")
-                                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                                .font(.system(size: 12)).foregroundColor(Theme.text3)
                         }
-                        .padding(16).background(Theme.surface).cornerRadius(16)
-                        .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.surface3, lineWidth: 1))
+                        .padding(cardInset).background(Theme.surface).cornerRadius(cardRadius)
+                        .overlay(RoundedRectangle(cornerRadius: cardRadius).stroke(Theme.surface3, lineWidth: 1))
 
                         Button { showLogin = true } label: {
                             HStack {
@@ -446,12 +495,12 @@ struct HomePadView: View {
                                     Text(state.isLoggedIn ? state.uname : "未登录")
                                         .font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
                                     Text(state.isLoggedIn ? (state.vipLabel.isEmpty ? "已登录" : "\(state.vipLabel) · 已解锁 1080P+/4K") : "扫码登录可解锁 1080P")
-                                        .font(.system(size: 11)).foregroundColor(Theme.text3)
+                                        .font(.system(size: 12)).foregroundColor(Theme.text3)
                                 }
                                 Spacer()
                                 Text("›").foregroundColor(Theme.text3)
                             }
-                            .padding(14).background(Theme.surface).cornerRadius(14)
+                            .padding(cardInset).background(Theme.surface).cornerRadius(cardRadius)
                         }
                         .buttonStyle(.plain)
 
@@ -460,26 +509,31 @@ struct HomePadView: View {
                                 VStack(alignment: .leading, spacing: 3) {
                                     Text("夸克网盘 · 我的网盘").font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
                                     Text(state.quarkCookie.isEmpty ? "填 Cookie 浏览我的网盘 · 会员满速" : "已填 Cookie · 会员满速取直链")
-                                        .font(.system(size: 11)).foregroundColor(Theme.text3)
+                                        .font(.system(size: 12)).foregroundColor(Theme.text3)
                                 }
                                 Spacer()
                                 Text("›").foregroundColor(Theme.text3)
                             }
-                            .padding(14).background(Theme.surface).cornerRadius(14)
+                            .padding(cardInset).background(Theme.surface).cornerRadius(cardRadius)
                         }
                         .buttonStyle(.plain)
                     }
                     .frame(width: 380)
 
                     // 全部历史海报墙（右列）
-                    VStack(alignment: .leading, spacing: 12) {
+                    VStack(alignment: .leading, spacing: blockGap) {
                         Text("全部播放历史").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
                         if history.isEmpty {
-                            Text("暂无历史 · 解析一部片开始").font(.system(size: 13)).foregroundColor(Theme.text3)
+                            Text("暂无历史 · 解析一部片开始").font(.system(size: 12)).foregroundColor(Theme.text3)
                                 .padding(.vertical, 30)
                         } else {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 216), spacing: 14)], spacing: 16) {
-                                ForEach(history, id: \.bvid) { h in
+                            // 列宽固定成封面宽。原来 .adaptive(minimum: 216) 会把每格拉伸到 ≥216
+                            // （右列 786pt 时每格约 252），而 posterCard 内部写死 216 宽
+                            // → 每格右侧留空洞，卡片阶梯散布，这就是「历史播放记录乱飞」的主因。
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: shelfCardW, maximum: shelfCardW),
+                                                         spacing: colGap)],
+                                      spacing: colGap, alignment: .leading) {
+                                ForEach(distinctHistory(24), id: \.bvid) { h in
                                     posterCard(h)
                                 }
                             }
@@ -488,8 +542,8 @@ struct HomePadView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
-            .padding(.horizontal, 24).padding(.vertical, 18)
-            .frame(maxWidth: 1180, alignment: .leading)
+            .padding(.horizontal, padX).padding(.vertical, 20)
+            .frame(maxWidth: 1180)
             .frame(maxWidth: .infinity, alignment: .center)
         }
         .dismissKeyboardOnScroll()
