@@ -85,8 +85,8 @@ struct PlayerView: View {
                         title: "更换视频",
                         subtitle: "粘贴 B 站链接或从夸克网盘选片",
                         items: [
-                            ("从夸克网盘选片 · 会员满速", { showQuark = true }),
-                            ("粘贴 B 站链接换源", { showSwitchInput = true })
+                            ("从夸克网盘选片 · 会员满速", { if guardOwnerSwitch() { showQuark = true } }),
+                            ("粘贴 B 站链接换源", { if guardOwnerSwitch() { showSwitchInput = true } })
                         ],
                         cancel: { withAnimation(.easeInOut(duration: 0.18)) { showSwitch = false } }
                     )
@@ -1159,8 +1159,8 @@ struct PlayerView: View {
 
     var switchSourceSheet: some View {
         SheetMenu(title: "更换视频", subtitle: "粘贴 B 站链接或从夸克网盘选片", items: [
-            SheetMenuItem("从夸克网盘选片 · 会员满速") { showQuark = true },
-            SheetMenuItem("粘贴 B 站链接换源") { showSwitchInput = true }
+            SheetMenuItem("从夸克网盘选片 · 会员满速") { if guardOwnerSwitch() { showQuark = true } },
+            SheetMenuItem("粘贴 B 站链接换源") { if guardOwnerSwitch() { showSwitchInput = true } }
         ], cancelTitle: "取消", cancelAction: { })
     }
 
@@ -1331,11 +1331,12 @@ struct RoomChatDock: View {
                 }.padding(.horizontal, 14).padding(.bottom, 7)
             }
 
-            if onPickParts != nil || onInvite != nil || onSwitchSource != nil {
+            if onInvite != nil || (sync.isOwner && (onPickParts != nil || onSwitchSource != nil)) {
                 HStack(spacing: 8) {
-                    dockPill("换P / 分集", onPickParts)
+                    // 片源只有房主能决定：换P / 换源对成员不出现（此前横屏也漏了这道视觉门禁）
+                    if sync.isOwner { dockPill("换P / 分集", onPickParts) }
                     dockPill("邀请好友", onInvite)
-                    dockPill("粘贴换源", onSwitchSource)
+                    if sync.isOwner { dockPill("粘贴换源", onSwitchSource) }
                 }
                 .padding(.horizontal, 14).padding(.bottom, 8)
             }

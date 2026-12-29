@@ -132,6 +132,15 @@ struct QuarkBrowserSheet: View {
         }
     }
 
+    /// 片源决定权只在房主：进了别人的房间后，成员仍然可以浏览目录，但不能选片起播
+    private func canPickSource() -> Bool {
+        if !state.currentRoom.isEmpty && !sync.isOwner {
+            state.toast("只有房主可以选择片源")
+            return false
+        }
+        return true
+    }
+
     func onFile(_ f: QuarkParser.QuarkFile) {
         if f.isDir {
             dirStack.append((f.fid, f.name))
@@ -139,6 +148,7 @@ struct QuarkBrowserSheet: View {
             loadDir(f.fid, f.name, 1)
             return
         }
+        guard canPickSource() else { return }
         // 单文件模式（电影目录只有一个视频）：不构成分 P，行为与改动前一致
         playQuark(f: f, parts: [], index: 1)
     }
@@ -152,6 +162,7 @@ struct QuarkBrowserSheet: View {
     /// 房间 fileId 仍是 `quark|<该集fid>`，所以切 P 在协议层就是一次普通换源，安卓零改动即可跟随。
     func playQuarkSeries(_ index: Int) {
         guard index >= 1, index <= series.count, let dir = dirStack.last else { return }
+        guard canPickSource() else { return }
         let dirName = QuarkParser.seriesTitle(fromDir: dir.name)
         var parts: [LocalStore.QuarkPart] = []
         for (i, f) in series.enumerated() {
