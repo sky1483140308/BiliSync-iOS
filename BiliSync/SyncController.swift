@@ -57,7 +57,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     // 同一房间首次握手才主动发布本机片源；断线自动重连后先等 List/Set 对齐房间当前片源，
     // 不再盲目重发旧片源（否则 iOS 作为创房者重连会把房间最新片源覆盖回创房旧链接）
     private var hasConnectedOnce = false
-    // 新加入房间的成员先暂停在房间当前进度上（进度条自动对齐），用户点播放后才真正开始并参与同步上报
+    // 新加入房间的成员先对齐到房间当前进度；房间在播时对账完成自动起播，
+    // 房间暂停时保持预览暂停直到房主复播（无需用户手动点播放键）
     private var previewPaused = false
     private var joinPreviewPending = false
     // 新用户预览暂停期间记录「房间最长进度」：房间内各成员进度不一致时取最大（最靠前）的位置对齐，
@@ -964,8 +965,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         let now = Date()
         let remoteSeek = doSeek && setBy != state.nickname
 
-        // 新加入预览暂停态：本地保持暂停，只把进度条/画面位置对齐到房间「最长进度」（取见过的最大位置，
-        // 避免被某个成员缓冲中的旧进度拉回）；不上报房间，用户点播放后才真正开始播放并参与同步。
+        // 新加入预览暂停态：先把进度条/画面位置对齐到房间「最长进度」（取见过的最大位置，
+        // 避免被某个成员缓冲中的旧进度拉回）；对齐后房间在播即自动解除预览并起播上报。
         if previewPaused || joinPreviewPending {
             // 房主主动拖动（doSeek 且 setBy==房主）：以房主新位置为基准，允许回退
             let hostSeek = doSeek && !state.roomOwner.isEmpty && (setBy ?? "") == state.roomOwner
@@ -987,14 +988,31 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             state.pendingRoomPaused = paused
             if previewPaused {
                 let t = max(0, joinPreviewTarget)
+                // 先把进度条/画面对齐到房间当前进度（房主进度或已见过的最长进度）
                 if abs(t - localPos) > 0.5 {
                     state.posSec = t
-                    state.paused = true
                     PlayerEngine.shared.seekWhenReady(t)
                 }
-                state.paused = true
-                globalPaused = true
                 lastCorrectAt = now
+                // 对齐完成后若房间正在播放：自动解除预览并起播，不再等用户手动点播放键
+                // （否则新成员不点播放就一直停在暂停画面，看起来像卡住；对齐安卓 applyGlobalState）。
+                // 房间处于暂停态时仍保持预览暂停，等房主恢复播放时这条分支会以 !paused 自动起播。
+                if !paused {
+                    previewPaused = false
+                    joinPreviewPending = false
+                    joinPreviewTarget = -1
+                    joinHostTarget = -1
+                    state.paused = false
+                    globalPaused = false
+                    lastLocalActionAt = Date()  // 起播保护窗口：避免开局瞬间占位态掐停
+                    PlayerEngine.shared.setPaused(false)
+                    client?.reportState(false)
+                    state.toast("已对齐房间进度，开始播放")
+                    SyncplayClient.sdiag("preview autoplay after align pos=\(t) paused=\(paused)")
+                } else {
+                    state.paused = true
+                    globalPaused = true
+                }
             }
             return
         }

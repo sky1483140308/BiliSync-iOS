@@ -1,12 +1,18 @@
 import SwiftUI
 import UIKit
 
+extension Notification.Name {
+    /// 底栏评论按钮：竖屏聚焦下方聊天输入框
+    static let bilisyncFocusChatInput = Notification.Name("bilisyncFocusChatInput")
+}
+
 /**
- * 视频播放页（对齐 Android PlayerActivity 布局 + Apple 播放器视觉风格）
- * - 竖屏：上方 16:9 视频区（VLC 画面 + 弹幕 + 毛玻璃控件）+ 下方房间/聊天面板停靠
- * - 横屏：视频整屏沉浸 + 控件全屏 + 右侧聊天浮层（顶栏观众胶囊开关）
- * - 功能区全部保留：返回 / 分享 / 观众 / 画质 / 更多 / 进度 / 快退快进 / 播放暂停 /
- *   换源 / 倍速 / 弹幕 / 同步 / 全屏切换 / 更多菜单
+ * 视频播放页（对齐 Android clean43 布局 + Material Symbols Rounded 纯白线性图标）
+ * - 竖屏：上方 16:9 视频区（VLC 画面 + 弹幕 + 控件）+ 下方房间/聊天面板停靠
+ * - 横屏：视频整屏沉浸 + 控件全屏 + 右侧聊天浮层
+ * - 顶栏：返回 · 标题 · 观众 · 同步 · 弹幕
+ * - 底栏：进度条 + 9 格等宽纯白无圆底（画质·字幕·倍速·退10s·播放·进10s·评论·锁·全屏）
+ * - 设置入口迁至「我的」页，换源在房间面板胶囊，播放器不再有设置/换源/上一P/下一P
  */
 struct PlayerView: View {
     @ObservedObject var state = AppState.shared
@@ -22,7 +28,6 @@ struct PlayerView: View {
     @State private var showOwnerLeaveConfirm = false
     @State private var isLandscape = false
     @State private var showChatOverlay = false
-    @State private var showMore = false
     @State private var showQuality = false
     @State private var showSwitch = false
     @State private var showSwitchInput = false
@@ -70,10 +75,6 @@ struct PlayerView: View {
                     // 竖屏：留白取 safeAreaInsets 与 UIKit 状态栏高度的较大值，
                     // 确保播放器顶边始终在系统状态栏下方（iDroid / 真机均稳）
                     portraitLayout(geo.size, safeTop: safeTop)
-                }
-                // 齿轮设置：右侧弹出浮层（不再整页 bottom sheet 全屏弹出）
-                if showMore {
-                    settingsPanel(size: geo.size, safeTop: safeTop)
                 }
                 // 分 P 选择：顶部右侧按钮点开 → 右侧半透明悬浮框（上下滑动选集）
                 if showParts {
@@ -424,17 +425,7 @@ struct PlayerView: View {
                 }
             }
 
-            // 暂停时中央大播放键（Apple 播放器风格）
-            if state.paused && controlsVisible && !locked && !state.waitingForSource {
-                Button { togglePause() } label: {
-                    IconView(icon: .play, size: 32)
-                        .frame(width: 64, height: 64)
-                        .background(Color.black.opacity(0.45))
-                        .clipShape(Circle())
-                        .overlay(Circle().stroke(Color.white.opacity(0.28), lineWidth: 1))
-                }
-                .transition(.opacity)
-            }
+            // 播放/暂停控件统一放底栏正中（对齐安卓 clean43），视频中央不叠按钮，避免遮挡画面
 
             if controlsVisible && !locked {
                 VStack(spacing: 0) {
@@ -470,7 +461,9 @@ struct PlayerView: View {
         .clipped()
     }
 
-    // MARK: - 顶栏（对齐 Android：返回胶囊 · 标题两行 · 观众人数胶囊 · 画质 · 小窗 · 更多）
+    // MARK: - 顶栏（对齐 Android clean43：纯白线性、无胶囊背景）
+    // 返回 · 标题两行 · 观众人数 · 同步 · 弹幕；画质/评论/字幕/倍速/锁/全屏全部归底栏，
+    // 换源在房间面板胶囊，设置从播放器移除并迁到「我的」页，iOS 小窗不可用已取消 PiP。
 
     private func topBar(landscape: Bool) -> some View {
         let res = state.result
@@ -483,15 +476,7 @@ struct PlayerView: View {
             let syncTag = state.currentRoom.isEmpty ? "" : " · 房间同步"
             return "P\(pg)/\(total)" + (part.isEmpty ? "" : " · \(part)") + syncTag
         }()
-        // 夸克片源以前恒写死「夸克」，会员 4K 原文件也看不出档位 → 现在显示真实命中档
-        let qualityText: String = {
-            guard let r = res else { return BiliQuality.name(state.currentQn) }
-            if r.isQuark {
-                return r.quarkResolution.isEmpty ? "夸克" : QuarkParser.resolutionLabel(r.quarkResolution)
-            }
-            return BiliQuality.name(r.quality > 0 ? r.quality : state.currentQn)
-        }()
-        return HStack(spacing: 8) {
+        return HStack(spacing: 10) {
             // 返回二级识别（对齐安卓 onBackPressed）：横屏全屏第一次返回=退出全屏回竖屏，
             // 竖屏状态返回才是退出房间；用真实几何横屏判断，兼容物理旋转与点全屏按钮两种进入方式
             Button {
@@ -501,9 +486,7 @@ struct PlayerView: View {
                     closePlayer()
                 }
             } label: {
-                IconView(icon: .back, size: 20, lineWidth: 2.2)
-                    .padding(.horizontal, 9).padding(.vertical, 7)
-                    .background(Color.black.opacity(0.45)).cornerRadius(16)
+                IconView(icon: .back, size: 22)
             }
             // 标题两行：主标题 + 副标题（分P / 房间状态）
             VStack(alignment: .leading, spacing: 2) {
@@ -513,45 +496,40 @@ struct PlayerView: View {
                     .font(.system(size: 11)).foregroundColor(.white.opacity(0.8)).lineLimit(1)
             }
             Spacer(minLength: 2)
-            // 房间观众人数（仅展示，不再作为第二个「评论」开关：评论统一由底栏评论按钮控制）
+            // 房间观众：纯线性图标 + 人数（无胶囊背景，对齐安卓 roomPill）
             if !state.currentRoom.isEmpty {
                 HStack(spacing: 3) {
-                    IconView(icon: .users, size: 16, lineWidth: 1.8)
+                    IconView(icon: .users, size: 18)
                     Text("\(max(1, state.users.count))").font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
                 }
-                .padding(.horizontal, 8).padding(.vertical, 5)
-                .background(Color.white.opacity(0.28)).cornerRadius(14)
             }
-            // 画质文字
-            Button { showQuality = true } label: {
-                Text(qualityText).font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
-                    .padding(.horizontal, 9).padding(.vertical, 5)
-                    .background(Color.white.opacity(0.28)).cornerRadius(12)
+            // 进度同步：纯白文字（对齐安卓 btnResync，把本机进度对齐到房间当前进度）
+            Button { sync.syncProgressToRoom() } label: {
+                Text("同步").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
             }
-            // 对齐安卓图一：评论 / 同步 / 弹幕 归顶栏，底栏只留播放控制 → 底栏不再挤到重叠
-            if landscape {
-                // 竖屏下方已有常驻 RoomChatDock，聊天浮层只在横屏存在，按横屏才显示
-                iconBtn(.comment, size: 19) {
-                    withAnimation(.easeInOut(duration: 0.18)) { showChatOverlay.toggle() }
-                    if !showChatOverlay { BiliSyncApp.dismissKeyboard() }
-                }
+            // 弹幕设置：纯白线性图标（无圆底）
+            Button { showDanmaku = true } label: {
+                IconView(icon: .danmaku, size: 21)
             }
-            iconBtn(.sync, size: 19) { sync.syncProgressToRoom() }
-            iconBtn(.danmaku, size: 19) { showDanmaku = true }
-            // 更多（齿轮）；iOS 小窗不可用，已取消 PiP 按钮
-            iconBtn(.gear, size: 19) { withAnimation(.easeInOut(duration: 0.18)) { showMore = true } }
         }
-        .padding(.horizontal, 8).padding(.top, 8).padding(.bottom, 16)
+        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 16)
         .background(LinearGradient(colors: [Color.black.opacity(0.78), Color.black.opacity(0)],
                                    startPoint: .top, endPoint: .bottom))
     }
 
-    // MARK: - 底栏（对齐 Android：进度条行 + 等宽均分按钮行）
-    // 对齐安卓图一：底栏 9 格 = 上一P · 退10s · 播放/暂停 · 进10s · 下一P · 锁 · 字幕 · 倍速 · 全屏；
-    // 评论 / 同步 / 弹幕 / 画质 在顶栏，换源在房间面板胶囊（粘贴换源）与齿轮菜单里，底栏不再堆 12 个键
+    // MARK: - 底栏（对齐 Android clean43：进度条行 + 9 格等宽纯白无圆底按钮行）
+    // 顺序：画质 · 字幕 · 倍速 · 退10s · 播放/暂停 · 进10s · 评论 · 锁 · 全屏
+    // 播放键居正中，评论紧挨前进10s；无上一P/下一P、无换源、无设置。
 
     private func bottomBar(landscape: Bool) -> some View {
-        VStack(spacing: 4) {
+        let qualityText: String = {
+            guard let r = state.result else { return BiliQuality.name(state.currentQn) }
+            if r.isQuark {
+                return r.quarkResolution.isEmpty ? "夸克" : QuarkParser.resolutionLabel(r.quarkResolution)
+            }
+            return BiliQuality.name(r.quality > 0 ? r.quality : state.currentQn)
+        }()
+        return VStack(spacing: 4) {
             // 进度条行：当前时间 · 进度条 · 总时间
             HStack(spacing: 8) {
                 Text(fmtTime(state.posSec)).font(.system(size: 12, weight: .medium))
@@ -583,34 +561,42 @@ struct PlayerView: View {
                     .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white.opacity(0.8)).frame(width: 46)
             }
-            // 按钮行：等宽均分（与安卓 LinearLayout weight=1 完全一致）
+            // 按钮行：等宽均分（与安卓 LinearLayout weight=1 完全一致），纯白线性无圆底
             HStack(spacing: 0) {
-                barBtn { guardOwnerSwitch(); switchPage((state.result?.currentP ?? 1) - 1) } label: {
-                    IconView(icon: .prev, size: 20).opacity(sync.isOwner ? 1 : 0.35)
+                barBtn { showQuality = true } label: {
+                    Text(qualityText).font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                }
+                barBtn { showSubtitles = true } label: {
+                    Text(subtitles.selectedLan.isEmpty ? "字幕" : "字幕·开")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(subtitles.selectedLan.isEmpty ? .white : Theme.accent)
+                }
+                barBtn { cycleSpeed() } label: {
+                    Text("\(fmtSpeed(state.userSpeed))x").font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(abs(state.userSpeed - 1.0) < 0.01 ? .white : Theme.accent)
                 }
                 barBtn { seekTo(state.posSec - 10) } label: {
                     IconView(icon: .back10, size: 24)
                 }
                 barBtn { togglePause() } label: {
-                    IconView(icon: state.paused ? .play : .pause, size: 26)
+                    IconView(icon: state.paused ? .play : .pause, size: 28)
                 }
                 barBtn { seekTo(state.posSec + 10) } label: {
                     IconView(icon: .fwd10, size: 24)
                 }
-                barBtn { guardOwnerSwitch(); switchPage((state.result?.currentP ?? 1) + 1) } label: {
-                    IconView(icon: .next, size: 20).opacity(sync.isOwner ? 1 : 0.35)
+                // 评论：紧挨进10s，竖屏聚焦下方聊天输入，横屏展开评论输入浮层
+                barBtn {
+                    if landscape {
+                        withAnimation(.easeInOut(duration: 0.18)) { showChatOverlay.toggle() }
+                        if !showChatOverlay { BiliSyncApp.dismissKeyboard() }
+                    } else {
+                        NotificationCenter.default.post(name: .bilisyncFocusChatInput, object: nil)
+                    }
+                } label: {
+                    IconView(icon: .comment, size: 22)
                 }
-                // 锁定屏幕：安卓放在底栏（原先在顶栏），从 12 格裁到 9 格后不再互相压字
                 barBtn { lockScreen() } label: {
-                    IconView(icon: .lock, size: 20)
-                }
-                // 字幕：选择字幕轨（关闭 / B 站 CC / AI 字幕），选中后叠加渲染
-                barBtn { showSubtitles = true } label: {
-                    Text("字幕").font(.system(size: 12, weight: .semibold))
-                        .foregroundColor(subtitles.selectedLan.isEmpty ? .white : Theme.accent)
-                }
-                barBtn { cycleSpeed() } label: {
-                    Text("\(fmtSpeed(state.userSpeed))x").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                    IconView(icon: .lock, size: 22)
                 }
                 // 全屏 / 竖屏：iPhone 切换方向；iPad 已是版式自适应，改为切换社交栏（沉浸切换）
                 barBtn {
@@ -621,7 +607,7 @@ struct PlayerView: View {
                     }
                     revealControls()
                 } label: {
-                    IconView(icon: (landscape && !padRegular) ? .portrait : .fullscreen, size: 22)
+                    IconView(icon: (landscape && !padRegular) ? .portrait : .fullscreen, size: 23)
                 }
             }
             .frame(height: 46)
@@ -637,36 +623,6 @@ struct PlayerView: View {
             label()
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .contentShape(Rectangle())
-        }
-    }
-
-    /// 苹果播放器风格圆形毛玻璃图标按钮（除弹幕外全部功能键统一用矢量图标）
-    private func iconBtn(_ icon: PlayerIcon, size: CGFloat = 18, active: Bool = true,
-                         accent: Bool = false, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            IconView(icon: icon, size: size, color: accent ? Theme.onPrimary : (active ? .white : Color.white.opacity(0.55)))
-                .frame(width: 36, height: 36)
-                .background(accent ? Theme.accent.opacity(0.85) : Color.white.opacity(active ? 0.18 : 0.10))
-                .clipShape(Circle())
-        }
-    }
-
-    private func glassBtn(_ label: String, size: CGFloat, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label).font(.system(size: size, weight: .semibold)).foregroundColor(.white)
-                .frame(width: 36, height: 36)
-                .background(Color.white.opacity(0.18))
-                .clipShape(Circle())
-        }
-    }
-
-    private func pillBtn(_ label: String, active: Bool = true, accent: Bool = false,
-                         action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(label).font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
-                .padding(.horizontal, 9).padding(.vertical, 6)
-                .background(accent ? Theme.accent : (active ? Color.white.opacity(0.18) : Color.white.opacity(0.08)))
-                .cornerRadius(12)
         }
     }
 
@@ -702,7 +658,6 @@ struct PlayerView: View {
             locked = true
             unlockVisible = false
             controlsVisible = false
-            showMore = false
             showParts = false
         }
     }
@@ -784,7 +739,6 @@ struct PlayerView: View {
     private func exitRoomAndClose() {
         hideWork?.cancel()
         locked = false
-        showMore = false
         showParts = false
         showChatOverlay = false
         BiliSyncApp.dismissKeyboard()
@@ -1098,75 +1052,6 @@ struct PlayerView: View {
         scheduleAutoHide()
     }
 
-    /// 齿轮「更多设置」：右侧弹出浮层面板（不整页全屏弹出），底部按钮只关闭该页面、不退出播放器
-    private func settingsPanel(size: CGSize, safeTop: CGFloat) -> some View {
-        let panelW = min(320, size.width - 48)
-        let panelMaxH = min(520, size.height - safeTop - 28)
-        return ZStack(alignment: .trailing) {
-            Color.black.opacity(0.35).ignoresSafeArea()
-                .onTapGesture { withAnimation(.easeInOut(duration: 0.18)) { showMore = false } }
-            VStack(spacing: 0) {
-                HStack(spacing: 8) {
-                    Text(state.result?.title ?? "播放器")
-                        .font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1).lineLimit(1)
-                    Spacer()
-                    Button { withAnimation(.easeInOut(duration: 0.18)) { showMore = false } } label: {
-                        Text("关闭").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
-                    }
-                }
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                Divider().background(Theme.surface2)
-                ScrollView {
-                    VStack(spacing: 0) {
-                        // 只保留其他位置没有的设置项：画质/弹幕/换源等已在顶栏/底栏有独立按钮，不再重复列出
-                        settingsRow("解码：\(state.hwdecSoftOnly ? "软解（最稳）" : "硬解·VideoToolbox")（点击切换）") {
-                            state.hwdecSoftOnly.toggle()
-                            LocalStore.shared.setHwdecSoftOnly(state.hwdecSoftOnly)
-                            if let res = state.result { sync.apply(res, autoPlay: !state.paused, startPos: state.posSec) }
-                        }
-                        settingsRow(state.syncEnabled ? "同步观看：开（点击切为独立播放）" : "同步观看：关（点击跟随房间）") {
-                            sync.setSyncEnabled(!state.syncEnabled)
-                        }
-                        settingsRow(state.currentRoom.isEmpty ? "分享房间链接（先加入房间）" : "分享房间链接（邀请好友进房）") {
-                            closeSettingsPanel()
-                            showInvite = true
-                        }
-                    }
-                }
-                Divider().background(Theme.surface2)
-                // 底部：只关闭当前设置浮层（不再直接退出播放器，退出走左上角「返回」）
-                Button {
-                    closeSettingsPanel()
-                } label: {
-                    Text("关闭该页面").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.accent)
-                        .frame(maxWidth: .infinity).padding(.vertical, 14)
-                }
-            }
-            .frame(width: panelW)
-            .frame(maxHeight: panelMaxH, alignment: .top)
-            .background(Theme.surface)
-            .cornerRadius(18)
-            .shadow(color: Color.black.opacity(0.35), radius: 14, x: -4, y: 2)
-            .padding(.trailing, 10)
-            .padding(.top, safeTop + 8)
-            .padding(.bottom, 8)
-            .transition(.move(edge: .trailing).combined(with: .opacity))
-        }
-    }
-
-    private func closeSettingsPanel() {
-        withAnimation(.easeInOut(duration: 0.18)) { showMore = false }
-    }
-
-    private func settingsRow(_ title: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Text(title).font(.system(size: 14)).foregroundColor(Theme.text1)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 16).padding(.vertical, 12)
-        }
-        .overlay(Divider().background(Theme.surface2).opacity(0.6), alignment: .bottom)
-    }
-
     var switchSourceSheet: some View {
         SheetMenu(title: "更换视频", subtitle: "粘贴 B 站链接或从夸克网盘选片", items: [
             SheetMenuItem("从夸克网盘选片 · 会员满速") { if guardOwnerSwitch() { showQuark = true } },
@@ -1399,6 +1284,9 @@ struct RoomChatDock: View {
             .padding(12)
         }
         .background(Theme.bg)
+        .onReceive(NotificationCenter.default.publisher(for: .bilisyncFocusChatInput)) { _ in
+            inputFocused = true
+        }
     }
 
     private func dockPill(_ title: String, _ action: (() -> Void)?) -> some View {

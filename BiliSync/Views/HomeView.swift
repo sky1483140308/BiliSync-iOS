@@ -406,6 +406,17 @@ struct HomeView: View {
                 }
                 .padding(6).background(Theme.surface).cornerRadius(18)
 
+                // 视频播放（从播放器设置迁入，对齐安卓「我的」页）
+                Text("视频播放").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
+                meCard {
+                    meToggleRow(title: "视频解码（软解 / 硬解）", sub: "花屏 / 黑屏 / 卡顿可切软解，下次打开视频生效",
+                                on: state.hwdecSoftOnly) {
+                        state.hwdecSoftOnly.toggle()
+                        LocalStore.shared.setHwdecSoftOnly(state.hwdecSoftOnly)
+                        state.toast(state.hwdecSoftOnly ? "已设为软解，下次打开视频生效" : "已设为硬解，下次打开视频生效")
+                    }
+                }
+
                 // 个人
                 Text("个人").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
                 meCard {
@@ -429,6 +440,11 @@ struct HomeView: View {
                         state.ownerExitConfirm.toggle()
                         LocalStore.shared.setOwnerExitConfirm(state.ownerExitConfirm)
                         state.toast(state.ownerExitConfirm ? "已开启，房主退出需确认" : "已关闭，房主退出不确认")
+                    }
+                    Divider().background(Theme.surface3).padding(.leading, 14)
+                    meToggleRow(title: "同步观看", sub: "关闭后本机独立播放，不跟随房间",
+                                on: state.syncEnabled) {
+                        sync.setSyncEnabled(!state.syncEnabled)
                     }
                     Text("房主离开时房间会解散并通知所有成员一起退出")
                         .font(.system(size: 11)).foregroundColor(Theme.text3)
