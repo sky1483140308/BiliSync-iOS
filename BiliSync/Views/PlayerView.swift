@@ -360,7 +360,8 @@ struct PlayerView: View {
                         RoomChatDock(onPickParts: { withAnimation { showParts.toggle() } },
                                      onInvite: { showInvite = true },
                                      onSwitchSource: { showSwitch = true })
-                            .frame(width: vw, maxHeight: .infinity, alignment: .top)
+                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                            .frame(width: vw, alignment: .top)
                             .padding(.bottom, keyboardHeight)
                     }
                     .frame(width: vw, alignment: .topLeading)

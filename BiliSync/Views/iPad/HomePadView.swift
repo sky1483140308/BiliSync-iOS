@@ -552,7 +552,7 @@ struct HomePadView: View {
                             // → 每格右侧留空洞，卡片阶梯散布，这就是「历史播放记录乱飞」的主因。
                             LazyVGrid(columns: [GridItem(.adaptive(minimum: shelfCardW, maximum: shelfCardW),
                                                          spacing: colGap)],
-                                      spacing: colGap, alignment: .leading) {
+                                      alignment: .leading, spacing: colGap) {
                                 ForEach(distinctHistory(24), id: \.bvid) { h in
                                     posterCard(h)
                                 }
