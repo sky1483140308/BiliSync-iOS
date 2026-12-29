@@ -1016,7 +1016,7 @@ struct PlayerView: View {
                     }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
-                Divider().background(Color.white.opacity(0.08))
+                Divider().background(Theme.surface3)
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: true) {
                         LazyVStack(spacing: 0) {
@@ -1060,16 +1060,16 @@ struct PlayerView: View {
             HStack(spacing: 8) {
                 Text("P\(p.page)")
                     .font(.system(size: 12, weight: .bold))
-                    .foregroundColor(on ? Theme.accent : Color.white.opacity(0.65))
+                    .foregroundColor(on ? Theme.accent : Theme.text2)
                     .frame(minWidth: 26, alignment: .leading)
                 Text(p.part.isEmpty ? "第 \(p.page) P" : p.part)
                     .font(.system(size: 13, weight: on ? .semibold : .regular))
-                    .foregroundColor(on ? .white : Color.white.opacity(0.86))
+                    .foregroundColor(on ? Theme.accent : Theme.text1)
                     .lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 4)
                 if p.duration > 0 {
                     Text(partsDur(p.duration))
-                        .font(.system(size: 10)).foregroundColor(Color.white.opacity(0.5))
+                        .font(.system(size: 10)).foregroundColor(Theme.text3)
                 }
                 if on {
                     Text("播放中").font(.system(size: 10, weight: .semibold))

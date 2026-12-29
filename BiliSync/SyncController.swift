@@ -906,6 +906,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 对齐安卓 applyGlobalState：房主也要跟随其他成员拖动进度（安卓无 !isPublisher 限制）。
         // 旧版加的 !isPublisher 导致「苹果开房当房主时，安卓拖动进度条苹果完全收不到，只能苹果操控」。
         guard state.syncEnabled else { return }
+        // 服务器会把本机发出的 State 原样广播回发送者（setBy=自己）。自己的状态无需再应用：
+        // 起播瞬间服务端回显的 paused@0 会把刚起播 1~2 秒的 VLC 重新掐停（对齐安卓 onGlobalState 的
+        // `if (setBy == myName) return`）。只依赖别人/带 setBy 的远端状态做纠偏。
+        if let sb = setBy, sb == state.nickname { return }
         let target = max(0, position + (paused ? 0 : messageAge))
         let now = Date()
         let remoteSeek = doSeek && setBy != state.nickname

@@ -80,10 +80,15 @@ final class PlayerEngine: NSObject {
         player.state == .opening || player.state == .buffering || player.state == .playing
     }
 
-    /// 提取片源标识：忽略 CDN 域名与签名 query，只保留路径里的资源文件名（如 44720720149-1-192.mp4）
+    /// 提取片源标识：忽略 CDN 域名与签名 query，保留完整路径。
+    /// 不能只取路径末段文件名：B 站 DASH 的文件名本身唯一（如 44720720149-1-192.mp4），
+    /// 但夸克 HLS 所有集/所有画质的路径末段都是 media.m3u8，只取末段会把「切集」「换画质」
+    /// 误判成同一片源 → play() 直接 already playing same media 忽略，表现为 iOS 端不切集、
+    /// 成员端却切到了新集；也会让换画质无效。
     func mediaKey(_ url: String) -> String {
-        guard let u = URL(string: url), let last = u.path.split(separator: "/").last else { return url }
-        return String(last)
+        guard let u = URL(string: url) else { return url }
+        let p = u.path
+        return p.isEmpty ? url : p
     }
 
     override init() {
