@@ -99,11 +99,14 @@ struct PlayerView: View {
             .onAppear { padRegular = pad }
             .onChange(of: geo.size.width) { w in
                 padRegular = LayoutMetrics.isRegular(w)
-                // 窗口从 regular 退回 compact（分屏收窄）时保持竖屏语义，避免残留横屏锁
-                if !LayoutMetrics.isRegular(w) && isLandscape { requestOrientation(landscape: false) }
+                // 仅真 iPad 分屏收窄（regular→compact）时保持竖屏语义，避免残留横屏锁；
+                // iPhone 横屏宽度也会 ≥768pt，不能据此把横屏全屏打回竖屏
+                if LayoutMetrics.isPadDevice && !LayoutMetrics.isRegular(w) && isLandscape {
+                    requestOrientation(landscape: false)
+                }
             }
-            // 状态栏：iPhone 横屏（点全屏后）隐藏；iPad 横屏全屏视频同样隐藏（顶栏胶囊不与系统状态栏重叠）
-            .statusBar(hidden: (pad && landscape) || (!pad && isLandscape))
+            // 状态栏：任何横屏沉浸播放都隐藏，竖屏显示（顶栏胶囊不与系统状态栏重叠）
+            .statusBar(hidden: landscape)
         }
         .ignoresSafeArea(.keyboard)
         .sheet(isPresented: $showQuark) { QuarkBrowserSheet() }
@@ -489,10 +492,10 @@ struct PlayerView: View {
             return BiliQuality.name(r.quality > 0 ? r.quality : state.currentQn)
         }()
         return HStack(spacing: 8) {
-            // 返回：对齐安卓图一，纯图标（竖屏=退出房间，横屏=退出全屏），省出顶栏宽度
+            // 返回二级识别（对齐安卓 onBackPressed）：横屏全屏第一次返回=退出全屏回竖屏，
+            // 竖屏状态返回才是退出房间；用真实几何横屏判断，兼容物理旋转与点全屏按钮两种进入方式
             Button {
-                if isLandscape && !padRegular {
-                    // 全屏：返回 = 退出全屏（竖屏下返回才是退出房间）
+                if landscape && !padRegular {
                     requestOrientation(landscape: false)
                 } else {
                     closePlayer()
