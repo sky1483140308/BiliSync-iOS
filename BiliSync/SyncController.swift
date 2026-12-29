@@ -548,7 +548,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             referrer: res.httpReferrer,
             userAgent: res.httpUserAgent,
             sourceKind: res.sourceKind,
-            pages: res.isQuark ? nil : res.pages,
+            // 夸克整季分 P 也要把 pages 随直链下发，否则成员端 applyDirectLink 拿不到
+            // 分 P 元数据、本机又没存过该片，就退化成单 P（表现为「分 P 只显示一集」）。
+            // 与 QuarkBrowserSheet.playQuark / 文档 §5.2 一致；60 片×120=7200 字符足够容纳整季。
+            pages: res.pages,
             subFid: res.isQuark ? res.subFid : "",
             subName: res.isQuark ? res.subName : "",
             // 封面与夸克档位随直链一起下发：成员跟随缓存直链时无需再请求 view 接口。

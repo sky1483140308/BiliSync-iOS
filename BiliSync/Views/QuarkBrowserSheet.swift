@@ -15,13 +15,25 @@ struct QuarkBrowserSheet: View {
     @State private var status = "未验证 · 填 Cookie 后点「测试登录」"
     @State private var loading = false
     @State private var fromPlayer = false
+    @State private var showQrLogin = false
 
     var body: some View {
         NavigationView {
             VStack(alignment: .leading, spacing: 12) {
                 if showCookie {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("夸克 Cookie").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text2)
+                        Button { showQrLogin = true } label: {
+                            HStack(spacing: 8) {
+                                Text("扫码登录夸克网盘（推荐）")
+                                    .font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.onPrimary)
+                                Spacer()
+                                Text("用夸克 App 扫码 >").font(.system(size: 12)).foregroundColor(Theme.onPrimary.opacity(0.8))
+                            }
+                            .padding(.horizontal, 16).padding(.vertical, 13)
+                            .background(Theme.primary).cornerRadius(16)
+                        }
+                        Text("或手动粘贴 Cookie（扫码失效时的备用方式）")
+                            .font(.system(size: 12, weight: .medium)).foregroundColor(Theme.text2)
                         TextEditor(text: $cookieInput)
                             .foregroundColor(Theme.text1).font(.system(size: 12))
                             .frame(minHeight: 78)
@@ -95,6 +107,15 @@ struct QuarkBrowserSheet: View {
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } } }
             .onAppear { if !cookieInput.isEmpty { loadDir("0", "根目录", 1) } }
         }
+        .sheet(isPresented: $showQrLogin) { QuarkQrLoginSheet { ck in
+            cookieInput = ck
+            showQrLogin = false
+            showCookie = false
+            LocalStore.shared.setQuarkCookie(ck)
+            state.quarkCookie = ck
+            state.reloadLocalSettings()
+            loadDir("0", "根目录", 1)
+        } }
     }
 
     func loadDir(_ fid: String, _ title: String, _ pageNo: Int) {
@@ -242,4 +263,81 @@ struct QuarkBrowserSheet: View {
         }
     }
 
+}
+
+/** 夸克扫码登录弹层：生成二维码 → 后台轮询 → 成功后回调 Cookie 并自动列目录 */
+struct QuarkQrLoginSheet: View {
+    let onSuccess: (String) -> Void
+    @Environment(\.dismiss) var dismiss
+    @State private var qr: QuarkLogin.QrSession? = nil
+    @State private var status = "正在生成二维码…"
+    @State private var polling = false
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Text("扫码登录夸克网盘").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+            if let img = qr?.image {
+                Image(uiImage: img)
+                    .interpolation(.none).resizable().scaledToFit()
+                    .frame(width: 220, height: 220)
+                    .padding(12).background(.white).cornerRadius(16)
+            } else {
+                Rectangle().fill(Theme.surface2).frame(width: 220, height: 220).cornerRadius(16)
+                    .overlay(ProgressView())
+            }
+            Text(status).font(.system(size: 13)).foregroundColor(Theme.text2)
+                .multilineTextAlignment(.center)
+            Text("打开手机「夸克 App」→ 扫一扫 → 确认登录。二维码约 5 分钟有效，过期请刷新。")
+                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                .multilineTextAlignment(.center)
+            Button("刷新二维码") { newQr() }
+                .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.accent)
+            Button("取消") { dismiss() }
+                .font(.system(size: 14)).foregroundColor(Theme.text3)
+        }
+        .padding(24).background(Theme.bg)
+        .onAppear { newQr() }
+    }
+
+    private func newQr() {
+        polling = false
+        status = "正在生成二维码…"
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let s = try QuarkLogin.generateQr()
+                DispatchQueue.main.async { qr = s; startPoll(s.token) }
+            } catch {
+                DispatchQueue.main.async { status = "生成失败：\(error.localizedDescription)" }
+            }
+        }
+    }
+
+    private func startPoll(_ token: String) {
+        polling = true
+        DispatchQueue.global(qos: .utility).async {
+            while polling {
+                let r = QuarkLogin.poll(token)
+                DispatchQueue.main.async { status = desc(r) }
+                switch r {
+                case .success(let ck):
+                    polling = false
+                    DispatchQueue.main.async { onSuccess(ck) }
+                    return
+                case .expired, .error:
+                    polling = false
+                    return
+                case .waiting:
+                    break
+                }
+            }
+        }
+    }
+
+    private func desc(_ r: QuarkLogin.PollResult) -> String {
+        switch r {
+        case .waiting(let s): return s
+        case .success: return "登录成功，正在读取网盘…"
+        case .expired(let s), .error(let s): return s
+        }
+    }
 }
