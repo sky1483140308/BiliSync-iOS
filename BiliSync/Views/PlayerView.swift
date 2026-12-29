@@ -423,13 +423,29 @@ struct PlayerView: View {
                     .font(.system(size: 12)).foregroundColor(Theme.text3)
                     .frame(maxWidth: .infinity, alignment: .center).padding(.top, 20)
             } else {
-                ScrollView(showsIndicators: true) {
-                    VStack(spacing: 8) {
-                        ForEach(historyItems.prefix(30), id: \.bvid) { h in
-                            padHistoryRow(h, coverW: max(120, width * 0.40))
+                // 只做两件事：① 不再截断成 30 条（LocalStore 侧本来就有 24/房间、120 总量上限），
+                //    条数多就在本列内 vertically 滚，滚动区域被 clipped 到自己的列里，
+                //    绝不会盖到视频或聊天面板；② 自动滚到「在播」那一条，片源多时不用自己翻。
+                //    historyItems 是按当前房间取的（reloadHistory），同房间内 bvid 唯一，可安全作 id。
+                ScrollViewReader { proxy in
+                    ScrollView(showsIndicators: true) {
+                        VStack(spacing: 8) {
+                            ForEach(historyItems, id: \.bvid) { h in
+                                padHistoryRow(h, coverW: max(120, width * 0.40))
+                                    .id(h.bvid)
+                            }
+                        }
+                        .padding(.horizontal, 10).padding(.bottom, 12)
+                    }
+                    .onAppear {
+                        if let cur = state.result?.bvid, !cur.isEmpty {
+                            DispatchQueue.main.async { proxy.scrollTo(cur, anchor: .center) }
                         }
                     }
-                    .padding(.horizontal, 10).padding(.bottom, 10)
+                    .onChange(of: state.result?.bvid) { nv in
+                        guard let nv = nv, !nv.isEmpty else { return }
+                        withAnimation(.easeInOut(duration: 0.2)) { proxy.scrollTo(nv, anchor: .center) }
+                    }
                 }
             }
         }
