@@ -85,7 +85,11 @@ struct BiliSyncApp: App {
                     }
                 }
                 }
-            .id(state.themeRevision)
+            // 切主题不能再靠 .id(themeRevision) 重建整棵树：
+            // 那会把 PlayerView 的 @State(seekValue/dragging) 全部归零、重新注册播放器回调，
+            // 播放中切深浅色就表现为进度条掉回开头/不同步。Theme 的颜色是静态量，
+            // setTheme 已先改值再发布 themeRevision，本视图随之重算 → 只需让颜色变化走动画。
+            .animation(.easeInOut(duration: 0.25), value: state.themeRevision)
             .preferredColorScheme(state.themeMode == 2 ? .light : (state.themeMode == 1 ? .dark : nil))
             .animation(.easeInOut(duration: 0.2), value: state.showingPlayer)
             // 进房/打开播放器时收起首页输入框

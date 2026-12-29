@@ -296,7 +296,9 @@ struct PlayerView: View {
             playerStage(landscape: false)
                 .frame(width: size.width, height: vh)
             historyStrip(width: size.width)
-            RoomChatDock()
+            RoomChatDock(onPickParts: { withAnimation { showParts.toggle() } },
+                         onInvite: { showInvite = true },
+                         onSwitchSource: { showSwitch = true })
                 .frame(width: size.width)
                 .frame(maxHeight: .infinity)
                 .padding(.bottom, keyboardHeight)
@@ -480,7 +482,7 @@ struct PlayerView: View {
         }()
         let qualityText = (res?.isQuark ?? false) ? "夸克" : BiliQuality.name(res?.quality ?? state.currentQn)
         return HStack(spacing: 8) {
-            // 返回胶囊（图标 + 返回）
+            // 返回：对齐安卓图一，纯图标（竖屏=退出房间，横屏=退出全屏），省出顶栏宽度
             Button {
                 if isLandscape && !padRegular {
                     // 全屏：返回 = 退出全屏（竖屏下返回才是退出房间）
@@ -489,12 +491,9 @@ struct PlayerView: View {
                     closePlayer()
                 }
             } label: {
-                HStack(spacing: 2) {
-                    IconView(icon: .back, size: 20, lineWidth: 2.2)
-                    Text("返回").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
-                }
-                .padding(.horizontal, 10).padding(.vertical, 7)
-                .background(Color.black.opacity(0.45)).cornerRadius(18)
+                IconView(icon: .back, size: 20, lineWidth: 2.2)
+                    .padding(.horizontal, 9).padding(.vertical, 7)
+                    .background(Color.black.opacity(0.45)).cornerRadius(16)
             }
             // 标题两行：主标题 + 副标题（分P / 房间状态）
             VStack(alignment: .leading, spacing: 2) {
@@ -513,27 +512,22 @@ struct PlayerView: View {
                 .padding(.horizontal, 8).padding(.vertical, 5)
                 .background(Color.white.opacity(0.28)).cornerRadius(14)
             }
-            // 分P：顶部右侧入口，点开为右侧半透明悬浮框（上下滑动选集；当前 P 高亮）
-            if let r = res, !r.isQuark, r.pages.count > 1 {
-                Button {
-                    hideWork?.cancel()
-                    withAnimation(.easeInOut(duration: 0.18)) { showParts.toggle() }
-                } label: {
-                    Text("P\(r.currentP)/\(r.pages.count)")
-                        .font(.system(size: 12, weight: .semibold)).foregroundColor(showParts ? Theme.onPrimary : .white)
-                        .padding(.horizontal, 9).padding(.vertical, 5)
-                        .background(showParts ? Theme.accent.opacity(0.9) : Color.white.opacity(0.28))
-                        .cornerRadius(12)
-                }
-            }
             // 画质文字
             Button { showQuality = true } label: {
                 Text(qualityText).font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
                     .padding(.horizontal, 9).padding(.vertical, 5)
                     .background(Color.white.opacity(0.28)).cornerRadius(12)
             }
-            // 锁定屏幕（防误触）
-            iconBtn(.lock, size: 18) { lockScreen() }
+            // 对齐安卓图一：评论 / 同步 / 弹幕 归顶栏，底栏只留播放控制 → 底栏不再挤到重叠
+            if landscape {
+                // 竖屏下方已有常驻 RoomChatDock，聊天浮层只在横屏存在，按横屏才显示
+                iconBtn(.comment, size: 19) {
+                    withAnimation(.easeInOut(duration: 0.18)) { showChatOverlay.toggle() }
+                    if !showChatOverlay { BiliSyncApp.dismissKeyboard() }
+                }
+            }
+            iconBtn(.sync, size: 19) { sync.syncProgressToRoom() }
+            iconBtn(.danmaku, size: 19) { showDanmaku = true }
             // 更多（齿轮）；iOS 小窗不可用，已取消 PiP 按钮
             iconBtn(.gear, size: 19) { withAnimation(.easeInOut(duration: 0.18)) { showMore = true } }
         }
@@ -543,7 +537,8 @@ struct PlayerView: View {
     }
 
     // MARK: - 底栏（对齐 Android：进度条行 + 等宽均分按钮行）
-    // 顺序严格一致：上一P · 退10s · 播放/暂停 · 进10s · 下一P · 倍速 · 评论(横屏) · 换源 · 同步 · 弹幕 · 全屏
+    // 对齐安卓图一：底栏 9 格 = 上一P · 退10s · 播放/暂停 · 进10s · 下一P · 锁 · 字幕 · 倍速 · 全屏；
+    // 评论 / 同步 / 弹幕 / 画质 在顶栏，换源在房间面板胶囊（粘贴换源）与齿轮菜单里，底栏不再堆 12 个键
 
     private func bottomBar(landscape: Bool) -> some View {
         VStack(spacing: 4) {
@@ -551,7 +546,7 @@ struct PlayerView: View {
             HStack(spacing: 8) {
                 Text(fmtTime(state.posSec)).font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white).frame(width: 46)
-                Slider(value: $seekValue, in: 0...max(1, state.durationSec), onEditingChanged: { editing in
+                Slider(value: $seekValue, in: 0...progressCeiling, onEditingChanged: { editing in
                     dragging = editing
                     dragWatchdog?.cancel(); dragWatchdog = nil
                     if editing {
@@ -574,7 +569,8 @@ struct PlayerView: View {
                 }
                 .onAppear { seekValue = state.posSec }
                 .tint(.white)
-                Text(fmtTime(state.durationSec)).font(.system(size: 12, weight: .medium))
+                Text(state.durationSec > 1.5 ? fmtTime(state.durationSec) : "--:--")
+                    .font(.system(size: 12, weight: .medium))
                     .foregroundColor(.white.opacity(0.8)).frame(width: 46)
             }
             // 按钮行：等宽均分（与安卓 LinearLayout weight=1 完全一致）
@@ -594,35 +590,17 @@ struct PlayerView: View {
                 barBtn { guardOwnerSwitch(); switchPage((state.result?.currentP ?? 1) + 1) } label: {
                     IconView(icon: .next, size: 20).opacity(sync.isOwner ? 1 : 0.35)
                 }
-                // 倍速：文字，单击循环切档（对齐安卓 btnSpeed = TextView + cycleSpeed）
-                barBtn { cycleSpeed() } label: {
-                    Text("\(fmtSpeed(state.userSpeed))x").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
-                }
-                // 评论：横屏可见，点一下展开、再点一下关闭（对齐安卓 toggle 浮层，界面内必须能再次收起）
-                if landscape {
-                    barBtn {
-                        withAnimation(.easeInOut(duration: 0.18)) { showChatOverlay.toggle() }
-                        if !showChatOverlay { BiliSyncApp.dismissKeyboard() }
-                    } label: {
-                        IconView(icon: .comment, size: 22, color: showChatOverlay ? Theme.accent : .white)
-                    }
-                }
-                // 换源（仅房主）
-                barBtn { guardOwnerSwitch(); showSwitch = true } label: {
-                    IconView(icon: .switchSource, size: 22).opacity(sync.isOwner ? 1 : 0.35)
-                }
-                // 同步：文字（对齐安卓 btnResync）
-                barBtn { sync.syncProgressToRoom() } label: {
-                    Text("同步").font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
+                // 锁定屏幕：安卓放在底栏（原先在顶栏），从 12 格裁到 9 格后不再互相压字
+                barBtn { lockScreen() } label: {
+                    IconView(icon: .lock, size: 20)
                 }
                 // 字幕：选择字幕轨（关闭 / B 站 CC / AI 字幕），选中后叠加渲染
                 barBtn { showSubtitles = true } label: {
                     Text("字幕").font(.system(size: 12, weight: .semibold))
                         .foregroundColor(subtitles.selectedLan.isEmpty ? .white : Theme.accent)
                 }
-                // 弹幕：点击弹出弹幕设置（覆盖区域 20%/50%/全屏 + 字体大小，对齐安卓 showDanmakuPanel）
-                barBtn { showDanmaku = true } label: {
-                    IconView(icon: .danmaku, size: 22, color: state.danmakuOn ? .white : .white.opacity(0.5))
+                barBtn { cycleSpeed() } label: {
+                    Text("\(fmtSpeed(state.userSpeed))x").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
                 }
                 // 全屏 / 竖屏：iPhone 切换方向；iPad 已是版式自适应，改为切换社交栏（沉浸切换）
                 barBtn {
@@ -740,6 +718,13 @@ struct PlayerView: View {
         DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: w)
     }
 
+    /// 进度条量程上界。夸克直链常不返回 duration → state.durationSec 可能是 0，
+    /// 用 max(1, 0) 当上限会把任何拖动/±10s 目标夹到 1 秒，看起来就是「一同步就回到开头」。
+    /// 时长未知时给一个只会变大的临时量程，等播放器报出真实时长后再收敛回 durationSec。
+    private var progressCeiling: Double {
+        state.durationSec > 1.5 ? state.durationSec : Swift.max(60, state.posSec * 2 + 30)
+    }
+
     /// 解除「正在拖动」保护：抬手、被锁屏/隐藏打断、或保险丝超时时调用。
     /// 没有它，一次丢失的抬手回调就能让本机永久停留在 dragging=true 的假状态。
     private func releaseDragGuard(resumeAutoHide: Bool = true) {
@@ -751,7 +736,7 @@ struct PlayerView: View {
 
     /// 进度拖动 / ±10s：乐观更新 UI + 1.8s 保护窗口，避免 VLC seek 生效前被旧位置回调或房间状态拉回
     private func seekTo(_ target: Double) {
-        let t = max(0, min(target, max(1, state.durationSec)))
+        let t = max(0, min(target, progressCeiling))
         seekHoldUntil = Date().addingTimeInterval(1.8)
         seekValue = t
         state.posSec = t
