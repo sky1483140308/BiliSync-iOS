@@ -45,6 +45,9 @@ enum Theme {
     /// 强调/选中态：深色亮银蓝、浅色 #828282；状态色 success
     static var accent = Color(red: 0.714, green: 0.729, blue: 0.784)       // #B6BAC8
     static var surface2 = Color(red: 0.106, green: 0.106, blue: 0.118)     // #1B1B1E
+    /// 他人消息气泡底色。不能直接用 surface：浅色主题下 surface=白、bg=#F4F4F7，
+    /// 白气泡贴白底几乎看不出边界；深色才用 surface。
+    static var bubbleOther: Color { isDark ? surface : surface3 }
     /// 状态色（规范 §6.1）
     static var success = Color(red: 0.188, green: 0.82, blue: 0.345)       // #30D158
     static var warning = Color(red: 1.0, green: 0.706, blue: 0.329)        // #FFB454

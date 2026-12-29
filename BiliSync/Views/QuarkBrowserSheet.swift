@@ -217,6 +217,12 @@ struct QuarkBrowserSheet: View {
                         sync.connect(room: state.currentRoom, fileId: res.roomFileId,
                                      durationSec: Double(res.durationSec), createAsOwner: true)
                     }
+                    // 关键：房主本机必须自己 apply。原先只 publish，本机起播完全依赖服务器把
+                    // Set.file 回显给自己再走 followRemoteFile/applyDirectLink —— 夸克这条链路
+                    // 回显常被 2s/4s 去重窗口与「直链新鲜度」挡掉，于是表现为：安卓已经播夸克、
+                    // iPhone 还在放原来那条 B 站视频，换P 面板里也就看不到本季的分P 列表。
+                    // 顺序与 B 站换源(handleSwitchSource)、夸克切P(switchQuarkPart) 保持一致。
+                    sync.apply(res, autoPlay: true, startPos: 0)
                     sync.publish(res)
                     let now = Int64(Date().timeIntervalSince1970 * 1000)
                     LocalStore.shared.upsertRoom(LocalStore.RoomEntry(code: state.currentRoom, title: title,

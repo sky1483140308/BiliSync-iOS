@@ -38,14 +38,15 @@ struct ChatSheet: View {
                             ForEach(state.chat) { m in
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(m.user).font(.system(size: 11)).foregroundColor(Theme.text3)
-                                        Text(m.text).font(.system(size: 14)).foregroundColor(Theme.text1)
+                                        Text(m.user).font(.system(size: 11)).foregroundColor(m.mine ? Theme.onPrimary.opacity(0.72) : Theme.text3)
+                                        Text(m.text).font(.system(size: 14)).foregroundColor(m.mine ? Theme.onPrimary : Theme.text1)
+                                        .fixedSize(horizontal: false, vertical: true)
                                     }
                                     Spacer()
                                 }
-                                .padding(10).background(m.mine ? Theme.primary : Theme.surface).cornerRadius(12)
+                                // 同 RoomChatDock 修复：浅色下自己的气泡是深墨底，必须配反色字才看得见
+                                .padding(10).background(m.mine ? Theme.primary : Theme.bubbleOther).cornerRadius(12)
                                 // 自己的气泡：白底 + 深色文字（定稿 §6.1 主操作唯一化）
-                                .environment(\.colorScheme, m.mine ? .light : .dark)
                             }
                         }.padding(12)
                     }

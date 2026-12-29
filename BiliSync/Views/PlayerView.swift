@@ -1353,15 +1353,16 @@ struct RoomChatDock: View {
                         ForEach(state.chat) { m in
                             HStack(alignment: .top) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(m.user).font(.system(size: 10)).foregroundColor(Theme.text3)
-                                    Text(m.text).font(.system(size: 13)).foregroundColor(Theme.text1)
+                                    Text(m.user).font(.system(size: 10)).foregroundColor(m.mine ? Theme.onPrimary.opacity(0.72) : Theme.text3)
+                                    Text(m.text).font(.system(size: 13)).foregroundColor(m.mine ? Theme.onPrimary : Theme.text1)
+                                    .fixedSize(horizontal: false, vertical: true)
                                 }
                                 Spacer()
                             }
                             .padding(9)
-                            .background(m.mine ? Theme.primary : Theme.surface)
-                            // 自己的气泡：白底 + 深色文字（定稿 §6.1 主操作唯一化）
-                            .environment(\.colorScheme, m.mine ? .light : .dark)
+                            // 修复浅色主题「黑底黑字看不到评论」：Theme.primary 在浅色下是深墨 #1D1D1F，Theme.text1 也是深墨，
+                            // 原先写死 text1 → 黑底黑字。一律「主色底 + 反色字」；他人气泡用随主题翻转的 bubbleOther
+                            .background(m.mine ? Theme.primary : Theme.bubbleOther)
                             .cornerRadius(12)
                         }
                     }.padding(12)
@@ -1380,7 +1381,7 @@ struct RoomChatDock: View {
                     .submitLabel(.send)
                     .onSubmit { send() }
                 Button("发送") { send() }
-                    .font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                    .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.onPrimary)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Theme.primary).cornerRadius(12)
                     .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
