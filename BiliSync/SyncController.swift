@@ -65,6 +65,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var joinPreviewTarget: Double = -1
     /// 新成员进房对齐目标：房主广播的进度是权威基准（优先于其他成员的 max），-1 表示尚未收到
     private var joinHostTarget: Double = -1
+    /// 房主最近一次 State/List 进度（仅由房主 setBy==roomOwner 的状态更新）。
+    /// 切 P / 换源跟随新片源时起播位置只认房主进度，不用房间最长进度 / 旧集残留 / 本地记忆。
+    private var ownerStatePosSec: Double = -1
+    private var ownerStatePaused: Bool = true
+    private var ownerStateAt: Date = .distantPast
+    /// 最近一次跟随新片源的时刻：只接受此之后更新的房主 State，避免旧集房主进度套到新集
+    private var sourceSwitchAt: Date = .distantPast
     /// 最近加入房间的成员昵称 → 加入时刻：新成员刚进房时的 0 进度/paused@0 占位态不得
     /// 反过来覆盖房主正在播放的进度（房主是基准，新成员向房主对齐，而不是房主被拉到开头）
     private var recentJoinAt: [String: Date] = [:]
@@ -146,6 +153,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         joinPreviewPending = true
         joinPreviewTarget = -1
         joinHostTarget = -1
+        resetOwnerState()
         recentJoinAt.removeAll()
         lastSourceSwitchAt = Date.distantPast
         lastSourceSwitchFile = ""
@@ -647,6 +655,33 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         fallbackToken += 1
     }
 
+    /// 记录房主进度（仅由房主 State/List 调用）：切 P / 换源跟随时作为唯一权威起播基准
+    private func recordOwnerState(_ position: Double, paused: Bool, messageAge: Double) {
+        let eff = position + (paused ? 0 : max(0, messageAge))
+        ownerStatePosSec = max(0, eff)
+        ownerStatePaused = paused
+        ownerStateAt = Date()
+    }
+
+    /// 开始跟随新片源：只认此刻之后更新的房主 State（旧集房主进度由 ownerStateAt 门控过滤）
+    private func markOwnerSourceSwitch() {
+        sourceSwitchAt = Date()
+    }
+
+    /// 切 P / 换源跟随起播位置（秒）：只认切换之后更新的房主进度；尚无则归 0 等房主心跳对齐
+    private func expectedOwnerPos() -> Double {
+        if ownerStatePosSec < 0 || ownerStateAt <= .distantPast || ownerStateAt < sourceSwitchAt { return 0 }
+        let extra = ownerStatePaused ? 0 : Date().timeIntervalSince(ownerStateAt)
+        return max(0, ownerStatePosSec + extra)
+    }
+
+    private func resetOwnerState() {
+        ownerStatePosSec = -1
+        ownerStatePaused = true
+        ownerStateAt = .distantPast
+        sourceSwitchAt = .distantPast
+    }
+
     /// 新加入房间后的第一次远端片源应用：消费「预览暂停」标记
     private func consumeJoinPreview() -> Bool {
         let v = joinPreviewPending
@@ -665,7 +700,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     /// 进房/跟随起播位置：始终优先房间 List/State 给出的进度；
     /// 房间尚未提供状态时从 0 起播，等第一条房间 State 到达后立即对齐到房间正在播放的进度，
     /// 不再用「上次退出时的记忆进度」抢占房间进度。
-    private func preferredStartPos(fileId: String = "") -> Double {
+    private func preferredStartPos(fileId: String = "", isPartSwitch: Bool = false) -> Double {
+        // 切 P / 换源跟随（本机已有片源在播，非预览态）：起播位置只认房主进度，
+        // 不用房间最长进度 / 旧集残留 / 本地记忆。进房首次跟随不传 isPartSwitch，走原路径。
+        if isPartSwitch {
+            markOwnerSourceSwitch()
+            return expectedOwnerPos()
+        }
         // 新加入预览：优先用已见过的「房间最长进度」
         if previewPaused || joinPreviewPending {
             let best = max(max(joinPreviewTarget, state.pendingRoomPos), 0)
@@ -886,6 +927,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // max 比较/混合；只有房主进度未知时才退回「房间最长进度」兜底。
         if fromOwner {
             joinHostTarget = position
+            // 房主 List 快照进度同样记入房主进度基准（切 P 跟随时可早于首条 State 生效）
+            recordOwnerState(position, paused: paused, messageAge: 0)
             state.pendingRoomPos = position
             state.pendingRoomPaused = paused
             if joinPreviewPending || previewPaused {
@@ -910,6 +953,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 起播瞬间服务端回显的 paused@0 会把刚起播 1~2 秒的 VLC 重新掐停（对齐安卓 onGlobalState 的
         // `if (setBy == myName) return`）。只依赖别人/带 setBy 的远端状态做纠偏。
         if let sb = setBy, sb == state.nickname { return }
+        // 房主进度单独记录：切 P / 换源跟随新片源时起播位置只认房主进度，不用房间最长进度/旧集残留
+        if !state.roomOwner.isEmpty, let sb = setBy, sb == state.roomOwner {
+            recordOwnerState(position, paused: paused, messageAge: messageAge)
+        }
         // 纠偏判断统一以播放器真实播放位置为准，不再用 UI 镜像 state.posSec（会滞后/冻结/归零）。
         // 下方所有「读取用于比较」处用 localPos；给 UI 镜像赋值 state.posSec = ... 处保持不变。
         let localPos = reportPosition()
@@ -1253,7 +1300,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     }
                     self.markSourceSwitched(res.roomFileId)
                     let pv = usePreview
-                    self.apply(res, autoPlay: !pv, startPos: self.preferredStartPos(fileId: res.roomFileId),
+                    // 切 P / 换源跟随（本机已有片源在播、非预览态）：起播只认房主进度；
+                    // 进房首次跟随（state.result 为 nil 或预览态）走原路径，不影响进房对齐。
+                    let isPartSwitch = self.state.result != nil && !pv
+                    self.apply(res, autoPlay: !pv, startPos: self.preferredStartPos(fileId: res.roomFileId, isPartSwitch: isPartSwitch),
                                previewPause: pv)
                     if self.isOwner { self.shareResolvedLink(res) }
                 }
@@ -1392,7 +1442,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         appliedRemoteLinkFor = dl.fileId
         // 已处于新用户预览暂停态时，后续重复跟随同一片源不得把预览状态清掉变成自动播放
         let pv = previewPause || previewPaused
-        apply(res, autoPlay: !pv, startPos: preferredStartPos(fileId: dl.fileId),
+        // 切 P / 换源跟随（本机已有片源在播、非预览态）：起播只认房主进度；
+        // 进房首次跟随（state.result 为 nil 或预览态）走原 preferredStartPos，不影响进房对齐。
+        let isPartSwitch = state.result != nil && !pv
+        apply(res, autoPlay: !pv, startPos: preferredStartPos(fileId: dl.fileId, isPartSwitch: isPartSwitch),
               previewPause: pv)
     }
 
