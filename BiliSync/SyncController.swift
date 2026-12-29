@@ -430,6 +430,66 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         }
     }
 
+    // MARK: 夸克分 P（同目录整季）
+
+    private var quarkPartBusy = false
+
+    /// 夸克切 P：只有房主可以（与 B 站切 P 的权限一致）。
+    /// 做法是取同目录下一集的直链，然后完全复用现成的换源管道
+    /// （apply(autoPlay:true, startPos:0) → publish → Set.file + 房主代取直链下发），
+    /// 因此房间协议零改动，安卓/iOS 成员按「房主换片源」跟随，进度与暂停沿用已修好的链路。
+    func switchQuarkPart(_ page: Int) {
+        guard isOwner else { state.toast("只有房主可以切换分P"); return }
+        guard let res = state.result, res.isQuark else { return }
+        guard let series = LocalStore.shared.quarkSeries(videoFid: res.sourceFid) else {
+            state.toast("本片源没有可用的分P记录"); return
+        }
+        guard page >= 1, page <= series.parts.count else {
+            state.toast(page < 1 ? "已经是第一 P" : "已经是最后一 P"); return
+        }
+        let part = series.parts[page - 1]
+        if part.fid == res.sourceFid { return }
+        guard !quarkPartBusy else { state.toast("上一次切换还在取直链，稍等…"); return }
+        quarkPartBusy = true
+        state.toast("正在切换到 \(part.name)…")
+        let title = res.title
+        let pages = res.pages
+        let ck = res.httpCookie.isEmpty ? state.quarkCookie : res.httpCookie
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            do {
+                let link = try QuarkParser.getDownloadUrl(ck, fid: part.fid)
+                var nres = BiliResult(
+                    bvid: "quark|\(part.fid)", cid: 0, title: title, pages: pages,
+                    playUrl: link.url, videoUrl: nil, audioUrl: nil, isDash: false,
+                    quality: 0, acceptQuality: [0], durationSec: link.durationSec,
+                    sourceKind: "quark", sourceFid: part.fid,
+                    httpCookie: ck, httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua,
+                    subFid: part.subFid, subName: part.subName)
+                nres.currentP = page
+                DispatchQueue.main.async {
+                    self.quarkPartBusy = false
+                    // 顺序与 B 站切 P 保持一致；startPos=0 —— 新的一集从片头起播
+                    // （上一集的 durationSec/posSec 由 apply 内部按新片源重置）
+                    self.apply(nres, autoPlay: true, startPos: 0)
+                    self.publish(nres)
+                    if !self.state.currentRoom.isEmpty {
+                        LocalStore.shared.setRoomSource(self.state.currentRoom, bvid: nres.roomFileId,
+                                                        page: page, title: part.name, posMs: 0,
+                                                        durMs: Int64(nres.durationSec * 1000))
+                    }
+                }
+            } catch {
+                let msg = error.localizedDescription
+                DispatchQueue.main.async {
+                    self.quarkPartBusy = false
+                    self.state.toast("切 P 失败（\(part.name)）：\(msg)")
+                    if QuarkParser.looksLikeCookieExpired(msg) { self.state.toast("夸克 Cookie 可能已过期，重新复制后再试") }
+                }
+            }
+        }
+    }
+
     // MARK: 房主发布片源与直链
 
     private func makeDirectLink(_ res: BiliResult) -> DirectLink {

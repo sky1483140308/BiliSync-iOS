@@ -66,6 +66,47 @@ enum QuarkParser {
         return sorted.map { $0.0 }
     }
 
+    // MARK: - 分 P（Emby 命名：S01E01.2023.1080p.BluRay.x264-ZeroTV.mkv）
+
+    /// 正片体积门槛：夸克目录常混 .nfo/.jpg/.srt 刮削产物与广告碎片，低于 20MB 不当正片
+    static let minEpisodeBytes: Int64 = 20 * 1024 * 1024
+
+    /// 分 P 列表用的集数标签（S01E01）；识别不到返回 nil
+    static func episodeLabel(_ name: String) -> String? {
+        guard let m = regexFirst(#"(?i)(s\d{1,2}[ ._-]*e\d{1,3})"#, name) else { return nil }
+        return m[1].uppercased().replacingOccurrences(of: " ", with: "")
+            .replacingOccurrences(of: ".", with: "")
+            .replacingOccurrences(of: "_", with: "-")
+    }
+
+    /// 目录是否构成「整季剧集」：至少 2 个能解析出集数的视频 → 返回按集数升序的列表。
+    /// 顺序必须由本地决定：列目录接口用的是 `_sort=file_type:asc,updated_at:desc`，
+    /// 而整季一次性转存进来的文件 updated_at 完全相同（实测 E01…E08 同为 10:58），
+    /// 同值时夸克返回顺序没有稳定保证，直接照接口顺序生成分 P 会乱序。
+    static func seriesEpisodes(from all: [QuarkFile]) -> [QuarkFile] {
+        var keyed: [(QuarkFile, String)] = []
+        for f in all where f.isVideo && f.size >= minEpisodeBytes {
+            if let k = episodeKey(f.name) { keyed.append((f, k)) }
+        }
+        guard keyed.count >= 2 else { return [] }
+        keyed.sort { $0.1 < $1.1 }
+        return keyed.map { $0.0 }
+    }
+
+    /// 剧集/电影标题：从目录名剥掉 Emby 的元数据尾巴（[2023] / {tmdbid-123} / (2009)）
+    static func seriesTitle(fromDir name: String) -> String {
+        var out = name
+        if let re = try? NSRegularExpression(pattern: #"[{[(][^)}\]]*[})]"#) {
+            let ns = out as NSString
+            out = re.stringByReplacingMatches(in: out, range: NSRange(location: 0, length: ns.length), withTemplate: " ")
+        }
+        out = out.replacingOccurrences(of: #"\s*[ ._\-]+(19|20)\d{2}\s*$"#, with: "",
+                                       options: .regularExpression)
+        out = out.trimmingCharacters(in: CharacterSet(charactersIn: " ._-"))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return out.isEmpty ? name : out
+    }
+
     private static func episodeKey(_ name: String) -> String? {
         if let m = regexFirst(#"(?i)s(\d{1,2})[ ._-]*e(\d{1,3})"#, name),
            let s = Int(m[1]), let e = Int(m[2]) {

@@ -9,6 +9,7 @@ struct QuarkBrowserSheet: View {
     @State private var showCookie = LocalStore.shared.quarkCookie.isEmpty
     @State private var dirStack: [(fid: String, name: String)] = [("0", "根目录")]
     @State private var files: [QuarkParser.QuarkFile] = []
+    @State private var series: [QuarkParser.QuarkFile] = []
     @State private var hasMore = false
     @State private var page = 1
     @State private var status = "未验证 · 填 Cookie 后点「测试登录」"
@@ -43,6 +44,25 @@ struct QuarkBrowserSheet: View {
                 if dirStack.count > 1 {
                     Button { dirStack.removeLast(); page = 1; loadDir(dirStack.last!.fid, dirStack.last!.name, 1) } label: {
                         Text("↑ 返回上级（\(dirStack.last?.name ?? "")）").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
+                    }
+                }
+
+                if dirStack.count > 1 && series.count >= 2 {
+                    Button { playQuarkSeries(1) } label: {
+                        HStack(spacing: 10) {
+                            Text(">")
+                                .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.onPrimary)
+                                .frame(width: 34, height: 34).background(Theme.primary).cornerRadius(12)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("作为分 P 播放本目录 · \(series.count) 集")
+                                    .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
+                                    .lineLimit(1)
+                                Text("\(seriesLabel(series.first)) → \(seriesLabel(series.last)) · 按集数排序，仅房主可切 P")
+                                    .font(.system(size: 11)).foregroundColor(Theme.text3).lineLimit(1)
+                            }
+                            Spacer()
+                        }
+                        .padding(12).background(Theme.surface2).cornerRadius(18)
                     }
                 }
 
@@ -94,6 +114,7 @@ struct QuarkBrowserSheet: View {
                     showCookie = false
                     state.reloadLocalSettings()
                     files = folder.files
+                    series = QuarkParser.seriesEpisodes(from: folder.files)
                     hasMore = false
                     status = "已登录 · \(title) · \(visibleCount) 个视频/文件夹（共 \(folder.files.count) 项）"
                 }
@@ -118,21 +139,56 @@ struct QuarkBrowserSheet: View {
             loadDir(f.fid, f.name, 1)
             return
         }
+        // 单文件模式（电影目录只有一个视频）：不构成分 P，行为与改动前一致
+        playQuark(f: f, parts: [], index: 1)
+    }
+
+    private func seriesLabel(_ f: QuarkParser.QuarkFile?) -> String {
+        guard let f = f else { return "" }
+        return QuarkParser.episodeLabel(f.name) ?? f.name
+    }
+
+    /// 「整季作为分 P」入口：同目录正片按集数排序 → 存 fid→集号 映射（只房主本机需要）→ 起播第 index 集。
+    /// 房间 fileId 仍是 `quark|<该集fid>`，所以切 P 在协议层就是一次普通换源，安卓零改动即可跟随。
+    func playQuarkSeries(_ index: Int) {
+        guard index >= 1, index <= series.count, let dir = dirStack.last else { return }
+        let dirName = QuarkParser.seriesTitle(fromDir: dir.name)
+        var parts: [LocalStore.QuarkPart] = []
+        for (i, f) in series.enumerated() {
+            let sub = QuarkParser.matchSubtitles(videoName: f.name, files: files).first
+            parts.append(LocalStore.QuarkPart(fid: f.fid,
+                                              name: QuarkParser.episodeLabel(f.name) ?? "P\(i + 1)",
+                                              subFid: sub?.fid ?? "", subName: sub?.name ?? ""))
+        }
+        LocalStore.shared.setQuarkSeries(dirFid: dir.fid, dirName: dirName, parts: parts)
+        playQuark(f: series[index - 1], parts: parts, index: index)
+    }
+
+    private func playQuark(f: QuarkParser.QuarkFile, parts: [LocalStore.QuarkPart], index: Int) {
         let ck = QuarkParser.cleanCookie(cookieInput)
-        let matchedSub = QuarkParser.matchSubtitles(videoName: f.name, files: files).first
-        state.toast("正在获取会员播放流：\(f.name)" + (matchedSub != nil ? "（附带字幕）" : ""))
+        let part = parts.first(where: { $0.fid == f.fid })
+        let sub = part?.subFid.flatMap { sid in files.first(where: { $0.fid == sid }) }
+            ?? QuarkParser.matchSubtitles(videoName: f.name, files: files).first
+        let dirName = dirStack.count > 1 ? QuarkParser.seriesTitle(fromDir: dirStack.last!.name) : f.name
+        let title = parts.isEmpty ? f.name : dirName
+        state.toast("正在获取会员播放流：\(part?.name ?? f.name)" + (sub != nil ? "（附带字幕）" : ""))
         DispatchQueue.global(qos: .utility).async {
             do {
                 let link = try QuarkParser.getDownloadUrl(ck, fid: f.fid)
-                let res = BiliResult(
-                    bvid: "quark|\(f.fid)", cid: 0, title: f.name,
-                    pages: [BiliPage(cid: 0, page: 1, part: f.name, duration: link.durationSec)],
+                let pages: [BiliPage] = parts.isEmpty
+                    ? [BiliPage(cid: 0, page: 1, part: f.name, duration: link.durationSec)]
+                    : parts.enumerated().map { BiliPage(cid: Int64($0.offset + 1), page: $0.offset + 1,
+                                                        part: $0.element.name, duration: 0) }
+                var res = BiliResult(
+                    bvid: "quark|\(f.fid)", cid: 0, title: title,
+                    pages: pages,
                     playUrl: link.url, videoUrl: nil, audioUrl: nil, isDash: false,
                     quality: 0, acceptQuality: [0], durationSec: link.durationSec,
                     sourceKind: "quark", sourceFid: f.fid,
                     httpCookie: ck, httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua,
-                    subFid: matchedSub?.fid ?? "", subName: matchedSub?.name ?? ""
+                    subFid: sub?.fid ?? "", subName: sub?.name ?? ""
                 )
+                res.currentP = parts.isEmpty ? 1 : index
                 DispatchQueue.main.async {
                     LocalStore.shared.setQuarkCookie(ck)
                     state.quarkCookie = ck
@@ -144,14 +200,16 @@ struct QuarkBrowserSheet: View {
                     }
                     if state.currentRoom.isEmpty {
                         state.currentRoom = String(format: "%06d", Int.random(in: 100000...999999))
-                        sync.connect(room: state.currentRoom, fileId: res.roomFileId, durationSec: Double(res.durationSec), createAsOwner: true)
+                        sync.connect(room: state.currentRoom, fileId: res.roomFileId,
+                                     durationSec: Double(res.durationSec), createAsOwner: true)
                     }
                     sync.publish(res)
                     let now = Int64(Date().timeIntervalSince1970 * 1000)
-                    LocalStore.shared.upsertRoom(LocalStore.RoomEntry(code: state.currentRoom, title: f.name,
-                                                                     bvid: res.roomFileId, page: 1, ts: now))
-                    LocalStore.shared.setRoomSource(state.currentRoom, bvid: res.roomFileId, page: 1, title: f.name)
-                    state.toast("夸克取链：\(link.resolution) \(link.isHls ? "会员HLS" : "原文件兜底")")
+                    LocalStore.shared.upsertRoom(LocalStore.RoomEntry(code: state.currentRoom, title: title,
+                                                                     bvid: res.roomFileId, page: res.currentP, ts: now))
+                    LocalStore.shared.setRoomSource(state.currentRoom, bvid: res.roomFileId,
+                                                    page: res.currentP, title: title)
+                    state.toast("夸克取链：\(link.resolution) \(link.isHls ? "会员HLS" : "原文件兜底")\(parts.isEmpty ? "" : " · 共 \(parts.count) P")")
                 }
             } catch {
                 let msg = error.localizedDescription
@@ -162,4 +220,5 @@ struct QuarkBrowserSheet: View {
             }
         }
     }
+
 }

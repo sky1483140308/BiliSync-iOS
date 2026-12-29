@@ -71,6 +71,39 @@ final class LocalStore {
         saveRooms(rooms().filter { $0.code != code })
     }
 
+    // MARK: 夸克分 P（同目录剧集映射）
+    //
+    // 只存在房主本机：分 P 的房间 fileId 仍是 `quark|<该集fid>`，切换走现成的换源管道，
+    // 协议不新增字段 → 安卓端与 iOS 成员端都按「房主换了一部片」跟随，天然保持进度/暂停同步。
+    struct QuarkPart: Codable {
+        var fid: String
+        var name: String      // 集数标签，如 S01E01
+        var subFid: String    // 同目录匹配到的外挂字幕
+        var subName: String
+    }
+    struct QuarkSeries: Codable {
+        var dirFid: String
+        var dirName: String
+        var parts: [QuarkPart]
+    }
+
+    /// 以「每一集的 fid」为键各存一份映射，切 P 时 O(1) 命中，不需要扫表
+    func setQuarkSeries(dirFid: String, dirName: String, parts: [QuarkPart]) {
+        guard !dirFid.isEmpty, parts.count >= 2 else { return }
+        let capped = Array(parts.prefix(300))
+        let rec = QuarkSeries(dirFid: dirFid, dirName: dirName, parts: capped)
+        guard let d = try? JSONEncoder().encode(rec),
+              let s = String(data: d, encoding: .utf8) else { return }
+        for p in capped { defs.set(s, forKey: "quark_v2s_\(p.fid)") }
+    }
+
+    func quarkSeries(videoFid: String) -> QuarkSeries? {
+        guard !videoFid.isEmpty,
+              let s = defs.string(forKey: "quark_v2s_\(videoFid)"),
+              let d = s.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode(QuarkSeries.self, from: d)
+    }
+
     // MARK: 房间片源与续播
     func roomSource(_ code: String) -> RoomEntry? {
         let k = "room_src_\(code.trimmingCharacters(in: .whitespaces).uppercased())"

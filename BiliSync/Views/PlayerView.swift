@@ -1167,7 +1167,9 @@ struct PlayerView: View {
     /// 切换分 P（对齐安卓 switchPage）：复用已有 pages 元数据只请求 playurl，避免重复请求 view 被风控导致「无法解析分P」
     func switchPage(_ target: Int) {
         guard sync.isOwner else { state.toast("只有房主可以切换分P"); return }
-        guard let res = state.result, !res.isQuark else { return }
+        guard let res = state.result else { return }
+        // 夸克分 P：切集 = 取同目录下一集的直链再走换源管道（只房主可发起）
+        if res.isQuark { sync.switchQuarkPart(target); return }
         if target < 1 || target > res.pages.count {
             state.toast(target < 1 ? "已经是第一 P" : "已经是最后一 P")
             return
