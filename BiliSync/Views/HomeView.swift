@@ -24,30 +24,31 @@ struct HomeView: View {
     @Environment(\.openURL) var openURL
 
     var body: some View {
-        ZStack {
-            Theme.bg.ignoresSafeArea()
-            VStack(spacing: 0) {
-                if tab == 0 {
-                    roomsPage
-                } else if tab == 1 {
-                    sourcesPage
-                } else {
-                    mePage
+        GeometryReader { g in
+            let safeTop = max(g.safeAreaInsets.top, 12)
+            let safeBottom = g.safeAreaInsets.bottom
+            ZStack {
+                Theme.bg.ignoresSafeArea()
+                VStack(spacing: 0) {
+                    // 顶部不透明固定标题栏：浅色纯白 / 深色深墨，内容上滑到栏下沿被实色直接裁切替代，
+                    // 不穿透、不与标题重叠（对齐 B 站 / 安卓行为）
+                    topHeader(safeTop: safeTop)
+                    // 当前页内容：夹在顶部标题栏与底部三栏之间，滚动只在本区裁切
+                    VStack(spacing: 0) {
+                        if tab == 0 {
+                            roomsPage
+                        } else if tab == 1 {
+                            sourcesPage
+                        } else {
+                            mePage
+                        }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // 底部三栏标题：放映 / 片源库 / 我的（不透明底栏，选中强调色）
+                    bottomTabBar(safeBottom: safeBottom)
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            // 顶部三胶囊导航（悬浮，安卓 TopNav3 同款）+ 右侧主题切换
-            // 关键：SwiftUI 的 ZStack 默认 alignment = .center，覆盖层只取自身 ideal 高度后被
-            // 竖直居中 → 胶囊条/月亮按钮会漂到屏幕中间（原 bug）。必须显式撑满并 alignment: .top，
-            // 才等价于 Compose Box 的 TopStart / Android 的置顶悬浮层。
-            HStack(spacing: 0) {
-                Spacer()
-                themeBtn
-            }
-            .padding(.horizontal, 14).padding(.top, 6)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-            VStack(spacing: 0) { topNav }
-                .padding(.top, 58)                      // 让到主题按钮行（6 + 44）下方
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
         .sheet(isPresented: $showCreate) { CreateRoomSheet(
             onPickLink: { tab = 1 },
@@ -268,8 +269,7 @@ struct HomeView: View {
                     }
                 }
             }
-            // 顶部悬浮导航带（主题按钮行 + 胶囊行 ≈104pt）留白：静止时首行不被胶囊压住，滚动时内容从条下方穿过
-            .padding(.horizontal, 16).padding(.top, 104).padding(.bottom, 90)
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 24)
         }
         // 占满剩余高度并允许纵向滚动：房间超过 4 个时列表可顺畅滑到底部选择后面的房间
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -280,16 +280,7 @@ struct HomeView: View {
     var sourcesPage: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 14) {
-                // 标题 + 搜索
-                HStack {
-                    Text("片源").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
-                    Spacer()
-                    Button { focusedField = .urlText } label: {
-                        Text("⌕").font(.system(size: 22, weight: .medium))
-                            .foregroundColor(Theme.text1).frame(width: 34, height: 34)
-                    }
-                }
-                // 分段胶囊：视频链接 / 播放历史
+                // 分段胶囊：视频链接 / 播放历史（标题已由顶部固定标题栏承载，不再重复）
                 HStack(spacing: 8) {
                     Chip(text: "视频链接", selected: sourcesChip == 0) { sourcesChip = 0 }
                     Chip(text: "播放历史", selected: sourcesChip == 1) { sourcesChip = 1 }
@@ -353,8 +344,9 @@ struct HomeView: View {
                     historyCards
                 }
             }
-            .padding(.horizontal, 16).padding(.top, 104).padding(.bottom, 90)
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 24)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
     }
 
     private var historyCards: some View {
@@ -482,7 +474,7 @@ struct HomeView: View {
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 10)
             }
-            .padding(.horizontal, 16).padding(.top, 104).padding(.bottom, 30)
+            .padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 24)
         }
         .dismissKeyboardOnScroll()
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
@@ -515,58 +507,44 @@ struct HomeView: View {
         .padding(.vertical, 11).padding(.leading, 14).padding(.trailing, 12)
     }
 
-    var themeBtn: some View {
-        Button {
-            state.setTheme(mode: Theme.isDark ? 2 : 1,
-                           systemDark: UITraitCollection.current.userInterfaceStyle == .dark)
-        } label: {
-            Image(systemName: Theme.isDark ? "sun.max.fill" : "moon.fill")
-                .font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
-                .frame(width: 44, height: 44)
-                .background(Theme.surface.opacity(0.92)).cornerRadius(22)
+    /// 顶部不透明固定标题栏：显示当前页标题，浅色纯白/深色深墨，底部分隔线。
+    /// 内容滚动时在栏下沿被裁切，不会从半透明胶囊下方穿过造成文字重叠。
+    private func topHeader(safeTop: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            Color.clear.frame(height: safeTop)
+            HStack(spacing: 8) {
+                Text(["放映", "片源库", "我的"][tab])
+                    .font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+                Spacer()
+            }
+            .padding(.horizontal, 16).frame(height: 44)
         }
+        .background(Theme.surface)
+        .overlay(Rectangle().fill(Theme.surface3).frame(height: 1), alignment: .bottom)
     }
 
-    // 顶部三胶囊导航（安卓 TopNav3 同款）
-    var topNav: some View {
-        HStack(spacing: 4) {
-            ForEach(0..<3, id: \.self) { idx in
-                Button {
-                    withAnimation(.easeInOut(duration: 0.15)) { tab = idx }
-                } label: {
-                    Text(["放映", "片源库", "我的"][idx])
-                        .font(.system(size: 14, weight: tab == idx ? .semibold : .regular))
-                        .foregroundColor(tab == idx ? Theme.text1 : Theme.text3)
-                        .padding(.horizontal, 18).padding(.vertical, 8)
-                        .background(tab == idx ? Theme.accent.opacity(0.24) : Color.clear)
-                        .cornerRadius(18)
+    /// 底部三栏标题（放映 / 片源库 / 我的）：不透明底栏 + 顶部分隔线，选中态用强调色胶囊。
+    private func bottomTabBar(safeBottom: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 4) {
+                ForEach(0..<3, id: \.self) { idx in
+                    Button {
+                        withAnimation(.easeInOut(duration: 0.15)) { tab = idx }
+                    } label: {
+                        Text(["放映", "片源库", "我的"][idx])
+                            .font(.system(size: 14, weight: tab == idx ? .semibold : .regular))
+                            .foregroundColor(tab == idx ? Theme.text1 : Theme.text3)
+                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .background(tab == idx ? Theme.accent.opacity(0.24) : Color.clear)
+                            .cornerRadius(14)
+                    }
                 }
             }
+            .padding(.horizontal, 12).padding(.top, 6)
+            Color.clear.frame(height: max(safeBottom, 8))
         }
-        .padding(4)
-        .background(Theme.surface.opacity(0.92))
-        .cornerRadius(22)
-    }
-
-    var oldBottomNav: some View {
-        HStack {
-            tabButton(0, icon: "house", title: "房间")
-            tabButton(1, icon: "clock.arrow.circlepath", title: "片源")
-        }
-        .padding(.horizontal, 12).padding(.bottom, 12)
-        .background(Theme.bg)
-    }
-
-    func tabButton(_ idx: Int, icon: String, title: String) -> some View {
-        Button { tab = idx } label: {
-            VStack(spacing: 3) {
-                Text(Theme.sym(icon)).font(.system(size: 20))
-                Text(title).font(.system(size: 11))
-            }
-            .foregroundColor(tab == idx ? Theme.accent : Theme.text3)
-            .frame(maxWidth: .infinity).padding(.vertical, 8)
-            .background(tab == idx ? Theme.surface : Color.clear).cornerRadius(14)
-        }
+        .background(Theme.surface)
+        .overlay(Rectangle().fill(Theme.surface3).frame(height: 1), alignment: .top)
     }
 
     func navIcon(_ name: String, action: @escaping () -> Void) -> some View {
