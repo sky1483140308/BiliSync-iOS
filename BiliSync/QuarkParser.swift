@@ -169,6 +169,36 @@ enum QuarkParser {
         var durationSec: Int = 0
         var resolution: String = ""
         var isHls: Bool = false
+        /// 本次取链实际可用的 Cookie（在原 Cookie 基础上合并 v2/play 的 Set-Cookie 下发的 Video-Auth 等播放鉴权字段）
+        var cookie: String = ""
+    }
+
+    /// 夸克播放 CDN（video-play-h-zb.drive.quark.cn）除登录态外强制校验 `Video-Auth`，
+    /// 该字段是 POST /v2/play 时由服务端通过 Set-Cookie 动态下发的（不在浏览器复制的 Cookie 里，
+    /// 也不在扫码登录的 account/info 里）。缺失时播放 m3u8 一律 HTTP 412（X-Auth-Msg: 005）。
+    /// 因此取链时必须收集 Set-Cookie 里的 Video-Auth / __puus 并合并进下发给播放器与房间成员的 Cookie。
+    static func cookieWithPlayAuth(_ base: String, from resp: Net.Resp) -> String {
+        var parts: [String: String] = [:]
+        for seg in base.split(separator: ";") {
+            let kv = seg.split(separator: "=", maxSplits: 1)
+            if kv.count == 2 {
+                let k = kv[0].trimmingCharacters(in: .whitespaces)
+                let v = kv[1].trimmingCharacters(in: .whitespaces)
+                if !k.isEmpty { parts[k] = v }
+            }
+        }
+        for h in resp.headers("Set-Cookie") {
+            // URLSession 可能把多条 Set-Cookie 合并成逗号分隔的一个字符串
+            for seg in h.components(separatedBy: ",") {
+                let first = seg.components(separatedBy: ";").first ?? ""
+                if let idx = first.firstIndex(of: "=") {
+                    let k = String(first[..<idx]).trimmingCharacters(in: .whitespaces)
+                    let v = String(first[first.index(after: idx)...]).trimmingCharacters(in: .whitespaces)
+                    if k == "Video-Auth" || k == "__puus" { parts[k] = v }
+                }
+            }
+        }
+        return parts.map { "\($0.key)=\($0.value)" }.joined(separator: "; ")
     }
 
     static func hasLoginFields(_ ck: String) -> Bool {
@@ -307,7 +337,7 @@ enum QuarkParser {
         let ck = cleanCookie(cookie)
         if ck.isEmpty { throw NSError(domain: "Quark", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先填写夸克网盘 Cookie"]) }
         if let hls = try? tryV2Play(ck, fid: fid, prefer: prefer) { return hls }
-        return PlayLink(url: try downloadRaw(ck, fid: fid), durationSec: 0, resolution: "raw", isHls: false)
+        return try downloadRaw(ck, fid: fid)
     }
 
     /** 会员转码 HLS：POST /1/clouddrive/file/v2/play */
@@ -330,11 +360,13 @@ enum QuarkParser {
         let order = [prefer, "4k", "super", "high", "low", "normal"]
         let chosen: (String, [String: Any]) = order.compactMap { r in candidates.first(where: { $0.0 == r }) }.first ?? candidates[0]
         let dur = (chosen.1["duration"] as? NSNumber)?.intValue ?? 0
-        return PlayLink(url: chosen.1["url"] as? String ?? "", durationSec: dur, resolution: chosen.0, isHls: true)
+        let fullCookie = cookieWithPlayAuth(ck, from: r)
+        return PlayLink(url: chosen.1["url"] as? String ?? "", durationSec: dur,
+                        resolution: chosen.0, isHls: true, cookie: fullCookie)
     }
 
     /** 兜底：原文件下载直链 */
-    private static func downloadRaw(_ ck: String, fid: String) throws -> String {
+    private static func downloadRaw(_ ck: String, fid: String) throws -> PlayLink {
         let url = "\(base)/download?pr=ucpro&fr=pc"
         let r = Net.postJSON(url, obj: ["fids": [fid]], headers: baseHeaders(ck))
         guard let json = try? JSONSerialization.jsonObject(with: r.data) as? [String: Any] else {
@@ -348,7 +380,8 @@ enum QuarkParser {
         guard let dl = first?["download_url"] as? String, !dl.isEmpty else {
             throw NSError(domain: "Quark", code: 6, userInfo: [NSLocalizedDescriptionKey: "未取到下载直链（\(json["message"] as? String ?? "未知")）"])
         }
-        return dl
+        return PlayLink(url: dl, durationSec: 0, resolution: "raw", isHls: false,
+                        cookie: cookieWithPlayAuth(ck, from: r))
     }
 
     private static func ensureOk(_ root: [String: Any], _ action: String, httpCode: Int, body: String) throws {

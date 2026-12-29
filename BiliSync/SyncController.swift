@@ -464,7 +464,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     playUrl: link.url, videoUrl: nil, audioUrl: nil, isDash: false,
                     quality: 0, acceptQuality: [0], durationSec: link.durationSec,
                     sourceKind: "quark", sourceFid: part.fid,
-                    httpCookie: ck, httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua,
+                    httpCookie: link.cookie.isEmpty ? ck : link.cookie,
+                    httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua,
                     subFid: part.subFid, subName: part.subName,
                     quarkResolution: link.resolution)
                 nres.currentP = page
@@ -512,6 +513,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 var nres = res
                 nres.playUrl = link.url
                 nres.quarkResolution = link.resolution
+                // 换档重新取链会下发新的 Video-Auth，必须同步更新 Cookie，否则播放 CDN 412
+                if !link.cookie.isEmpty { nres.httpCookie = link.cookie }
                 if link.durationSec > 0 { nres.durationSec = link.durationSec }
                 DispatchQueue.main.async {
                     self.quarkPartBusy = false
@@ -1183,7 +1186,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     bvid: fileId, cid: 0, title: "夸克视频", pages: [BiliPage(cid: 0, page: 1, part: "夸克视频", duration: link.durationSec)],
                     playUrl: link.url, videoUrl: nil, audioUrl: nil, isDash: false, quality: 0, acceptQuality: [0],
                     durationSec: link.durationSec, sourceKind: "quark", sourceFid: fid,
-                    httpCookie: cookie, httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua,
+                    httpCookie: link.cookie.isEmpty ? cookie : link.cookie,
+                    httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua,
                     quarkResolution: link.resolution
                 )
                 DispatchQueue.main.async {

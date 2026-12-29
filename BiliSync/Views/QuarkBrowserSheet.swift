@@ -220,7 +220,8 @@ struct QuarkBrowserSheet: View {
                     playUrl: link.url, videoUrl: nil, audioUrl: nil, isDash: false,
                     quality: 0, acceptQuality: [0], durationSec: link.durationSec,
                     sourceKind: "quark", sourceFid: f.fid,
-                    httpCookie: ck, httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua,
+                    httpCookie: link.cookie.isEmpty ? ck : link.cookie,
+                    httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua,
                     subFid: sub?.fid ?? "", subName: sub?.name ?? "",
                     quarkResolution: link.resolution
                 )
