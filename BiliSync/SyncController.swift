@@ -947,6 +947,17 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 安卓点暂停是明确的同步指令：iOS 端夸克片源缓冲状态抖动（state=buffering 频繁），
         // 若被下面的缓冲保护吞掉，就表现为「安卓暂停 iOS 不生效、进度条不动」。
         // 暂停态必须穿透缓冲保护，并把进度条对齐到房间暂停位置。
+        // 反向保护（修「进房会暂停好几次」）：房间「暂停 + 位置≈0」多为其他成员尚未起播、
+        // 或片源刚切换时的占位状态。起播保护窗口内若本机正在播放，不接受这种占位暂停，
+        // 并主动上报本机播放态让房间收敛；否则每次占位态都会把刚起播的 VLC 掐停，
+        // 形成 playing↔paused 反复拉锯（真机日志可见几秒内 pause/play 来回 3~5 次）。
+        // 明确暂停（远端 doSeek、本机主动点暂停 state.paused=true）不受此保护拦截。
+        let placeholderPause = paused && target <= 0.5
+        let inStartGuard = Date().timeIntervalSince(lastLocalActionAt) < 1.5
+        if placeholderPause && inStartGuard && !state.paused {
+            client?.reportState(false)
+            return
+        }
         // 远端暂停：不再要求 target>0.5。夸克片源被上游时长/分片表限制时房间进度常落在 0 附近，
         // 一旦要求 target>0.5 就会跳过本分支、掉进下面的 buffering 保护里 return，暂停彻底丢失。
         if paused && (paused != globalPaused || target > 0.5) {
