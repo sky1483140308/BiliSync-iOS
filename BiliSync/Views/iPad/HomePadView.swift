@@ -319,7 +319,7 @@ struct HomePadView: View {
         .buttonStyle(.plain)
     }
 
-    /// 继续观看：历史片源 2:3 海报墙（数据源 LocalStore.history()，点海报重播，行为同 iPhone 版）
+    /// 继续观看：历史片源 16:9 横版封面墙（数据源 LocalStore.history()，点封面重播，行为同 iPhone 版）
     private var historyShelf: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 14) {
@@ -351,17 +351,17 @@ struct HomePadView: View {
                                            startPoint: .topLeading, endPoint: .bottomTrailing)
                         }
                     }
-                    .frame(width: 132, height: 198)
+                    .frame(width: 216, height: 122)
                     .clipped()
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(h.title)
-                            .font(.system(size: 11, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                            .font(.system(size: 12, weight: .semibold)).foregroundColor(.white).lineLimit(1)
                         Text(h.owner)
                             .font(.system(size: 10)).foregroundColor(.white.opacity(0.75)).lineLimit(1)
                     }
-                    .padding(.horizontal, 8).padding(.bottom, 10)
-                    .frame(width: 132, alignment: .bottomLeading)
-                    .background(LinearGradient(colors: [.clear, .black.opacity(0.8)], startPoint: .center, endPoint: .bottom))
+                    .padding(.horizontal, 10).padding(.bottom, 8)
+                    .frame(width: 216, alignment: .bottomLeading)
+                    .background(LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .center, endPoint: .bottom))
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 12))
                 Text(h.durationSec > 0 ? fmtTime(Double(h.durationSec)) : "B站")
@@ -381,7 +381,7 @@ struct HomePadView: View {
                     Text("＋ 粘贴 B站\n链接解析").font(.system(size: 12)).foregroundColor(Theme.text3)
                         .multilineTextAlignment(.center)
                 }
-                .frame(width: 132, height: 198)
+                .frame(width: 216, height: 122)
                 Text("解析新片源").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.text1)
                 Text("B站 / 夸克网盘").font(.system(size: 10.5)).foregroundColor(Theme.text3)
             }
@@ -478,7 +478,7 @@ struct HomePadView: View {
                             Text("暂无历史 · 解析一部片开始").font(.system(size: 13)).foregroundColor(Theme.text3)
                                 .padding(.vertical, 30)
                         } else {
-                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 14)], spacing: 16) {
+                            LazyVGrid(columns: [GridItem(.adaptive(minimum: 216), spacing: 14)], spacing: 16) {
                                 ForEach(history, id: \.bvid) { h in
                                     posterCard(h)
                                 }
@@ -497,10 +497,47 @@ struct HomePadView: View {
 
     // MARK: - 我的 Tab
 
+    // 统一分组卡片 / 分组标题 / 开关行：字号与左对齐线与 iPhone「我的」页完全一致（Clean 规范）
+    private func padMeTitle(_ title: String) -> some View {
+        Text(title).font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
+    }
+
+    private func padMeCard<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        VStack(spacing: 0) { content() }
+            .background(Theme.surface).cornerRadius(16)
+            .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.surface3, lineWidth: 1))
+    }
+
+    private func padMeDivider() -> some View {
+        Divider().background(Theme.surface3).padding(.leading, 14)
+    }
+
+    private func padMeToggleRow(title: String, sub: String, on: Bool, action: @escaping () -> Void) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
+                Text(sub).font(.system(size: 11)).foregroundColor(Theme.text3)
+            }
+            Spacer()
+            Button(action: action) {
+                RoundedRectangle(cornerRadius: 13)
+                    .fill(on ? Theme.primary : Theme.surface3.opacity(0.85))
+                    .frame(width: 46, height: 28)
+                    .overlay(
+                        Circle().fill(on ? Theme.onPrimary : .white)
+                            .frame(width: 22, height: 22)
+                            .offset(x: on ? 9 : -9)
+                    )
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(.vertical, 11).padding(.leading, 14).padding(.trailing, 12)
+    }
+
     private var minePage: some View {
         ScrollView(showsIndicators: false) {
-            VStack(alignment: .leading, spacing: 16) {
-                Text("我的").font(.system(size: 30, weight: .heavy)).foregroundColor(Theme.text1)
+            VStack(alignment: .leading, spacing: 14) {
+                Text("我的").font(.system(size: 26, weight: .heavy)).foregroundColor(Theme.text1)
 
                 // 当前房间状态（iPad 上房间信息收敛在此处，不在首页强调）
                 if !state.currentRoom.isEmpty {
@@ -530,30 +567,87 @@ struct HomePadView: View {
                             }
                         }
                     }
-                    .padding(16).background(Theme.surface).cornerRadius(14)
-                    .overlay(RoundedRectangle(cornerRadius: 14).stroke(Theme.surface3, lineWidth: 1))
+                    .padding(16).background(Theme.surface).cornerRadius(16)
+                    .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.surface3, lineWidth: 1))
                 }
 
-                VStack(spacing: 2) {
+                // 外观三档
+                padMeTitle("外观")
+                HStack(spacing: 0) {
+                    ForEach(0..<3, id: \.self) { idx in
+                        Button {
+                            state.setTheme(mode: idx,
+                                           systemDark: UITraitCollection.current.userInterfaceStyle == .dark)
+                        } label: {
+                            Text(["跟随系统", "深色", "浅色"][idx])
+                                .font(.system(size: 13, weight: LocalStore.shared.themeMode == idx ? .semibold : .regular))
+                                .foregroundColor(LocalStore.shared.themeMode == idx ? Theme.onPrimary : Theme.text2)
+                                .frame(maxWidth: .infinity).padding(.vertical, 11)
+                                .background(LocalStore.shared.themeMode == idx ? Theme.primary : Color.clear)
+                                .cornerRadius(14)
+                        }
+                    }
+                }
+                .padding(6).background(Theme.surface).cornerRadius(16)
+                .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.surface3, lineWidth: 1))
+
+                // 视频播放（软解/硬解，与 iPhone 一致）
+                padMeTitle("视频播放")
+                padMeCard {
+                    padMeToggleRow(title: "视频解码（软解 / 硬解）", sub: "花屏 / 黑屏 / 卡顿可切软解，下次打开视频生效",
+                                   on: state.hwdecSoftOnly) {
+                        state.hwdecSoftOnly.toggle()
+                        LocalStore.shared.setHwdecSoftOnly(state.hwdecSoftOnly)
+                        state.toast(state.hwdecSoftOnly ? "已设为软解，下次打开视频生效" : "已设为硬解，下次打开视频生效")
+                    }
+                }
+
+                // 个人
+                padMeTitle("个人")
+                padMeCard {
                     SettingRow(title: "昵称", subtitle: state.nickname.isEmpty ? "点击设置房间内显示的名字" : "当前：\(state.nickname)") { showNickname = true }
+                }
+
+                // 同步与房间
+                padMeTitle("同步与房间")
+                padMeCard {
                     SettingRow(title: "同步服务器", subtitle: "\(state.syncHost):\(LocalStore.syncPort)（\(state.syncHost == LocalStore.defaultSyncHost ? "公共" : "自建")）· 点击修改") { showServer = true }
-                    SettingRow(title: "房主代取链下发", subtitle: state.shareDirectLink ? "开（成员免各自解析 · 点击切换）" : "关（成员各自解析 · 点击切换）", chevron: false) {
+                    padMeDivider()
+                    padMeToggleRow(title: "房主代取链下发", sub: "成员免各自解析，可直接加入或复制探针地址",
+                                   on: state.shareDirectLink) {
                         state.shareDirectLink.toggle()
                         LocalStore.shared.setShareDirectLink(state.shareDirectLink)
                         state.toast(state.shareDirectLink ? "已开启房主代取链下发" : "已关闭，成员各自解析")
                     }
-                    SettingRow(title: "房主退出二次确认", subtitle: state.ownerExitConfirm ? "开（退出会解散房间并踢出成员，防误触）" : "关（房主退出直接解散房间）", chevron: false) {
+                    padMeDivider()
+                    padMeToggleRow(title: "房主退出二次确认", sub: "退出会解散房间并踢出成员，防误触",
+                                   on: state.ownerExitConfirm) {
                         state.ownerExitConfirm.toggle()
                         LocalStore.shared.setOwnerExitConfirm(state.ownerExitConfirm)
                         state.toast(state.ownerExitConfirm ? "已开启房主退出二次确认" : "已关闭房主退出二次确认")
                     }
-                    SettingRow(title: "夸克网盘", subtitle: state.quarkCookie.isEmpty ? "填 Cookie 浏览我的网盘 · 会员满速" : "已填 Cookie · 点击浏览我的网盘 · 会员满速") { showQuark = true }
-                    SettingRow(title: "更多设置", subtitle: "画质 / 解码 / 弹幕 / 账号") { showSettings = true }
+                    padMeDivider()
+                    padMeToggleRow(title: "同步观看", sub: "关闭后本机独立播放，不跟随房间",
+                                   on: state.syncEnabled) {
+                        sync.setSyncEnabled(!state.syncEnabled)
+                    }
+                    padMeDivider()
+                    Text("房主离开时房间会解散并通知所有成员一起退出")
+                        .font(.system(size: 11)).foregroundColor(Theme.text3)
+                        .padding(.leading, 14).padding(.trailing, 12).padding(.bottom, 11)
                 }
-                .padding(.horizontal, 4)
 
-                SettingRow(title: "邀请链接", subtitle: "生成 bilisync:// 邀请链接发给朋友") { showInviteLink = true }
-                SettingRow(title: "房间聊天", subtitle: state.currentRoom.isEmpty ? "进房后可在此聊天" : "房间 \(state.currentRoom)") { showChat = true }
+                // 账号与更多
+                padMeTitle("账号与更多")
+                padMeCard {
+                    SettingRow(title: "夸克网盘", subtitle: state.quarkCookie.isEmpty ? "填 Cookie 浏览我的网盘 · 会员满速" : "已填 Cookie · 点击浏览我的网盘 · 会员满速") { showQuark = true }
+                    padMeDivider()
+                    SettingRow(title: "更多设置", subtitle: "画质 / 解码 / 弹幕 / 账号") { showSettings = true }
+                    padMeDivider()
+                    SettingRow(title: "邀请链接", subtitle: "生成 bilisync:// 邀请链接发给朋友") { showInviteLink = true }
+                    padMeDivider()
+                    SettingRow(title: "房间聊天", subtitle: state.currentRoom.isEmpty ? "进房后可在此聊天" : "房间 \(state.currentRoom)") { showChat = true }
+                }
             }
             .padding(.horizontal, 24).padding(.vertical, 18)
             .frame(maxWidth: 820, alignment: .leading)

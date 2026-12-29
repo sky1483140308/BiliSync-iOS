@@ -62,19 +62,15 @@ struct PlayerView: View {
             let safeTop = max(geo.safeAreaInsets.top, systemStatusBarHeight())
             ZStack {
                 Theme.bg.ignoresSafeArea()
-                if landscape {
-                    if pad {
-                        // iPad 横屏三区：视频区 + 常驻社交栏（定稿 §4.1）
-                        padLandscapeLayout(geo.size)
-                            .ignoresSafeArea()
-                    } else {
-                        landscapeLayout(geo.size)
-                            .ignoresSafeArea()
-                    }
-                } else {
-                    // 竖屏：留白取 safeAreaInsets 与 UIKit 状态栏高度的较大值，
-                    // 确保播放器顶边始终在系统状态栏下方（iDroid / 真机均稳）
+                if pad || !landscape {
+                    // iPad（横竖屏）与 iPhone 竖屏统一「上视频 + 下停靠」：
+                    // 聊天 / 播放历史记录 / 分P换集 / 粘贴换源 全部落在播放器底栏停靠区，
+                    // 不再占用右侧竖排空间（对齐用户 iPad 适配要求）
                     portraitLayout(geo.size, safeTop: safeTop)
+                } else {
+                    // iPhone 横屏：视频整屏沉浸 + 底栏评论按钮呼出聊天浮层
+                    landscapeLayout(geo.size)
+                        .ignoresSafeArea()
                 }
                 // 分 P 选择：顶部右侧按钮点开 → 右侧半透明悬浮框（上下滑动选集）
                 if showParts {
@@ -293,20 +289,39 @@ struct PlayerView: View {
     // MARK: - 竖屏：上 16:9 播放器 + 下房间/聊天面板
 
     private func portraitLayout(_ size: CGSize, safeTop: CGFloat) -> some View {
-        let vh = min(size.width * 9 / 16, size.height * 0.56)
+        let isLandscapePad = padRegular && size.width > size.height
+        // iPad 横屏沉浸时状态栏已隐藏，顶部不留状态栏空白；竖屏/iPhone 保留安全区
+        let topSafe = isLandscapePad ? 0 : safeTop
+        let immersive = padRegular && padChatCollapsed
+        let vh = immersive ? (size.height - topSafe) : min(size.width * 9 / 16, size.height * 0.56)
         return VStack(spacing: 0) {
             // 状态栏安全区留白：播放器顶边紧贴状态栏下方，不遮挡状态栏/刘海（对齐安卓 mainColumn top padding）
-            Spacer(minLength: 0).frame(height: safeTop)
+            Spacer(minLength: 0).frame(height: topSafe)
             playerStage(landscape: false)
                 .frame(width: size.width, height: vh)
-            historyStrip(width: size.width)
-            RoomChatDock(onPickParts: { withAnimation { showParts.toggle() } },
-                         onInvite: { showInvite = true },
-                         onSwitchSource: { showSwitch = true })
-                .frame(width: size.width)
-                .frame(maxHeight: .infinity)
-                .padding(.bottom, keyboardHeight)
+            if !immersive {
+                historyStrip(width: size.width)
+                RoomChatDock(onPickParts: { withAnimation { showParts.toggle() } },
+                             onInvite: { showInvite = true },
+                             onSwitchSource: { showSwitch = true })
+                    .frame(width: size.width)
+                    .frame(maxHeight: .infinity)
+                    .padding(.bottom, keyboardHeight)
+            }
         }
+        // 外接键盘快捷键（聊天输入聚焦时自动失效，见 PadKeyboardShortcuts）
+        .overlay(
+            Group {
+                if padRegular {
+                    PadKeyboardShortcuts(
+                        keyboardVisible: keyboardHeight > 0,
+                        onPause: { togglePause() },
+                        onSeek: { delta in seekTo(state.posSec + delta) },
+                        onPage: { delta in guardOwnerSwitch(); switchPage((state.result?.currentP ?? 1) + delta) }
+                    )
+                }
+            }
+        )
     }
 
     // MARK: - 横屏：视频整屏 + 右侧聊天浮层
@@ -329,55 +344,6 @@ struct PlayerView: View {
                 }
             }
         }
-    }
-
-    // MARK: - iPad 横屏三区（定稿 §4.1）：左视频区 + 右常驻社交栏（RoomChatDock 复用）
-
-    private func padLandscapeLayout(_ size: CGSize) -> some View {
-        let sidebarWidth: CGFloat = 320
-        return HStack(spacing: 0) {
-            // 视频区（VLC + 弹幕 + 字幕 + 控件浮层，全功能与 iPhone 一致）
-            playerStage(landscape: true)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-
-            if !padChatCollapsed {
-                // 常驻社交栏：房名 + 成员 + 聊天 + 输入框（复用 RoomChatDock，onClose = 折叠）
-                RoomChatDock(compact: true, onClose: {
-                    withAnimation(.easeInOut(duration: 0.18)) { padChatCollapsed = true }
-                    BiliSyncApp.dismissKeyboard()
-                }, onPickParts: { withAnimation { showParts.toggle() } }, onInvite: { showInvite = true }, onSwitchSource: { showSwitch = true })
-                    .frame(width: sidebarWidth)
-                    .frame(maxHeight: .infinity)
-                    .background(Theme.surface)
-                    .overlay(Rectangle().fill(Theme.surface3).frame(width: 1), alignment: .leading)
-                    .padding(.bottom, keyboardHeight)
-            } else {
-                // 折叠态：窄条展开按钮
-                Button {
-                    withAnimation(.easeInOut(duration: 0.18)) { padChatCollapsed = false }
-                } label: {
-                    VStack(spacing: 8) {
-                        IconView(icon: .comment, size: 20, color: .white)
-                        Text("聊天").font(.system(size: 10)).foregroundColor(Theme.text2)
-                        Text("\(state.users.count)人").font(.system(size: 10)).foregroundColor(Theme.text3)
-                    }
-                    .frame(width: 52)
-                    .frame(maxHeight: .infinity)
-                }
-                .buttonStyle(.plain)
-                .background(Theme.surface)
-                .overlay(Rectangle().fill(Theme.surface3).frame(width: 1), alignment: .leading)
-            }
-        }
-        // 外接键盘快捷键（聊天输入聚焦时自动失效，见 PadKeyboardShortcuts）
-        .overlay(
-            PadKeyboardShortcuts(
-                keyboardVisible: keyboardHeight > 0,
-                onPause: { togglePause() },
-                onSeek: { delta in seekTo(state.posSec + delta) },
-                onPage: { delta in guardOwnerSwitch(); switchPage((state.result?.currentP ?? 1) + delta) }
-            )
-        )
     }
 
     // MARK: - 播放器画面区（VLC + 弹幕 + Apple 风格控件）
