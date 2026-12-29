@@ -30,10 +30,10 @@ struct HomeView: View {
             ZStack {
                 Theme.bg.ignoresSafeArea()
                 VStack(spacing: 0) {
-                    // 顶部不透明固定标题栏：浅色纯白 / 深色深墨，内容上滑到栏下沿被实色直接裁切替代，
-                    // 不穿透、不与标题重叠（对齐 B 站 / 安卓行为）
+                    // 顶部不透明固定标题栏 + 三栏胶囊导航：浅色纯白 / 深色深墨，
+                    // 内容上滑到栏下沿被实色直接裁切替代，不穿透、不与标题重叠（对齐 B 站 / 安卓 TopNav3）
                     topHeader(safeTop: safeTop)
-                    // 当前页内容：夹在顶部标题栏与底部三栏之间，滚动只在本区裁切
+                    // 当前页内容：夹在顶部标题栏与屏幕底部之间，滚动只在本区裁切
                     VStack(spacing: 0) {
                         if tab == 0 {
                             roomsPage
@@ -44,8 +44,7 @@ struct HomeView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    // 底部三栏标题：放映 / 片源库 / 我的（不透明底栏，选中强调色）
-                    bottomTabBar(safeBottom: safeBottom)
+                    Color.clear.frame(height: safeBottom)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
@@ -507,25 +506,12 @@ struct HomeView: View {
         .padding(.vertical, 11).padding(.leading, 14).padding(.trailing, 12)
     }
 
-    /// 顶部不透明固定标题栏：显示当前页标题，浅色纯白/深色深墨，底部分隔线。
-    /// 内容滚动时在栏下沿被裁切，不会从半透明胶囊下方穿过造成文字重叠。
+    /// 顶部不透明固定标题栏 + 三栏胶囊导航（放映 / 片源库 / 我的，安卓 TopNav3 同款）。
+    /// 浅色纯白/深色深墨，底部分隔线；内容滚动时在栏下沿被实色直接裁切替代，
+    /// 不穿透、不与标题重叠（对齐 B 站 / 安卓行为）。
     private func topHeader(safeTop: CGFloat) -> some View {
         VStack(spacing: 0) {
             Color.clear.frame(height: safeTop)
-            HStack(spacing: 8) {
-                Text(["放映", "片源库", "我的"][tab])
-                    .font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
-                Spacer()
-            }
-            .padding(.horizontal, 16).frame(height: 44)
-        }
-        .background(Theme.surface)
-        .overlay(Rectangle().fill(Theme.surface3).frame(height: 1), alignment: .bottom)
-    }
-
-    /// 底部三栏标题（放映 / 片源库 / 我的）：不透明底栏 + 顶部分隔线，选中态用强调色胶囊。
-    private func bottomTabBar(safeBottom: CGFloat) -> some View {
-        VStack(spacing: 0) {
             HStack(spacing: 4) {
                 ForEach(0..<3, id: \.self) { idx in
                     Button {
@@ -534,17 +520,17 @@ struct HomeView: View {
                         Text(["放映", "片源库", "我的"][idx])
                             .font(.system(size: 14, weight: tab == idx ? .semibold : .regular))
                             .foregroundColor(tab == idx ? Theme.text1 : Theme.text3)
-                            .frame(maxWidth: .infinity).padding(.vertical, 10)
+                            .frame(maxWidth: .infinity).padding(.vertical, 9)
                             .background(tab == idx ? Theme.accent.opacity(0.24) : Color.clear)
-                            .cornerRadius(14)
+                            .cornerRadius(16)
                     }
+                    .buttonStyle(.plain)
                 }
             }
-            .padding(.horizontal, 12).padding(.top, 6)
-            Color.clear.frame(height: max(safeBottom, 8))
+            .padding(.horizontal, 12).padding(.bottom, 8)
         }
         .background(Theme.surface)
-        .overlay(Rectangle().fill(Theme.surface3).frame(height: 1), alignment: .top)
+        .overlay(Rectangle().fill(Theme.surface3).frame(height: 1), alignment: .bottom)
     }
 
     func navIcon(_ name: String, action: @escaping () -> Void) -> some View {
