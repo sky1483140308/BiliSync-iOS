@@ -910,6 +910,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 起播瞬间服务端回显的 paused@0 会把刚起播 1~2 秒的 VLC 重新掐停（对齐安卓 onGlobalState 的
         // `if (setBy == myName) return`）。只依赖别人/带 setBy 的远端状态做纠偏。
         if let sb = setBy, sb == state.nickname { return }
+        // 纠偏判断统一以播放器真实播放位置为准，不再用 UI 镜像 state.posSec（会滞后/冻结/归零）。
+        // 下方所有「读取用于比较」处用 localPos；给 UI 镜像赋值 state.posSec = ... 处保持不变。
+        let localPos = reportPosition()
         let target = max(0, position + (paused ? 0 : messageAge))
         let now = Date()
         let remoteSeek = doSeek && setBy != state.nickname
@@ -937,7 +940,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             state.pendingRoomPaused = paused
             if previewPaused {
                 let t = max(0, joinPreviewTarget)
-                if abs(t - state.posSec) > 0.5 {
+                if abs(t - localPos) > 0.5 {
                     state.posSec = t
                     state.paused = true
                     PlayerEngine.shared.seekWhenReady(t)
@@ -954,21 +957,21 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         if let s = setBy, s != state.nickname, let jt = recentJoinAt[s] {
             let age = now.timeIntervalSince(jt)
             if age < 12.0 {
-                let pullsBack = state.posSec > 2.0 && target + 2.0 < state.posSec
+                let pullsBack = localPos > 2.0 && target + 2.0 < localPos
                 if remoteSeek && (pullsBack || target <= 2.0) {
-                    SyncplayClient.sdiag("ignore recent-joiner seek setBy=\(s) age=\(String(format: "%.1f", age)) target=\(target) my=\(state.posSec)")
+                    SyncplayClient.sdiag("ignore recent-joiner seek setBy=\(s) age=\(String(format: "%.1f", age)) target=\(target) my=\(localPos)")
                     return
                 }
                 if paused && !globalPaused && pullsBack {
-                    SyncplayClient.sdiag("ignore recent-joiner pause placeholder setBy=\(s) target=\(target) my=\(state.posSec)")
+                    SyncplayClient.sdiag("ignore recent-joiner pause placeholder setBy=\(s) target=\(target) my=\(localPos)")
                     return
                 }
             }
         }
         // 新成员加入窗口内（setBy 缺失的）「暂停 + 明显落后进度」占位态同样不能把正在播放的房主掐停
-        if paused && !globalPaused, state.posSec > 2.0, target + 2.0 < state.posSec,
+        if paused && !globalPaused, localPos > 2.0, target + 2.0 < localPos,
            recentJoinAt.values.contains(where: { now.timeIntervalSince($0) < 8.0 }) {
-            SyncplayClient.sdiag("ignore recent-join pause placeholder setBy=\(setBy ?? "nil") target=\(target) my=\(state.posSec)")
+            SyncplayClient.sdiag("ignore recent-join pause placeholder setBy=\(setBy ?? "nil") target=\(target) my=\(localPos)")
             return
         }
         // 0) 进房后的第一条房间状态：房间实时进度是最高优先级（优先于上次退出的记忆进度）。
@@ -982,7 +985,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             let localStarted = PlayerEngine.shared.hasStarted || PlayerEngine.shared.isPlaying || PlayerEngine.shared.isBuffering
             let protectPausedZero = paused && target <= 0.5 && !remoteSeek && localStarted
             if !protectPausedZero {
-                if abs(target - state.posSec) > 0.5 || remoteSeek {
+                if abs(target - localPos) > 0.5 || remoteSeek {
                     state.posSec = target
                     PlayerEngine.shared.seekWhenReady(target)
                     lastCorrectAt = now
@@ -1051,7 +1054,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 state.paused = true
                 globalPaused = true
             }
-            if target > 0.5, abs(target - state.posSec) > 0.5 {
+            if target > 0.5, abs(target - localPos) > 0.5 {
                 state.posSec = target
             }
             return
@@ -1079,8 +1082,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         let threshold = isHls ? 0.7 : 1.2
         // 常规纠偏只向前追（本机落后 → seek 追上去）；绝不因其他成员（尤其是缓冲卡住的成员）
         // 上报的较旧进度把本机往回拉。向后对齐只允许显式 doSeek（上面的 remoteSeek 分支）或房间暂停态。
-        let needForwardSeek = target > state.posSec + threshold
-        let pausedAlign = paused && abs(target - state.posSec) > threshold
+        let needForwardSeek = target > localPos + threshold
+        let pausedAlign = paused && abs(target - localPos) > threshold
         if (needForwardSeek || pausedAlign) && now.timeIntervalSince(lastCorrectAt) >= 1.5 {
             PlayerEngine.shared.seekWhenReady(target)
             state.posSec = target
@@ -1095,7 +1098,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 房间「暂停在 0 附近」多为片源刚切换/对端未起播的占位状态，不能据此把本机进度抹回开头；
         // 另外本机领先时不得把界面镜像往回拽（其他成员缓冲中的旧进度/new joiner 占位态每秒上报低位置
         // 时，进度条会被持续往回拖，表现为「进度条同步有问题/被拉回开头」）。
-        if !(paused && target <= 0.5 && state.posSec > 1.0), paused || target >= state.posSec - threshold {
+        if !(paused && target <= 0.5 && localPos > 1.0), paused || target >= localPos - threshold {
             state.posSec = target
         }
     }
