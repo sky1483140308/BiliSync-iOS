@@ -62,10 +62,13 @@ struct PlayerView: View {
             let safeTop = max(geo.safeAreaInsets.top, systemStatusBarHeight())
             ZStack {
                 Theme.bg.ignoresSafeArea()
-                if pad || !landscape {
-                    // iPad（横竖屏）与 iPhone 竖屏统一「上视频 + 下停靠」：
-                    // 聊天 / 播放历史记录 / 分P换集 / 粘贴换源 全部落在播放器底栏停靠区，
-                    // 不再占用右侧竖排空间（对齐用户 iPad 适配要求）
+                if pad {
+                    // iPad（regular）专属分栏：参考 B 站 iPad 版
+                    //   左上 = 视频（约 54% 屏宽，16:9）｜右 = 历史片源竖列｜下 = 聊天 + 房码/邀请/换源胶囊
+                    // 点全屏 → 右列与聊天整体收起，视频占满，聊天退化成右侧 52pt 窄条（覆盖层，不挤画幅）
+                    padSplitLayout(geo.size, safeTop: safeTop)
+                } else if !landscape {
+                    // iPhone 竖屏：上视频 + 下停靠（聊天/历史/换P/换源）
                     portraitLayout(geo.size, safeTop: safeTop)
                 } else {
                     // iPhone 横屏：视频整屏沉浸 + 底栏评论按钮呼出聊天浮层
@@ -322,6 +325,143 @@ struct PlayerView: View {
                 }
             }
         )
+    }
+
+    // MARK: - iPad 分栏（参考 B 站 iPad 版：视频左上 + 历史右列 + 聊天在下）
+
+    /// 视频列宽比例。B 站 iPad 约为 0.62，这里收窄一点给右侧历史列留出可用宽度；
+    /// 想更接近 B 站观感，只改这一个常数即可。
+    private var padVideoRatio: CGFloat { 0.54 }
+
+    private func padSplitLayout(_ size: CGSize, safeTop: CGFloat) -> some View {
+        let immersive = padChatCollapsed
+        let topSafe = immersive ? CGFloat(0) : safeTop
+        let vw = immersive ? size.width : max(280, size.width * padVideoRatio)
+        let vh = immersive ? size.height - topSafe
+                           : min(vw * 9 / 16, (size.height - topSafe) * 0.66)
+        let colW = size.width - vw
+        return VStack(spacing: 0) {
+            if immersive {
+                playerStage(landscape: true)
+                    .frame(width: size.width, height: size.height)
+            } else {
+                Spacer(minLength: 0).frame(height: topSafe)
+                HStack(alignment: .top, spacing: 0) {
+                    playerStage(landscape: false)
+                        .frame(width: vw, height: vh)
+                    if colW >= 220 {
+                        padHistoryColumn(width: colW, height: vh + topSafe)
+                    }
+                }
+                // 聊天面板在下方整行：内含房码胶囊（点一下复制）、观众、消息流、输入框，
+                // 以及「换P / 分集」「邀请好友」「粘贴换源」胶囊（后两枚按房主权限显示）
+                RoomChatDock(onPickParts: { withAnimation { showParts.toggle() } },
+                             onInvite: { showInvite = true },
+                             onSwitchSource: { showSwitch = true })
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .padding(.bottom, keyboardHeight)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+        .overlay(Group { if immersive { padChatRail } })
+        .overlay(
+            PadKeyboardShortcuts(
+                keyboardVisible: keyboardHeight > 0,
+                onPause: { togglePause() },
+                onSeek: { delta in seekTo(state.posSec + delta) },
+                onPage: { delta in guardOwnerSwitch(); switchPage((state.result?.currentP ?? 1) + delta) }
+            )
+        )
+    }
+
+    /// 全屏态右侧窄条：只占 52pt 且是覆盖层，不改视频 frame，播放/弹幕/进度都不受影响
+    private var padChatRail: some View {
+        HStack(spacing: 0) {
+            Spacer(minLength: 0)
+            Button {
+                withAnimation(.easeInOut(duration: 0.18)) { padChatCollapsed = false }
+            } label: {
+                VStack(spacing: 8) {
+                    IconView(icon: .comment, size: 20, color: .white)
+                    Text("聊天").font(.system(size: 11)).foregroundColor(Theme.text2)
+                    Text("\(max(1, state.users.count))人").font(.system(size: 11)).foregroundColor(Theme.text3)
+                }
+                .frame(width: 52)
+                .frame(maxHeight: .infinity)
+                .background(Theme.surface.opacity(0.92))
+                .overlay(Rectangle().fill(Theme.surface3).frame(width: 1), alignment: .leading)
+            }
+            .buttonStyle(.plain)
+        }
+        .ignoresSafeArea()
+    }
+
+    /// 右列「历史片源」：横版 16:9 封面 + 标题/UP主 + 时长角标，竖向滚动，当前在播高亮
+    private func padHistoryColumn(width: CGFloat, height: CGFloat) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 6) {
+                Text("历史片源").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
+                Text("\(historyItems.count) 部").font(.system(size: 11)).foregroundColor(Theme.text3)
+                Spacer()
+                Text("点卡片切到该片（仅房主）").font(.system(size: 10)).foregroundColor(Theme.text3)
+            }
+            .padding(.horizontal, 10)
+            if historyItems.isEmpty {
+                Text("暂无历史 · 解析一部片之后显示在这里")
+                    .font(.system(size: 12)).foregroundColor(Theme.text3)
+                    .frame(maxWidth: .infinity, alignment: .center).padding(.top, 20)
+            } else {
+                ScrollView(showsIndicators: true) {
+                    VStack(spacing: 8) {
+                        ForEach(historyItems.prefix(30), id: \.bvid) { h in
+                            padHistoryRow(h, coverW: max(120, width * 0.40))
+                        }
+                    }
+                    .padding(.horizontal, 10).padding(.bottom, 10)
+                }
+            }
+        }
+        .frame(width: width, height: height, alignment: .top)
+    }
+
+    private func padHistoryRow(_ h: LocalStore.HistoryEntry, coverW: CGFloat) -> some View {
+        var coverStr = h.cover
+        if coverStr.hasPrefix("//") { coverStr = "https:" + coverStr }
+        let cur = state.result?.roomFileId == h.bvid || state.result?.bvid == h.bvid
+        return Button { switchToHistory(h) } label: {
+            HStack(alignment: .top, spacing: 8) {
+                ZStack(alignment: .bottomTrailing) {
+                    AsyncImage(url: URL(string: coverStr)) { ph in
+                        if ph.image != nil { ph.image?.resizable().scaledToFill() }
+                        else { Theme.surface2 }
+                    }
+                    .frame(width: coverW, height: coverW * 9 / 16).clipped().cornerRadius(8)
+                    if h.durationSec > 0 {
+                        Text(fmtTime(Double(h.durationSec)))
+                            .font(.system(size: 10, weight: .medium)).foregroundColor(.white)
+                            .padding(.horizontal, 5).padding(.vertical, 2)
+                            .background(Color.black.opacity(0.7)).cornerRadius(5).padding(3)
+                    }
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(h.title).font(.system(size: 13, weight: cur ? .semibold : .regular))
+                        .foregroundColor(Theme.text1).lineLimit(2)
+                    Text(h.owner.isEmpty ? h.bvid : h.owner)
+                        .font(.system(size: 11)).foregroundColor(Theme.text3).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+                if cur {
+                    Text("✓").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.accent)
+                }
+            }
+            .padding(8)
+            .background(cur ? Theme.surface2 : Theme.surface)
+            .cornerRadius(10)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .overlay(RoundedRectangle(cornerRadius: 10)
+            .stroke(cur ? Theme.accent.opacity(0.6) : Color.clear, lineWidth: 1))
     }
 
     // MARK: - 横屏：视频整屏 + 右侧聊天浮层
