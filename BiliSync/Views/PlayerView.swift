@@ -480,7 +480,14 @@ struct PlayerView: View {
             let syncTag = state.currentRoom.isEmpty ? "" : " · 房间同步"
             return "P\(pg)/\(total)" + (part.isEmpty ? "" : " · \(part)") + syncTag
         }()
-        let qualityText = (res?.isQuark ?? false) ? "夸克" : BiliQuality.name(res?.quality ?? state.currentQn)
+        // 夸克片源以前恒写死「夸克」，会员 4K 原文件也看不出档位 → 现在显示真实命中档
+        let qualityText: String = {
+            guard let r = res else { return BiliQuality.name(state.currentQn) }
+            if r.isQuark {
+                return r.quarkResolution.isEmpty ? "夸克" : QuarkParser.resolutionLabel(r.quarkResolution)
+            }
+            return BiliQuality.name(r.quality > 0 ? r.quality : state.currentQn)
+        }()
         return HStack(spacing: 8) {
             // 返回：对齐安卓图一，纯图标（竖屏=退出房间，横屏=退出全屏），省出顶栏宽度
             Button {
@@ -1507,8 +1514,53 @@ struct VlcDrawableView: UIViewRepresentable {
 /** 画质选择面板：列出 B 站全部档位（不依赖登录态裁剪，iDroid 上显示稳定） */
 struct QualityPanel: View {
     @ObservedObject var state = AppState.shared
+    @ObservedObject var sync = SyncController.shared
     @Environment(\.dismiss) var dismiss
+    @State private var quarkOpts: [(prefer: String, label: String)] = []
+    @State private var quarkLoaded = false
     let onSelect: (Int) -> Void
+
+    private var isQuarkSource: Bool { state.result?.isQuark ?? false }
+    /// 夸克片源时不渲染 B 站档位（协议不同源），改渲染夸克已就绪档
+    private var biliRows: [(Int, String, String)] { isQuarkSource ? [] : all }
+
+    private func loadQuarkOptions() {
+        guard isQuarkSource, quarkOpts.isEmpty, let r = state.result, !r.sourceFid.isEmpty else { return }
+        let ck = r.httpCookie.isEmpty ? state.quarkCookie : r.httpCookie
+        let fid = r.sourceFid
+        DispatchQueue.global(qos: .utility).async {
+            let opts = (try? QuarkParser.playOptions(ck, fid: fid)) ?? []
+            DispatchQueue.main.async { quarkLoaded = true; quarkOpts = opts }
+        }
+    }
+
+    @ViewBuilder
+    private func quarkRow(_ opt: (prefer: String, label: String)) -> some View {
+        let cur = (state.result?.quarkResolution ?? "").lowercased()
+        let current = !cur.isEmpty && (cur == opt.prefer
+            || QuarkParser.resolutionLabel(cur) == opt.label)
+        let canPick = sync.isOwner
+        Button {
+            guard canPick else { state.toast("只有房主可以切换画质"); return }
+            dismiss()
+            sync.switchQuarkQuality(opt.prefer)
+        } label: {
+            HStack {
+                Text(opt.label).font(.system(size: 15, weight: current ? .bold : .regular))
+                    .foregroundColor(canPick ? (current ? Theme.accent : Theme.text1) : Theme.text3)
+                if opt.prefer == "raw" {
+                    Text("源码流").font(.system(size: 10)).foregroundColor(Theme.text3)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Theme.surface2).cornerRadius(4)
+                }
+                Spacer()
+                if current { Text("✓").foregroundColor(Theme.accent).font(.system(size: 15, weight: .bold)) }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 12)
+            .background(current ? Theme.surface2 : Theme.surface).cornerRadius(10)
+        }
+        .disabled(!canPick)
+    }
 
     private let all: [(Int, String, String)] = [
         (BiliQuality.q4K, "4K", "VIP"),
@@ -1523,14 +1575,31 @@ struct QualityPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text("选择画质").font(.system(size: 18, weight: .bold)).foregroundColor(Theme.text1)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(isQuarkSource ? "夸克画质档位" : "选择画质")
+                        .font(.system(size: 18, weight: .bold)).foregroundColor(Theme.text1)
+                    if isQuarkSource {
+                        Text("只列夸克已转码就绪的档；源码流即原文件直链；换档后从当前位置续播")
+                            .font(.system(size: 11)).foregroundColor(Theme.text3)
+                    }
+                }
                 Spacer()
                 Button("关闭") { dismiss() }.foregroundColor(Theme.accent)
             }.padding(16)
 
             ScrollView {
                 VStack(spacing: 8) {
-                    ForEach(all, id: \.0) { qn, label, need in
+                    if isQuarkSource {
+                        if quarkOpts.isEmpty {
+                            Text(quarkLoaded ? "没读到夸克可用档位（可能还没转码），可用源码流播放"
+                                             : "正在读取夸克可用档位…")
+                                .font(.system(size: 12)).foregroundColor(Theme.text3)
+                                .frame(maxWidth: .infinity).padding(.vertical, 12)
+                        } else {
+                            ForEach(quarkOpts, id: \.prefer) { opt in quarkRow(opt) }
+                        }
+                    }
+                    ForEach(biliRows, id: \.0) { qn, label, need in
                         let allowed = qn <= BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip)
                         let current = (state.result?.quality ?? state.currentQn) == qn
                         Button {
@@ -1560,6 +1629,7 @@ struct QualityPanel: View {
                 }.padding(.horizontal, 16).padding(.bottom, 16)
             }
         }
+        .onAppear { loadQuarkOptions() }
         .background(Theme.bg)
     }
 }

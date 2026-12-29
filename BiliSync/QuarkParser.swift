@@ -261,6 +261,48 @@ enum QuarkParser {
         try listFolder(cookie, pdirFid: "0", page: 1, size: 30)
     }
 
+    /// quark 档位键 → 展示标签（4k 即原片级；super=1080、high=720、normal=480、low=360）
+    static func resolutionLabel(_ r: String) -> String {
+        switch r.lowercased() {
+        case "4k", "2160p": return "4K"
+        case "2k": return "2K"
+        case "super": return "1080P"
+        case "high": return "720P"
+        case "normal", "medium": return "480P"
+        case "low": return "360P"
+        case "raw", "": return "原文件"
+        default: return r.uppercased()
+        }
+    }
+
+    /// 列出该文件在夸克侧「已转码就绪」的档位，供播放页画质面板使用（不是假菜单，点了就能取到链）。
+    /// raw（源文件直链）始终作为最后一档附上：会员没转好 4K 时仍可走原文件。
+    static func playOptions(_ cookie: String, fid: String) throws -> [(prefer: String, label: String)] {
+        let ck = cleanCookie(cookie)
+        if ck.isEmpty { throw NSError(domain: "Quark", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先填写夸克 Cookie"]) }
+        let r = Net.postJSON("\(base)/v2/play?pr=ucpro&fr=pc", obj: [
+            "fid": fid,
+            "resolutions": "normal,low,high,super,2k,4k",
+            "supports": "fmp4,m3u8"
+        ], headers: baseHeaders(ck))
+        guard let json = try? JSONSerialization.jsonObject(with: r.data) as? [String: Any] else {
+            throw NSError(domain: "Quark", code: 3, userInfo: [NSLocalizedDescriptionKey: "夸克画质接口 HTTP \(r.code)"])
+        }
+        try ensureOk(json, "夸克画质", httpCode: r.code, body: r.body)
+        let data = json["data"] as? [String: Any]
+        let list = (data?["video_list"] as? [[String: Any]]) ?? []
+        let ready = list.filter { ($0["trans_status"] as? String) == "success" }
+                        .compactMap { $0["resolution"] as? String }
+        let rank = ["4k": 0, "2k": 1, "super": 2, "high": 3, "normal": 4, "low": 5]
+        var seen = Set<String>(); var out: [(String, String)] = []
+        for k in ready.sorted({ (rank[$0.lowercased()] ?? 9) < (rank[$1.lowercased()] ?? 9) })
+        where !k.isEmpty && !seen.contains(k.lowercased()) {
+            seen.insert(k.lowercased()); out.append((k.lowercased(), resolutionLabel(k)))
+        }
+        out.append(("raw", "原文件"))
+        return out
+    }
+
     static func getDownloadUrl(_ cookie: String, fid: String, prefer: String = "4k") throws -> PlayLink {
         let ck = cleanCookie(cookie)
         if ck.isEmpty { throw NSError(domain: "Quark", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先填写夸克网盘 Cookie"]) }

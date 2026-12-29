@@ -88,7 +88,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             let t = max(0, joinPreviewTarget)
             if t > 0.5, abs(t - state.posSec) > 0.8 {
                 state.posSec = t
-                PlayerEngine.shared.seek(t)
+                PlayerEngine.shared.seekWhenReady(t)
             }
         }
         client?.reportState(true)
@@ -463,7 +463,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     bvid: "quark|\(part.fid)", cid: 0, title: title, pages: pages,
                     playUrl: link.url, videoUrl: nil, audioUrl: nil, isDash: false,
                     quality: 0, acceptQuality: [0], durationSec: link.durationSec,
-                    sourceKind: "quark", sourceFid: part.fid,
+                    sourceKind: "quark", sourceFid: part.fid, quarkResolution: link.resolution,
                     httpCookie: ck, httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua,
                     subFid: part.subFid, subName: part.subName)
                 nres.currentP = page
@@ -490,6 +490,46 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         }
     }
 
+    /// 夸克画质换档（只房主）：同一个 fid 用不同 prefer 重新取链再 apply+publish。
+    /// fileId 不变而 URL 变化 → mediaKey 不同，不会被 apply 的 3s 同源幂等窗吞掉；
+    /// 成员端靠「房主代取直链下发」跟到新链，进度按当前位置续播、不回零。
+    func switchQuarkQuality(_ prefer: String) {
+        guard isOwner else { state.toast("只有房主可以切换画质"); return }
+        guard let res = state.result, res.isQuark, !res.sourceFid.isEmpty else {
+            state.toast("B 站片源请在播放页画质面板选档"); return
+        }
+        guard !quarkPartBusy else { state.toast("上一次切换还在进行，稍等…"); return }
+        quarkPartBusy = true
+        state.toast("正在切换到 \(prefer == "raw" ? "原文件" : QuarkParser.resolutionLabel(prefer))…")
+        let ck = res.httpCookie.isEmpty ? state.quarkCookie : res.httpCookie
+        let keepPos = state.posSec
+        let pausedNow = state.paused
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            do {
+                let link = try QuarkParser.getDownloadUrl(ck, fid: res.sourceFid, prefer: prefer)
+                var nres = res
+                nres.playUrl = link.url
+                nres.quarkResolution = link.resolution
+                if link.durationSec > 0 { nres.durationSec = link.durationSec }
+                DispatchQueue.main.async {
+                    self.quarkPartBusy = false
+                    self.apply(nres, autoPlay: !pausedNow, startPos: keepPos)
+                    self.publish(nres)
+                    self.state.toast(link.resolution.lowercased() == "raw"
+                        ? "已用原文件（源码流）播放"
+                        : "已切到 \(QuarkParser.resolutionLabel(link.resolution))")
+                }
+            } catch {
+                let msg = error.localizedDescription
+                DispatchQueue.main.async {
+                    self.quarkPartBusy = false
+                    self.state.toast("夸克换档失败：\(msg)")
+                }
+            }
+        }
+    }
+
     // MARK: 房主发布片源与直链
 
     private func makeDirectLink(_ res: BiliResult) -> DirectLink {
@@ -509,7 +549,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             sourceKind: res.sourceKind,
             pages: res.isQuark ? nil : res.pages,
             subFid: res.isQuark ? res.subFid : "",
-            subName: res.isQuark ? res.subName : ""
+            subName: res.isQuark ? res.subName : "",
+            // 封面与夸克档位随直链一起下发：成员跟随缓存直链时无需再请求 view 接口。
+            // 这修的是「解析视频后成员端有概率丢掉 B 站封面」——成员命中 dl.fresh() 分支时
+            // cover 只能来自本机 sameVideoOld，跨房间/换源那一下没旧结果可继承 → 空封面。
+            cover: res.normalizedCover,
+            resolution: res.quarkResolution
         )
     }
 
@@ -835,7 +880,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 if abs(t - state.posSec) > 0.5 {
                     state.posSec = t
                     state.paused = true
-                    PlayerEngine.shared.seek(t)
+                    PlayerEngine.shared.seekWhenReady(t)
                 }
                 state.paused = true
                 globalPaused = true
@@ -856,7 +901,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             if !protectPausedZero {
                 if abs(target - state.posSec) > 0.5 || remoteSeek {
                     state.posSec = target
-                    PlayerEngine.shared.seek(target)
+                    PlayerEngine.shared.seekWhenReady(target)
                     lastCorrectAt = now
                 }
                 if paused != globalPaused {
@@ -880,7 +925,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 不受本地操作保护窗口、缓冲期、起播保护拦截，否则安卓拖动会被苹果的缓冲/保护吞掉。
         if remoteSeek {
             SyncplayClient.sdiag("remoteSeek target=\(target) setBy=\(setBy ?? "nil") my=\(state.nickname) state=\(PlayerEngine.shared.isBuffering ? "buf" : "ok")")
-            PlayerEngine.shared.seek(target)
+            PlayerEngine.shared.seekWhenReady(target)
             state.posSec = target
             lastCorrectAt = now
             if paused != globalPaused {
@@ -929,7 +974,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         let needForwardSeek = target > state.posSec + threshold
         let pausedAlign = paused && abs(target - state.posSec) > threshold
         if (needForwardSeek || pausedAlign) && now.timeIntervalSince(lastCorrectAt) >= 1.5 {
-            PlayerEngine.shared.seek(target)
+            PlayerEngine.shared.seekWhenReady(target)
             state.posSec = target
             lastCorrectAt = now
         }
@@ -1123,7 +1168,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     bvid: fileId, cid: 0, title: "夸克视频", pages: [BiliPage(cid: 0, page: 1, part: "夸克视频", duration: link.durationSec)],
                     playUrl: link.url, videoUrl: nil, audioUrl: nil, isDash: false, quality: 0, acceptQuality: [0],
                     durationSec: link.durationSec, sourceKind: "quark", sourceFid: fid,
-                    httpCookie: cookie, httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua
+                    httpCookie: cookie, httpReferrer: QuarkParser.referer, httpUserAgent: QuarkParser.ua,
+                    quarkResolution: link.resolution
                 )
                 DispatchQueue.main.async {
                     self.state.toast("已用本机夸克账号恢复播放，并重新下发链接给房间成员")
@@ -1172,7 +1218,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             playUrl: dl.playUrl, videoUrl: dl.videoUrl.isEmpty ? nil : dl.videoUrl,
             audioUrl: dl.audioUrl.isEmpty ? nil : dl.audioUrl, isDash: dl.isDash,
             quality: dl.quality, acceptQuality: [dl.quality],
-            cover: sameVideoOld?.cover ?? "", owner: sameVideoOld?.owner ?? "",
+            cover: dl.cover.isEmpty ? (sameVideoOld?.cover ?? "")
+                                   : (dl.cover.hasPrefix("//") ? "https:" + dl.cover : dl.cover),
+            owner: sameVideoOld?.owner ?? "",
             durationSec: dl.durationSec,
             sourceKind: dl.sourceKind, sourceFid: parsed.fid,
             httpCookie: dl.cookie, httpReferrer: dl.referrer, httpUserAgent: dl.userAgent,
@@ -1212,7 +1260,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 globalPaused = false
                 lastLocalActionAt = Date()
                 pe.setPaused(false)
-                if target > 1.0 { pe.seek(target) }
+                if target > 1.0 { pe.seekWhenReady(target) }
             }
             return
         }
@@ -1259,7 +1307,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 写入播放历史（最新在前）：播放器下方历史条与首页历史都从这里刷新
         if !res.isQuark, !res.bvid.isEmpty {
             LocalStore.shared.addHistory(LocalStore.HistoryEntry(
-                bvid: res.bvid, title: res.title, cover: res.cover,
+                bvid: res.bvid, title: res.title, cover: res.normalizedCover,
                 owner: res.owner, durationSec: res.durationSec,
                 ts: Int64(Date().timeIntervalSince1970 * 1000),
                 room: state.currentRoom))

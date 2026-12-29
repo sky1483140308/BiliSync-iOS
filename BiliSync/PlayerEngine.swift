@@ -495,6 +495,23 @@ final class PlayerEngine: NSObject {
         diag("seek \(sec) (state=\(player.state.rawValue))", force: true)
     }
 
+    /// 房间进度对齐专用：播放器还没真正跑起来（opening/buffering/媒体未加载）时，
+    /// 直接 \`player.time = \`` 会被 VLC 静默丢掉 —— 成员进房「没跟随房主进度、直接从头播」就是这个原因。
+    /// 这里改为挂起目标位置：由第一个 playing 事件的 applyPendingSeekIfNeeded 与
+    /// armStartSeekRetry 的复查窗口负责落实（与夸克起播补跳共用同一套机制）。
+    func seekWhenReady(_ sec: Double) {
+        guard sec >= 0 else { return }
+        if player.isPlaying || hasStarted {
+            seek(sec)
+            return
+        }
+        pendingSeek = sec
+        seekTargetPos = sec
+        seekStartedAt = Date()
+        armSeekTimeout()
+        diag("seekWhenReady 挂起 target=\(sec) state=\(player.state.rawValue) hasStarted=\(hasStarted) media=\(player.media != nil)")
+    }
+
     func setPaused(_ paused: Bool) {
         if suspended {
             diag("ignore setPaused(\(paused)) while suspended")

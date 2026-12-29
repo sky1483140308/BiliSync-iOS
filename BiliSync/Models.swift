@@ -32,8 +32,13 @@ struct BiliResult: Codable, Equatable {
     /// 夸克同目录匹配到的外挂字幕（fid / 原始文件名），为空表示没有
     var subFid: String = ""
     var subName: String = ""
+    /// 夸克取链命中档位（quark 原始键：4k/super/high/normal…）；B 站片源留空
+    var quarkResolution: String = ""
 
     var isQuark: Bool { sourceKind == "quark" }
+    /// B 站 view/playurl 返回的封面常是协议相对地址 `//i0.hdslb.com/...`，
+    /// 成员端走「缓存直链」分支时拿不到 view 接口，封面若不带 scheme 就加载失败（表现为偶发丢封面）
+    var normalizedCover: String { cover.hasPrefix("//") ? "https:" + cover : cover }
     var displayTitle: String { title }
     var fileIdentity: String {
         isQuark ? "quark|\(sourceFid)" : "\(bvid)|p\(currentP)"
@@ -88,11 +93,15 @@ struct DirectLink: Codable {
     /// 夸克同目录匹配到的外挂字幕（fid / 文件名）
     var subFid: String = ""
     var subName: String = ""
+    /// 房主解析到的封面（成员跟随直链时不必再请求 view 接口，修「偶发丢封面」）
+    var cover: String = ""
+    /// 夸克命中档位，成员端顶栏据此显示 4K/1080P
+    var resolution: String = ""
 
     enum CodingKeys: String, CodingKey {
         case fileId, videoUrl, audioUrl, playUrl, isDash, quality, durationSec
         case title, sentAt, cookie, referrer, userAgent, sourceKind, pages
-        case subFid, subName
+        case subFid, subName, cover, resolution
     }
 
     static let ttlMs: Int64 = 20 * 60 * 1000
@@ -125,6 +134,9 @@ extension DirectLink {
         pages = try c.decodeIfPresent([BiliPage].self, forKey: .pages)
         subFid = try c.decodeIfPresent(String.self, forKey: .subFid) ?? ""
         subName = try c.decodeIfPresent(String.self, forKey: .subName) ?? ""
+        // 老版本安卓/ iOS 下发的 JSON 没有这两个键 → 默认空，解码不抛错
+        cover = try c.decodeIfPresent(String.self, forKey: .cover) ?? ""
+        resolution = try c.decodeIfPresent(String.self, forKey: .resolution) ?? ""
     }
 }
 
