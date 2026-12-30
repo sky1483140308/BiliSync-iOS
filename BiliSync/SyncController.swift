@@ -26,6 +26,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var followWork: DispatchWorkItem?
     private var lastWaitToastRoom: String = ""
     private var lastCorrectAt: Date = Date.distantPast
+    /// 对「房间占位暂停」回播态的节流时刻（F2）
+    private var lastPlaceholderReplyAt = Date.distantPast
     // 对齐安卓 applyGlobalState：本地操作保护窗口 + 全局暂停态记忆，避免刚点播放就被房间 paused@0 拉停
     private var lastLocalActionAt: Date = Date.distantPast
     private var globalPaused: Bool = false  // 跟随片源默认 autoPlay 起播
@@ -130,6 +132,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         roomUsersKnown = false
         cancelOwnerGoneChecks()
         hasSyncedRoomState = false
+        lastPlaceholderReplyAt = Date.distantPast
         connectAt = Date()
         state.roomListWithoutFile = false
         state.currentRoom = room
@@ -1129,7 +1132,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 把安卓一起暂停、双方陷入「暂停回声」永不复播。缓冲/拖动期同样要挡住占位暂停。
         let localBusy = PlayerEngine.shared.isBuffering || PlayerEngine.shared.isSeeking || state.userSeekActive
         if placeholderPause && (inStartGuard || localBusy) && !PlayerEngine.shared.pauseIntended {
-            client?.reportState(false)
+            // F2：回复节流。多名成员同时缓冲时，彼此每秒的「占位暂停」会互相触发上报形成自激对话
+            // （A 报 → B 报 → A 报……），弱网下把控制信道打满，反而越来越不同步、还费电。
+            // 这里最多 2s 用自己的真实播放态回一次（doSeek 恒为 false，沿用既有约定）。
+            if now.timeIntervalSince(lastPlaceholderReplyAt) >= 2.0 {
+                lastPlaceholderReplyAt = now
+                SyncplayClient.sdiag("placeholder-throttle 回播态 pos=\(String(format: "%.1f", localPos))")
+                client?.reportState(false)
+            }
             return
         }
         // 远端暂停：不再要求 target>0.5。夸克片源被上游时长/分片表限制时房间进度常落在 0 附近，
