@@ -609,7 +609,9 @@ struct PlayerView: View {
             let total = max(1, res!.pages.count)
             let part = pg <= res!.pages.count ? res!.pages[pg - 1].part : ""
             let syncTag = state.currentRoom.isEmpty ? "" : " · 房间同步"
-            return "P\(pg)/\(total)" + (part.isEmpty ? "" : " · \(part)") + syncTag
+            // 合集视频显示「第x/N集」，普通多 P 显示「Px/N」（对齐安卓 updateInfoUi）
+            let epTag = res!.seasonEpisodes.isEmpty ? "P\(pg)/\(total)" : "第\(res!.seasonIndex)/\(res!.seasonEpisodes.count)集"
+            return epTag + (part.isEmpty ? "" : " · \(part)") + syncTag
         }()
         return HStack(spacing: 10) {
             // 返回二级识别（对齐安卓 onBackPressed）：横屏全屏第一次返回=退出全屏回竖屏，
@@ -1087,7 +1089,17 @@ struct PlayerView: View {
     private func partsPanel(size: CGSize, safeTop: CGFloat) -> some View {
         let res = state.result
         let cur = res?.currentP ?? 1
-        let total = res?.pages.count ?? 0
+        // 优先分P；仅单P且有 ugc_season 合集时展示合集选集（与安卓 showPartsPanel 一致）
+        let useSeason = (res?.pages.count ?? 0) <= 1 && !(res?.seasonEpisodes.isEmpty ?? true)
+        let seasonEpisodes = res?.seasonEpisodes ?? []
+        let seasonCur = res?.seasonIndex ?? 0
+        let panelTitle: String = {
+            guard useSeason, let r = res else { return "选择分P" }
+            let prefix = r.seasonTitle.isEmpty ? "合集" : r.seasonTitle
+            return "\(prefix) \(seasonCur)/\(seasonEpisodes.count)"
+        }()
+        let panelSubtitle = useSeason ? "共 \(seasonEpisodes.count) 集 · 视频将继续播放"
+            : "共 \(res?.pages.count ?? 0) P · 视频将继续播放"
         let panelH = min(size.height - safeTop - 60, 430)
         return ZStack(alignment: .bottom) {
             Color.black.opacity(0.28).ignoresSafeArea()
@@ -1099,10 +1111,12 @@ struct PlayerView: View {
                     .padding(.top, 10)
                     .frame(maxWidth: .infinity)
                 HStack(spacing: 8) {
-                    Text("选择分P")
+                    Text(panelTitle)
                         .font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
-                    Text("共 \(total) P · 视频将继续播放")
+                        .lineLimit(1)
+                    Text(panelSubtitle)
                         .font(.system(size: 11)).foregroundColor(Theme.text3)
+                        .lineLimit(1)
                     Spacer()
                     Button { closePartsPanel() } label: {
                         Text("关闭").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text2)
@@ -1113,14 +1127,23 @@ struct PlayerView: View {
                 ScrollViewReader { proxy in
                     ScrollView(showsIndicators: true) {
                         LazyVStack(spacing: 0) {
-                            ForEach(res?.pages ?? [], id: \.page) { p in
-                                partsRow(p, current: cur)
-                                    .id(p.page)
+                            if useSeason {
+                                ForEach(seasonEpisodes, id: \.index) { ep in
+                                    seasonRow(ep, currentBvid: res?.bvid ?? "")
+                                        .id(ep.index)
+                                }
+                            } else {
+                                ForEach(res?.pages ?? [], id: \.page) { p in
+                                    partsRow(p, current: cur)
+                                        .id(p.page)
+                                }
                             }
                         }
                     }
                     .onAppear {
-                        DispatchQueue.main.async { proxy.scrollTo(cur, anchor: .center) }
+                        DispatchQueue.main.async {
+                            proxy.scrollTo(useSeason ? seasonCur : cur, anchor: .center)
+                        }
                     }
                 }
             }
@@ -1162,6 +1185,40 @@ struct PlayerView: View {
                 Spacer(minLength: 4)
                 if p.duration > 0 {
                     Text(partsDur(p.duration))
+                        .font(.system(size: 10)).foregroundColor(Theme.text3)
+                }
+                if on {
+                    Text("播放中").font(.system(size: 10, weight: .semibold))
+                        .foregroundColor(Theme.accent)
+                }
+            }
+            .padding(.horizontal, 14).padding(.vertical, 11)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(on ? Theme.accent.opacity(0.18) : Color.clear)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+
+    /// 合集（ugc_season）单集行：当前集按 bvid 命中高亮（与安卓 showPartsPanel 合集分支一致）
+    private func seasonRow(_ ep: SeasonEpisode, currentBvid: String) -> some View {
+        let on = !currentBvid.isEmpty && ep.bvid == currentBvid
+        return Button {
+            closePartsPanel()
+            if !on { switchSeasonEpisode(ep.index) }
+        } label: {
+            HStack(spacing: 8) {
+                Text("\(ep.index)")
+                    .font(.system(size: 12, weight: .bold))
+                    .foregroundColor(on ? Theme.accent : Theme.text2)
+                    .frame(minWidth: 26, alignment: .leading)
+                Text(ep.title.isEmpty ? (ep.part.isEmpty ? "第 \(ep.index) 集" : ep.part) : ep.title)
+                    .font(.system(size: 13, weight: on ? .semibold : .regular))
+                    .foregroundColor(on ? Theme.accent : Theme.text1)
+                    .lineLimit(2).multilineTextAlignment(.leading)
+                Spacer(minLength: 4)
+                if ep.duration > 0 {
+                    Text(partsDur(ep.duration))
                         .font(.system(size: 10)).foregroundColor(Theme.text3)
                 }
                 if on {
@@ -1240,6 +1297,36 @@ struct PlayerView: View {
                         switchingPart = false
                         state.toast("切 P 失败（P\(target)）：\(error.localizedDescription)")
                     }
+                }
+            }
+        }
+    }
+
+    /// 切换视频合集（ugc_season）某一集：每集是独立 BV 号，须完整 parse，再走换源链路同步房间
+    /// （对齐安卓 switchSeasonEpisode；仅房主可切换）
+    func switchSeasonEpisode(_ target: Int) {
+        guard sync.isOwner else { state.toast("只有房主可以切换剧集"); return }
+        guard let res = state.result else { return }
+        guard let ep = res.seasonEpisodes.first(where: { $0.index == target }) else { return }
+        if switchingPart { return }
+        switchingPart = true
+        state.toast("正在切换到第 \(ep.index) 集…")
+        let qn = state.currentQn
+        let cookie = state.biliCookie
+        let maxQn = BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip)
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let new = try BiliParser.parse(ep.bvid, pageIndex: 1, qn: qn,
+                                               cookie: cookie, maxAllowedQn: maxQn)
+                DispatchQueue.main.async {
+                    switchingPart = false
+                    sync.apply(new, autoPlay: true, startPos: 0)
+                    sync.publish(new)
+                }
+            } catch {
+                DispatchQueue.main.async {
+                    switchingPart = false
+                    state.toast("切换第 \(ep.index) 集失败：\(error.localizedDescription)")
                 }
             }
         }

@@ -10,6 +10,16 @@ struct BiliPage: Codable, Equatable {
     var duration: Int
 }
 
+/// 视频合集（ugc_season）单集：每集是独立 BV 号，与分P（同一 BV 下多个 cid）不同
+struct SeasonEpisode: Codable, Equatable {
+    var bvid: String
+    var cid: Int64
+    var title: String
+    var part: String
+    var duration: Int
+    var index: Int
+}
+
 struct BiliResult: Codable, Equatable {
     var bvid: String = ""
     var cid: Int64 = 0
@@ -34,8 +44,16 @@ struct BiliResult: Codable, Equatable {
     var subName: String = ""
     /// 夸克取链命中档位（quark 原始键：4k/super/high/normal…）；B 站片源留空
     var quarkResolution: String = ""
+    /// B 站视频合集（ugc_season）：合集标题，空表示无合集
+    var seasonTitle: String = ""
+    /// B 站视频合集选集列表；空表示无合集（合集中每集是独立 BV 号）
+    var seasonEpisodes: [SeasonEpisode] = []
+    /// 当前 BV 在合集 seasonEpisodes 中的序号（1-based），0 表示不在合集内
+    var seasonIndex: Int = 0
 
     var isQuark: Bool { sourceKind == "quark" }
+    /// 有选集可展示：多 P 或有合集
+    var hasEpisodes: Bool { pages.count > 1 || !seasonEpisodes.isEmpty }
     /// B 站 view/playurl 返回的封面常是协议相对地址 `//i0.hdslb.com/...`，
     /// 成员端走「缓存直链」分支时拿不到 view 接口，封面若不带 scheme 就加载失败（表现为偶发丢封面）
     var normalizedCover: String { cover.hasPrefix("//") ? "https:" + cover : cover }
@@ -100,11 +118,16 @@ struct DirectLink: Codable {
     /// 当前分 P 序号（1-based）。夸克片源 fileId=quark|fid 里不含集号，成员端靠这个字段定位当前集
     /// （安卓 DirectLink 已有同名字段，iOS 之前缺省恒为 1 → 安卓跟随 iOS 切集永远显示 P1）
     var page: Int = 1
+    /// B 站视频合集（ugc_season）：合集标题与选集列表，成员端据此显示/切换合集选集；旧版/安卓不下发时为空
+    var seasonTitle: String = ""
+    var seasonEpisodes: [SeasonEpisode]? = nil
+    var seasonIndex: Int = 0
 
     enum CodingKeys: String, CodingKey {
         case fileId, videoUrl, audioUrl, playUrl, isDash, quality, durationSec
         case title, sentAt, cookie, referrer, userAgent, sourceKind, pages
         case subFid, subName, cover, resolution, page
+        case seasonTitle, seasonEpisodes, seasonIndex
     }
 
     static let ttlMs: Int64 = 20 * 60 * 1000
@@ -141,6 +164,9 @@ extension DirectLink {
         cover = try c.decodeIfPresent(String.self, forKey: .cover) ?? ""
         resolution = try c.decodeIfPresent(String.self, forKey: .resolution) ?? ""
         page = try c.decodeIfPresent(Int.self, forKey: .page) ?? 1
+        seasonTitle = try c.decodeIfPresent(String.self, forKey: .seasonTitle) ?? ""
+        seasonEpisodes = try c.decodeIfPresent([SeasonEpisode].self, forKey: .seasonEpisodes)
+        seasonIndex = try c.decodeIfPresent(Int.self, forKey: .seasonIndex) ?? 0
     }
 }
 

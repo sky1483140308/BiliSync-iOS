@@ -95,24 +95,60 @@ enum BiliParser {
         let cover = data["pic"] as? String ?? ""
         let owner = (data["owner"] as? [String: Any])?["name"] as? String ?? ""
         let durationSec = chosen.duration
+        // 视频合集（ugc_season）：与分P不同，合集每集是独立 BV 号。仅当当前 BV 确实出现在合集里才启用。
+        let (seasonTitle, seasonEpisodes, seasonIndex) = parseSeason(data, currentBvid: bvid)
+        func withSeason(_ r: BiliResult) -> BiliResult {
+            var x = r
+            x.seasonTitle = seasonTitle
+            x.seasonEpisodes = seasonEpisodes
+            x.seasonIndex = seasonIndex
+            return x
+        }
 
         let loggedIn = cookie.contains("SESSDATA=")
         if loggedIn && effQn >= BiliQuality.q1080 {
             if var dash = try? parseDash(bvid, chosen.cid, title, pages, effQn, cookie, cover, owner, durationSec) {
                 dash.currentP = chosen.page
-                return dash
+                return withSeason(dash)
             }
         }
         do {
             var r = try parseSingle(bvid, chosen.cid, title, pages, min(effQn, BiliQuality.q1080), cookie, cover, owner, durationSec)
             r.currentP = chosen.page
-            return r
+            return withSeason(r)
         } catch {
             if !loggedIn { throw error }
         }
         var r = try parseDash(bvid, chosen.cid, title, pages, effQn, cookie, cover, owner, durationSec)
         r.currentP = chosen.page
-        return r
+        return withSeason(r)
+    }
+
+    /// 解析 ugc_season 视频合集：返回 (合集标题, 选集列表, 当前 bvid 的 1-based 序号)；无合集/不在合集内返回空
+    private static func parseSeason(_ data: [String: Any], currentBvid: String) -> (String, [SeasonEpisode], Int) {
+        guard let season = data["ugc_season"] as? [String: Any] else { return ("", [], 0) }
+        let seasonTitle = season["title"] as? String ?? ""
+        guard let sectionsRaw = season["sections"] as? [Any] else { return (seasonTitle, [], 0) }
+        var episodes: [SeasonEpisode] = []
+        var currentIndex = 0
+        for secAny in sectionsRaw {
+            guard let sec = secAny as? [String: Any], let epArr = sec["episodes"] as? [Any] else { continue }
+            for epAny in epArr {
+                guard let ep = epAny as? [String: Any] else { continue }
+                guard let bv = ep["bvid"] as? String, !bv.isEmpty else { continue }
+                let pageObj = ep["page"] as? [String: Any]
+                let cid = (pageObj?["cid"] as? NSNumber)?.int64Value ?? (ep["cid"] as? NSNumber)?.int64Value ?? 0
+                let epTitle = ep["title"] as? String ?? ""
+                let part = pageObj?["part"] as? String ?? ""
+                let duration = pageObj?["duration"] as? Int ?? 0
+                let idx = episodes.count + 1
+                episodes.append(SeasonEpisode(bvid: bv, cid: cid, title: epTitle, part: part, duration: duration, index: idx))
+                if bv == currentBvid { currentIndex = idx }
+            }
+        }
+        // 当前视频不在合集内、或合集只有 1 集时，不启用合集选集
+        if currentIndex == 0 || episodes.count <= 1 { return ("", [], 0) }
+        return (seasonTitle, episodes, currentIndex)
     }
 
     /// 切换分P专用：直接复用已有 pages 元数据（cid/标题/时长），只请求 playurl 拿直链，

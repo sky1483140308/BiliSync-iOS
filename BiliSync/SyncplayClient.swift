@@ -15,6 +15,7 @@ final class SyncplayClient {
     static let linkPrefix = "\u{0001}SYNCLINK|"
     static let ownerPrefix = "\u{0001}SYNCOWNER|"
     static let destroyPrefix = "\u{0001}SYNCDESTROY|"
+    static let requestPlayPrefix = "\u{0001}SYNCREQPLAY|"
 
     protocol Callbacks: AnyObject {
         func onStatus(_ text: String)
@@ -29,6 +30,8 @@ final class SyncplayClient {
         func onGlobalState(_ position: Double, _ paused: Bool, _ doSeek: Bool, _ setBy: String?, _ messageAge: Double)
         func onRoomOwner(_ nickname: String)
         func onRoomDestroy()
+        /// 新成员已对齐房主进度，请求房主自动启播（SYNCREQPLAY|）：仅房主响应，统一发播放态
+        func onRequestOwnerPlay()
         func getLocalState() -> (position: Double, paused: Bool, doSeek: Bool)?
     }
 
@@ -177,6 +180,14 @@ final class SyncplayClient {
         let payload = SyncplayClient.destroyPrefix + code
         guard payload.count <= 148 else { return }
         send(["Chat": payload])
+    }
+
+    /// 新成员对齐房主进度后请求房主自动启播（带房间码防串房，仅房主端响应）
+    func sendRequestOwnerPlay() {
+        guard logged else { return }
+        let payload = SyncplayClient.requestPlayPrefix + room.trimmingCharacters(in: .whitespaces)
+        guard payload.count <= 148 else { return }
+        DispatchQueue.main.async { [weak self] in self?.send(["Chat": payload]) }
     }
 
     func sendDirectLink(_ json: String) {
@@ -525,6 +536,16 @@ final class SyncplayClient {
                             DispatchQueue.main.async { [weak self] in
                                 guard let self = self, self.running.value else { return }
                                 self.callbacks?.onRoomDestroy()
+                            }
+                        }
+                    } else if m.hasPrefix(SyncplayClient.requestPlayPrefix) {
+                        // 新成员对齐进度后请求房主启播：忽略自身回显、房间码匹配；上层仅房主响应
+                        if u == self.username { continue }
+                        let code = String(m.dropFirst(SyncplayClient.requestPlayPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        if code == self.room.trimmingCharacters(in: .whitespaces) {
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self = self, self.running.value else { return }
+                                self.callbacks?.onRequestOwnerPlay()
                             }
                         }
                     } else {

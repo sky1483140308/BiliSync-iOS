@@ -28,6 +28,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var lastCorrectAt: Date = Date.distantPast
     /// 对「房间占位暂停」回播态的节流时刻（F2）
     private var lastPlaceholderReplyAt = Date.distantPast
+    /// 新成员预览暂停中请求房主启播的节流时刻（SYNCREQPLAY|）
+    private var lastReqOwnerPlayAt = Date.distantPast
+    /// 房主响应成员启播请求的节流时刻
+    private var lastOwnerAutoPlayAt = Date.distantPast
     // 对齐安卓 applyGlobalState：本地操作保护窗口 + 全局暂停态记忆，避免刚点播放就被房间 paused@0 拉停
     private var lastLocalActionAt: Date = Date.distantPast
     private var globalPaused: Bool = false  // 跟随片源默认 autoPlay 起播
@@ -133,6 +137,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         cancelOwnerGoneChecks()
         hasSyncedRoomState = false
         lastPlaceholderReplyAt = Date.distantPast
+        lastReqOwnerPlayAt = Date.distantPast
+        lastOwnerAutoPlayAt = Date.distantPast
         connectAt = Date()
         state.roomListWithoutFile = false
         state.currentRoom = room
@@ -246,6 +252,26 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     func onRoomDestroy() {
         // 房主解散房间：成员立即退房、清空状态、标记房间销毁（之后无法用该房间码重建）
         dissolveRoomByOwner("房主已解散房间，已自动退出")
+    }
+
+    /// 房主收到新成员「已对齐进度、请求启播」信令：
+    /// 由房主统一启播并上报播放态（paused=false），成员跟随房主起播，
+    /// 从而避免「房主不启播、成员和房主各自点暂停互相打架」。
+    /// 仅在房主本人、片源已加载、当前处于暂停意图时响应，并做 1.5s 节流。
+    func onRequestOwnerPlay() {
+        guard isOwner else { return }
+        guard state.result != nil, !state.waitingForSource else { return }
+        guard state.paused || PlayerEngine.shared.pauseIntended else { return }
+        let now = Date()
+        if now.timeIntervalSince(lastOwnerAutoPlayAt) < 1.5 { return }
+        lastOwnerAutoPlayAt = now
+        globalPaused = false
+        state.paused = false
+        lastLocalActionAt = now
+        PlayerEngine.shared.setPaused(false)
+        client?.reportState(false)
+        state.toast("有新成员进房，已自动开始播放")
+        SyncplayClient.sdiag("owner autoplay on member request")
     }
 
     /// 房主解散/离开房间：成员立即停播退房、标记房间销毁并关闭播放页
@@ -448,11 +474,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     private func syncTick() {
         // F5：借 1s 心跳做兜底解锁。取链最长等 20s，超时即释放切 P / 换档互斥；
-        // 迟到的旧回包会被后续 apply/publish 的片源一致性判断丢弃，不会污染当前播放。
+        // 同时递增代际令牌，把仍在途的旧请求作废，迟到回包因令牌不匹配被丢弃，
+        // 不会在用户重新发起切换后把播放切回旧集/旧档。
         if quarkPartBusy, Date() > quarkBusyDeadline {
             quarkPartBusy = false
             quarkBusyDeadline = Date.distantPast
-            SyncplayClient.sdiag("busy-timeout 20s 未等到夸克取链结果，释放切P/换档互斥")
+            quarkSwitchGen &+= 1
+            SyncplayClient.sdiag("busy-timeout 20s 未等到夸克取链结果，释放切P/换档互斥并作废在途令牌")
         }
         if state.syncEnabled && state.connected {
             client?.sendStateNow()
@@ -466,6 +494,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     /// （DNS 抽风、iPad 回前台、412 重试）busy 会永久为真，之后所有切 P / 换档只会提示
     /// 「上一次切换还在进行」，必须退房间或杀进程才能恢复。
     private var quarkBusyDeadline = Date.distantPast
+    /// 切 P / 换档的代际令牌（F5）：每次发起切换或超时解锁都自增；
+    /// 后台回包只有在令牌仍等于自己发起时的值才允许落地，杜绝迟到旧回包覆盖新播放。
+    private var quarkSwitchGen = 0
 
     /// 夸克切 P：只有房主可以（与 B 站切 P 的权限一致）。
     /// 做法是取同目录下一集的直链，然后完全复用现成的换源管道
@@ -485,6 +516,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         guard !quarkPartBusy else { state.toast("上一次切换还在取直链，稍等…"); return }
         quarkPartBusy = true
         quarkBusyDeadline = Date().addingTimeInterval(20)
+        quarkSwitchGen &+= 1
+        let gen = quarkSwitchGen
         state.toast("正在切换到 \(part.name)…")
         let title = res.title
         let seriesParts = series.parts
@@ -510,6 +543,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     quarkResolution: link.resolution)
                 nres.currentP = page
                 DispatchQueue.main.async {
+                    guard self.quarkSwitchGen == gen else { return } // F5：超时或被新切换取代，丢弃迟到回包
                     self.quarkPartBusy = false
                     self.quarkBusyDeadline = Date.distantPast
                     // 顺序与 B 站切 P 保持一致；startPos=0 —— 新的一集从片头起播
@@ -525,6 +559,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             } catch {
                 let msg = error.localizedDescription
                 DispatchQueue.main.async {
+                    guard self.quarkSwitchGen == gen else { return } // F5：同上的迟到保护
                     self.quarkPartBusy = false
                     self.quarkBusyDeadline = Date.distantPast
                     self.state.toast("切 P 失败（\(part.name)）：\(msg)")
@@ -545,6 +580,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         guard !quarkPartBusy else { state.toast("上一次切换还在进行，稍等…"); return }
         quarkPartBusy = true
         quarkBusyDeadline = Date().addingTimeInterval(20)
+        quarkSwitchGen &+= 1
+        let gen = quarkSwitchGen
         state.toast("正在切换到 \(prefer == "raw" ? "原文件" : QuarkParser.resolutionLabel(prefer))…")
         let ck = res.httpCookie.isEmpty ? state.quarkCookie : res.httpCookie
         let keepPos = state.posSec
@@ -560,6 +597,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 if !link.cookie.isEmpty { nres.httpCookie = link.cookie }
                 if link.durationSec > 0 { nres.durationSec = link.durationSec }
                 DispatchQueue.main.async {
+                    guard self.quarkSwitchGen == gen else { return } // F5：超时或被新切换取代，丢弃迟到回包
                     self.quarkPartBusy = false
                     self.quarkBusyDeadline = Date.distantPast
                     self.apply(nres, autoPlay: !pausedNow, startPos: keepPos)
@@ -571,6 +609,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             } catch {
                 let msg = error.localizedDescription
                 DispatchQueue.main.async {
+                    guard self.quarkSwitchGen == gen else { return } // F5：同上的迟到保护
                     self.quarkPartBusy = false
                     self.quarkBusyDeadline = Date.distantPast
                     self.state.toast("夸克换档失败：\(msg)")
@@ -609,7 +648,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             resolution: res.quarkResolution,
             // 当前分 P 序号随直链下发：夸克 fileId=quark|fid 不含集号，成员端只能靠 page 定位当前集；
             // 缺省恒为 1 时，房主切到 P2/P3 后成员端与选集面板仍显示第一 P。
-            page: max(1, res.currentP)
+            page: max(1, res.currentP),
+            // B 站视频合集（ugc_season）随直链下发：成员端跟随缓存直链时也能看到/切换合集选集。
+            // 空合集序列化为省略字段（Gson/安卓端 seasonEpisodes 为 null 时同样省略）。
+            seasonTitle: res.seasonTitle,
+            seasonEpisodes: res.seasonEpisodes.isEmpty ? nil : res.seasonEpisodes,
+            seasonIndex: res.seasonIndex
         )
     }
 
@@ -1053,6 +1097,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 } else {
                     state.paused = true
                     globalPaused = true
+                    // 房间处于暂停态（房主未启播）：成员自己不起播、不上报播放态（避免与房主暂停打架），
+                    // 而是 2.5s 节流请求房主自动启播；房主统一发播放态后，上面的 !paused 分支会跟随起播。
+                    if !isOwner, now.timeIntervalSince(lastReqOwnerPlayAt) >= 2.5 {
+                        lastReqOwnerPlayAt = now
+                        client?.sendRequestOwnerPlay()
+                        SyncplayClient.sdiag("preview request owner play pos=\(t)")
+                    }
                 }
             }
             return
@@ -1514,7 +1565,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             durationSec: dl.durationSec,
             sourceKind: dl.sourceKind, sourceFid: parsed.fid,
             httpCookie: dl.cookie, httpReferrer: dl.referrer, httpUserAgent: dl.userAgent,
-            subFid: dl.subFid, subName: dl.subName
+            subFid: dl.subFid, subName: dl.subName,
+            // 合集选集随直链还原：成员端选集面板才能展示 ugc_season 选集（无合集时为空）
+            seasonTitle: dl.seasonTitle,
+            seasonEpisodes: dl.seasonEpisodes ?? [],
+            seasonIndex: dl.seasonIndex
         )
         res.currentP = hitPage
         appliedRemoteLinkFor = dl.fileId
