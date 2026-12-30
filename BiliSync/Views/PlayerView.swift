@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import CoreImage
 
 extension Notification.Name {
     /// 底栏评论按钮：竖屏聚焦下方聊天输入框
@@ -1757,21 +1758,78 @@ struct QualityPanel: View {
 struct RoomInviteSheet: View {
     @ObservedObject var state = AppState.shared
     @Environment(\.dismiss) var dismiss
+    @State private var share = false
+
+    private var pin: String { LocalStore.shared.roomPin(state.currentRoom) }
+    private var hasPin: Bool { pin.count == 4 }
+    private var passcode: String { LocalStore.shared.roomPasscode(state.currentRoom) }
+    private var link: String {
+        "bilisync://join?room=\(state.currentRoom)" + (hasPin ? "&pin=\(pin)" : "")
+    }
+
+    private func makeQr(_ text: String, _ size: CGFloat) -> UIImage? {
+        guard let filter = CIFilter(name: "CIQRCodeGenerator") else { return nil }
+        filter.setValue(text.data(using: .utf8), forKey: "inputMessage")
+        filter.setValue("M", forKey: "inputCorrectionLevel")
+        guard let out = filter.outputImage else { return nil }
+        let scale = size / out.extent.width
+        let scaled = out.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+        guard let cg = CIContext().createCGImage(scaled, from: scaled.extent) else { return nil }
+        return UIImage(cgImage: cg)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("邀请好友进房").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
-            let passcode = LocalStore.shared.roomPasscode(state.currentRoom)
-            let pin = LocalStore.shared.roomPin(state.currentRoom)
-            let link = "bilisync://join?room=\(state.currentRoom)" + (pin.count == 4 ? "&pin=\(pin)" : "")
-            Text(pin.count == 4 ? "进房口令（房间码-进房码）：\(passcode)" : "房间码：\(passcode)")
-                .font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1).textSelection(.enabled)
-            Text(link).font(.system(size: 12)).foregroundColor(Theme.text2).textSelection(.enabled)
-            PrimaryButton(title: "复制邀请链接") {
-                UIPasteboard.general.string = link
-                state.toast("已复制邀请链接（含进房码）")
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("分享房间").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+                Text("好友点开链接即可加入并同步播放").font(.system(size: 13)).foregroundColor(Theme.text3)
             }
-            SecondaryButton(title: "关闭") { dismiss() }
-        }.padding(20).background(Theme.bg)
+
+            // 口令 + 二维码合并为一张分组卡，间距/字体层级统一，整块口令可点击复制
+            VStack(spacing: 0) {
+                Button {
+                    UIPasteboard.general.string = passcode
+                    state.toast("进房口令 \(passcode) 已复制")
+                } label: {
+                    VStack(spacing: 6) {
+                        Text(hasPin ? "进房口令（点击复制）" : "房间码（点击复制）")
+                            .font(.system(size: 12.5)).foregroundColor(Theme.text3)
+                        Text(passcode)
+                            .font(.system(size: 26, weight: .bold))
+                            .foregroundColor(Theme.text1)
+                            .kerning(1.5)
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 14)
+                    .contentShape(Rectangle())
+                }
+                Divider().background(Theme.surface3)
+                if let qr = makeQr(link, 132) {
+                    Image(uiImage: qr).interpolation(.none).resizable()
+                        .frame(width: 132, height: 132)
+                        .padding(.vertical, 12)
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            .background(Theme.surface).cornerRadius(18)
+
+            VStack(spacing: 8) {
+                PrimaryButton(title: "复制邀请链接") {
+                    UIPasteboard.general.string = link
+                    state.toast("房间邀请链接已复制，发给好友即可一起看")
+                }
+                SecondaryButton(title: "分享…") { share = true }
+            }
+            Text(hasPin ? "手动输入时填上面的进房口令即可，无需分开输两个码。"
+                        : "好友点链接一键进入，或在首页输入房间码 \(state.currentRoom) 加入。")
+                .font(.system(size: 11)).foregroundColor(Theme.text3)
+        }
+        .padding(20)
+        .background(Theme.bg)
+        .sheet(isPresented: $share) {
+            let manual = hasPin ? "进房口令 \(passcode)（手动输入填这一串即可）" : "房间码 \(state.currentRoom)"
+            ActivityShareSheet(items: ["来 BiliSync 一起看 B 站吧！\(manual)，点开链接自动加入：\(link)"])
+        }
     }
 }
 
