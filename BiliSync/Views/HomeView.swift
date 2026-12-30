@@ -14,6 +14,9 @@ struct HomeView: View {
     @State private var showNickname = false
     @State private var showInviteLink = false
     @State private var showOwnerExitConfirm = false
+    @State private var showFeedback = false
+    @State private var showUpdate = false
+    @State private var updateBadge = FeedbackHelper.badgeText()
     @State private var sourcesChip = 0  // 0=视频链接 1=播放历史
     @State private var rooms: [LocalStore.RoomEntry] = LocalStore.shared.rooms()
     @State private var joined: [LocalStore.JoinedRoom] = LocalStore.shared.joinedRooms()
@@ -61,6 +64,8 @@ struct HomeView: View {
         .sheet(isPresented: $showServer) { ServerSheet() }
         .sheet(isPresented: $showNickname) { NicknameSheet() }
         .sheet(isPresented: $showInviteLink) { InviteLinkSheet() }
+        .sheet(isPresented: $showFeedback) { FeedbackSheet() }
+        .sheet(isPresented: $showUpdate) { UpdateSheet() }
         .alert("解散房间？", isPresented: $showOwnerExitConfirm) {
             Button("取消", role: .cancel) {}
             Button("解散房间", role: .destructive) { doLeaveRoom() }
@@ -75,6 +80,11 @@ struct HomeView: View {
             rooms = LocalStore.shared.rooms()
             joined = LocalStore.shared.joinedRooms()
             history = LocalStore.shared.history()
+            // 自动检测更新（6 小时节流，发现新版本时轻提示）
+            FeedbackHelper.checkForUpdates(manual: false) { _, hasNew in
+                updateBadge = FeedbackHelper.badgeText()
+                if hasNew { state.toast("发现新版本 \(FeedbackHelper.latestTag)，到「我的 → 检查更新」查看") }
+            }
         }
         .onChange(of: state.showingPlayer) { showing in
             if showing { focusedField = nil; BiliSyncApp.dismissKeyboard() }
@@ -485,7 +495,23 @@ struct HomeView: View {
                     .onTapGesture { showQuark = true }
                 }
 
-                Text("放映厅 Clean · v0.48-clean.1").font(.system(size: 11)).foregroundColor(Theme.text3)
+                // 反馈与更新
+                Text("反馈与更新").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
+                meCard {
+                    SettingRow(title: "日志反馈码", subtitle: "报 Bug 时一键复制，自动隐藏 Cookie 等敏感信息") {
+                        showFeedback = true
+                    }
+                    Divider().background(Theme.surface3).padding(.leading, 14)
+                    SettingRow(title: "检查更新",
+                               subtitle: FeedbackHelper.hasNewVersion ? "\(updateBadge) · 前往发布页下载" : "前往 GitHub 发布页查看最新版本") {
+                        showUpdate = true
+                        FeedbackHelper.checkForUpdates(manual: true) { _, _ in
+                            updateBadge = FeedbackHelper.badgeText()
+                        }
+                    }
+                }
+
+                Text("放映厅 Clean · v\(FeedbackHelper.appVersion)").font(.system(size: 11)).foregroundColor(Theme.text3)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 10)
             }
