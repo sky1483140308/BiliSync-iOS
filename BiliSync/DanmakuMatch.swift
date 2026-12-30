@@ -105,6 +105,113 @@ enum DanmakuMatch {
     private static func enc(_ s: String) -> String {
         s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s
     }
+
+    // MARK: - B站请求工具（buvid 指纹 + WBI 签名 + 风控重试）
+
+    /// WBI 混淆表（B 站前端固定常量）
+    private static let wbiTable: [Int] = [
+        46, 47, 18, 2, 53, 8, 23, 32, 15, 50, 10, 31, 58, 3, 45, 35,
+        27, 43, 5, 49, 33, 9, 42, 19, 29, 28, 14, 39, 12, 38, 41, 13,
+        37, 48, 7, 16, 24, 55, 40, 61, 26, 17, 0, 1, 60, 51, 30, 4,
+        22, 25, 54, 21, 56, 59, 6, 63, 57, 62, 11, 36, 20, 34, 44, 52
+    ]
+    /// 搜索接口遇到这些业务码说明是风控/限流，值得退避重试
+    private static let biliRiskCodes: Set<Int> = [-412, -352, -509, -799, -504]
+    private static let biliLock = NSLock()
+    private static var biliBuvid = ""
+    private static var wbiMixin = ""
+    private static var wbiKeyAt: TimeInterval = 0
+
+    private static func wbiEnc(_ s: String) -> String {
+        let allowed = CharacterSet(charactersIn: "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_.~")
+        return s.addingPercentEncoding(withAllowedCharacters: allowed) ?? s
+    }
+
+    /// 获取并缓存 buvid3/buvid4 指纹（匿名搜索也带上，显著降低 412 风控概率）
+    private static func ensureBiliBuvid(forceRefresh: Bool = false) -> String {
+        biliLock.lock()
+        defer { biliLock.unlock() }
+        if !forceRefresh && !biliBuvid.isEmpty { return biliBuvid }
+        let r = Net.request("https://api.bilibili.com/x/frontend/finger/spi",
+                            headers: ["User-Agent": biliUA, "Referer": "https://www.bilibili.com/",
+                                      "Origin": "https://www.bilibili.com",
+                                      "Accept": "application/json, text/plain, */*"], timeout: 8)
+        if let obj = try? JSONSerialization.jsonObject(with: r.data) as? [String: Any],
+           let d = obj["data"] as? [String: Any] {
+            let b3 = str(d, "b_3"), b4 = str(d, "b_4")
+            if !b3.isEmpty { biliBuvid = b4.isEmpty ? "buvid3=\(b3)" : "buvid3=\(b3); buvid4=\(b4)" }
+        }
+        return biliBuvid
+    }
+
+    /// 登录 cookie 补齐 buvid 指纹
+    private static func withBuvid(_ cookie: String) -> String {
+        if cookie.contains("buvid3=") { return cookie }
+        let bv = ensureBiliBuvid()
+        if bv.isEmpty { return cookie }
+        return cookie.isEmpty ? bv : "\(cookie); \(bv)"
+    }
+
+    /// 取 WBI 混淆密钥（nav 的 wbi_img 派生，缓存 6 小时；拿不到时返回空串，退化为不带签名）
+    private static func wbiMixinKey(forceRefresh: Bool = false) -> String {
+        biliLock.lock()
+        defer { biliLock.unlock() }
+        let now = Date().timeIntervalSince1970
+        if !forceRefresh && !wbiMixin.isEmpty && now - wbiKeyAt < 6 * 3600 { return wbiMixin }
+        let r = Net.request("https://api.bilibili.com/x/web-interface/nav",
+                            headers: ["User-Agent": biliUA, "Referer": "https://www.bilibili.com/"], timeout: 8)
+        if let obj = try? JSONSerialization.jsonObject(with: r.data) as? [String: Any],
+           let d = obj["data"] as? [String: Any], let w = d["wbi_img"] as? [String: Any] {
+            func keyPart(_ u: String) -> String {
+                ((u as NSString).lastPathComponent as NSString).deletingPathExtension
+            }
+            let chars = Array(keyPart(str(w, "img_url")) + keyPart(str(w, "sub_url")))
+            if chars.count >= 64 {
+                wbiMixin = String(wbiTable.prefix(32).map { chars[$0] })
+                wbiKeyAt = now
+            }
+        }
+        return wbiMixin
+    }
+
+    /// 拼 WBI 签名 query（wts + 按键排序 + 过滤 !'()* + md5(query+mixinKey)）
+    private static func wbiQuery(_ params: [(String, String)]) -> String {
+        let mixin = wbiMixinKey()
+        let bad = Set<Character>("!'()*")
+        var ps: [(String, String)] = params.map { ($0.0, String($0.1.filter { !bad.contains($0) })) }
+        if !mixin.isEmpty { ps.append(("wts", String(Int(Date().timeIntervalSince1970)))) }
+        let q = ps.sorted { $0.0 < $1.0 }.map { "\(wbiEnc($0.0))=\(wbiEnc($0.1))" }.joined(separator: "&")
+        if mixin.isEmpty { return q }
+        return q + "&w_rid=" + md5(q + mixin)
+    }
+
+    /// B 站搜索单类型请求：走带 WBI 签名的 wbi/search/type（旧 search/type 现在匿名基本必回 412），
+    /// 自动补 buvid 指纹；遇风控/限流码时退避重试，第二次刷新 buvid，第三次刷新 WBI 密钥。
+    /// 返回 nil 表示「请求失败（风控/网络）」，返回空数组表示「搜索成功但没有结果」。
+    private static func searchBiliType(_ type: String, keyword: String) -> [[String: Any]]? {
+        let cookie = withBuvid(BiliLogin.cookie)
+        for attempt in 1...3 {
+            if attempt > 1 {
+                Thread.sleep(forTimeInterval: 0.35 * Double(attempt))
+                if attempt == 2 { _ = ensureBiliBuvid(forceRefresh: true) } else { _ = wbiMixinKey(forceRefresh: true) }
+            }
+            let q = wbiQuery([("search_type", type), ("page", "1"), ("keyword", keyword)])
+            var h = ["User-Agent": biliUA, "Referer": "https://search.bilibili.com/",
+                     "Origin": "https://www.bilibili.com", "Accept": "application/json, text/plain, */*"]
+            if !cookie.isEmpty { h["Cookie"] = cookie }
+            let r = Net.request("https://api.bilibili.com/x/web-interface/wbi/search/type?\(q)", headers: h, timeout: 8)
+            let trimmed = r.body.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF} \n\r\t"))
+            guard r.ok, trimmed.hasPrefix("{"),
+                  let obj = try? JSONSerialization.jsonObject(with: r.data) as? [String: Any] else { continue }
+            let code = (obj["code"] as? NSNumber)?.intValue ?? -1
+            if code == 0 {
+                return (obj["data"] as? [String: Any])?["result"] as? [[String: Any]] ?? []
+            }
+            // 非风控类业务码（如无版权）说明请求本身是通的，只是没结果，不重试
+            if !biliRiskCodes.contains(code) { return [] }
+        }
+        return nil
+    }
     private static func jsonEscape(_ s: String) -> String {
         s.replacingOccurrences(of: "\\", with: "\\\\")
             .replacingOccurrences(of: "\"", with: "\\\"")
@@ -266,14 +373,9 @@ enum DanmakuMatch {
     // MARK: - B站登录搜索（朋友端零配置兜底）
 
     private static func searchBili(_ keyword: String) -> [SearchHit] {
-        let cookie = BiliLogin.cookie
-        let ref = "https://search.bilibili.com/"
         var hits: [SearchHit] = []
         // 1) 投稿视频
-        if let vRoot = getJSON("https://api.bilibili.com/x/web-interface/search/type?search_type=video&page=1&keyword=\(enc(keyword))",
-                               cookie: cookie, referer: ref),
-           (vRoot["code"] as? NSNumber)?.intValue == 0,
-           let arr = (vRoot["data"] as? [String: Any])?["result"] as? [[String: Any]] {
+        if let arr = searchBiliType("video", keyword: keyword) {
             for o in arr {
                 let bv = str(o, "bvid"), cid = str(o, "cid")
                 if bv.isEmpty || cid.isEmpty { continue }
@@ -290,10 +392,7 @@ enum DanmakuMatch {
         }
         // 2) 番剧 / 电影
         for st in ["media_bangumi", "media_ft"] {
-            guard let root = getJSON("https://api.bilibili.com/x/web-interface/search/type?search_type=\(st)&page=1&keyword=\(enc(keyword))",
-                                     cookie: cookie, referer: ref),
-                  (root["code"] as? NSNumber)?.intValue == 0,
-                  let arr = (root["data"] as? [String: Any])?["result"] as? [[String: Any]] else { continue }
+            guard let arr = searchBiliType(st, keyword: keyword) else { continue }
             for o in arr {
                 let sid = str(o, "season_id")
                 if sid.isEmpty { continue }
@@ -310,7 +409,7 @@ enum DanmakuMatch {
     private static func episodesBili(_ hit: SearchHit) -> [EpisodeHit] {
         if hit.kind == "bili_video" { return [EpisodeHit(episodeId: hit.animeId, title: "正片", index: 1)] }
         guard let root = getJSON("https://api.bilibili.com/pgc/view/web/season?season_id=\(hit.animeId)",
-                                 cookie: BiliLogin.cookie, referer: "https://www.bilibili.com/"),
+                                 cookie: withBuvid(BiliLogin.cookie), referer: "https://www.bilibili.com/"),
               let arr = (root["result"] as? [String: Any])?["episodes"] as? [[String: Any]] else { return [] }
         var out: [EpisodeHit] = []
         for o in arr {
