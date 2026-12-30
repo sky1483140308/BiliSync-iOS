@@ -37,7 +37,6 @@ struct PlayerView: View {
     // 顶部右侧「选集 P」右侧半透明悬浮框（可上下滑动选 P）
     @State private var showParts = false
     @State private var showSubtitles = false
-    @State private var switchingPart = false
     @State private var seekValue: Double = 0
     @State private var dragging = false
     // 拖动保护保险丝：「抬手」回调如果因为控件被卸载/手势截断而没送到，超时强制解除
@@ -1253,83 +1252,19 @@ struct PlayerView: View {
     }
 
     /// 切换分 P（对齐安卓 switchPage）：复用已有 pages 元数据只请求 playurl，避免重复请求 view 被风控导致「无法解析分P」
+    /// 互斥锁 / 20s 看门狗 / 代际令牌统一收在 SyncController（对齐安卓 loading 看门狗 + loadGen）
     func switchPage(_ target: Int) {
         guard sync.isOwner else { state.toast("只有房主可以切换分P"); return }
         guard let res = state.result else { return }
         // 夸克分 P：切集 = 取同目录下一集的直链再走换源管道（只房主可发起）
         if res.isQuark { sync.switchQuarkPart(target); return }
-        if target < 1 || target > res.pages.count {
-            state.toast(target < 1 ? "已经是第一 P" : "已经是最后一 P")
-            return
-        }
-        if target == res.currentP { return }
-        if switchingPart { return }
-        switchingPart = true
-        state.toast("正在切换到 P\(target)…")
-        let page = res.pages[target - 1]
-        let pages = res.pages
-        let bvid = res.bvid
-        let title = res.title, cover = res.cover, owner = res.owner
-        let qn = state.currentQn
-        let cookie = state.biliCookie
-        let maxQn = BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip)
-        DispatchQueue.global(qos: .utility).async {
-            do {
-                let new = try BiliParser.parsePage(bvid: bvid, page: page, pages: pages, title: title,
-                                                   cover: cover, owner: owner, qn: qn, cookie: cookie,
-                                                   maxAllowedQn: maxQn)
-                DispatchQueue.main.async {
-                    switchingPart = false
-                    sync.apply(new, autoPlay: true, startPos: 0)
-                    sync.publish(new)
-                }
-            } catch {
-                // 兜底：完整 parse 再试一次（极端情况下 cid/接口变动）
-                do {
-                    let new = try BiliParser.parse(bvid, pageIndex: target, qn: qn, cookie: cookie, maxAllowedQn: maxQn)
-                    DispatchQueue.main.async {
-                        switchingPart = false
-                        sync.apply(new, autoPlay: true, startPos: 0)
-                        sync.publish(new)
-                    }
-                } catch {
-                    DispatchQueue.main.async {
-                        switchingPart = false
-                        state.toast("切 P 失败（P\(target)）：\(error.localizedDescription)")
-                    }
-                }
-            }
-        }
+        sync.switchBiliPage(target)
     }
 
     /// 切换视频合集（ugc_season）某一集：每集是独立 BV 号，须完整 parse，再走换源链路同步房间
     /// （对齐安卓 switchSeasonEpisode；仅房主可切换）
     func switchSeasonEpisode(_ target: Int) {
-        guard sync.isOwner else { state.toast("只有房主可以切换剧集"); return }
-        guard let res = state.result else { return }
-        guard let ep = res.seasonEpisodes.first(where: { $0.index == target }) else { return }
-        if switchingPart { return }
-        switchingPart = true
-        state.toast("正在切换到第 \(ep.index) 集…")
-        let qn = state.currentQn
-        let cookie = state.biliCookie
-        let maxQn = BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip)
-        DispatchQueue.global(qos: .utility).async {
-            do {
-                let new = try BiliParser.parse(ep.bvid, pageIndex: 1, qn: qn,
-                                               cookie: cookie, maxAllowedQn: maxQn)
-                DispatchQueue.main.async {
-                    switchingPart = false
-                    sync.apply(new, autoPlay: true, startPos: 0)
-                    sync.publish(new)
-                }
-            } catch {
-                DispatchQueue.main.async {
-                    switchingPart = false
-                    state.toast("切换第 \(ep.index) 集失败：\(error.localizedDescription)")
-                }
-            }
-        }
+        sync.switchSeasonEpisode(target)
     }
 
     /// 字幕列表随片源/分P切换重新加载

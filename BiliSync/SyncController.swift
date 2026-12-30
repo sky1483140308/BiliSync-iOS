@@ -618,6 +618,146 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         }
     }
 
+    // MARK: B 站切 P / 切集互斥与超时看门狗（对齐安卓 loading 看门狗 + loadGen 代际校验）
+
+    /// 切 P / 切集是否在进行（对齐安卓 loading / PlayerView 原 switchingPart）
+    private var biliPartBusy = false
+    /// 代际令牌：每次发起切换或超时解锁都自增；后台回包只有令牌仍等于发起时的值才允许落地，
+    /// 杜绝迟到回包覆盖当前片源（对齐安卓 loadGen）
+    private var biliPartGen = 0
+    /// 超时看门狗：解析卡住时强制解锁并按目标 P/集重新解析，打破「锁死无法切换」
+    private var biliPartWatchdog: DispatchWorkItem?
+    /// 看门狗触发时要重新解析的目标（kind: "page" / "season"，value: 目标序号）
+    private var pendingBiliPart: (kind: String, value: Int)?
+    /// 同目标自动重试次数上限，避免解析持续失败时无限重解析
+    private var biliPartAutoRetry = 0
+
+    /// B 站切 P（对齐安卓 switchPage）：复用已有 pages 元数据只请求 playurl，避免重复请求 view 被风控。
+    /// 带 20s 看门狗 + 代际令牌：长时间播放后解析卡住时自动解锁并按目标 P 重解析，不再永久「切不动」。
+    func switchBiliPage(_ target: Int, isRetry: Bool = false) {
+        guard isOwner else { state.toast("只有房主可以切换分P"); return }
+        guard let res = state.result, !res.isQuark else { return }
+        if target < 1 || target > res.pages.count {
+            state.toast(target < 1 ? "已经是第一 P" : "已经是最后一 P"); return
+        }
+        if target == res.currentP { return }
+        guard !biliPartBusy else { state.toast("上一次切换还在解析，稍等…"); return }
+        biliPartBusy = true
+        if !isRetry { biliPartAutoRetry = 0 }
+        pendingBiliPart = ("page", target)
+        biliPartGen &+= 1
+        let gen = biliPartGen
+        armBiliPartWatchdog(gen: gen)
+        state.toast("正在切换到 P\(target)…")
+        let page = res.pages[target - 1]
+        let pages = res.pages
+        let bvid = res.bvid
+        let title = res.title, cover = res.cover, owner = res.owner
+        let qn = state.currentQn
+        let cookie = state.biliCookie
+        let maxQn = BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip)
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            do {
+                // 优先只请求 playurl，失败再退回完整 parse 一次（极端情况下 cid/接口变动）
+                let new: BiliResult
+                do {
+                    new = try BiliParser.parsePage(bvid: bvid, page: page, pages: pages, title: title,
+                                                   cover: cover, owner: owner, qn: qn, cookie: cookie,
+                                                   maxAllowedQn: maxQn)
+                } catch {
+                    new = try BiliParser.parse(bvid, pageIndex: target, qn: qn, cookie: cookie,
+                                               maxAllowedQn: maxQn)
+                }
+                DispatchQueue.main.async {
+                    guard self.biliPartGen == gen else { return } // 看门狗/新切换已作废本次回包
+                    self.clearBiliPartBusy()
+                    self.apply(new, autoPlay: true, startPos: 0)
+                    self.publish(new)
+                }
+            } catch {
+                let msg = error.localizedDescription
+                DispatchQueue.main.async {
+                    guard self.biliPartGen == gen else { return }
+                    self.clearBiliPartBusy()
+                    self.state.toast("切 P 失败（P\(target)）：\(msg)")
+                }
+            }
+        }
+    }
+
+    /// B 站视频合集（ugc_season）切集（对齐安卓 switchSeasonEpisode）：每集独立 BV 号，须完整 parse。
+    func switchSeasonEpisode(_ target: Int, isRetry: Bool = false) {
+        guard isOwner else { state.toast("只有房主可以切换剧集"); return }
+        guard let res = state.result else { return }
+        guard let ep = res.seasonEpisodes.first(where: { $0.index == target }) else { return }
+        guard !biliPartBusy else { state.toast("上一次切换还在解析，稍等…"); return }
+        biliPartBusy = true
+        if !isRetry { biliPartAutoRetry = 0 }
+        pendingBiliPart = ("season", target)
+        biliPartGen &+= 1
+        let gen = biliPartGen
+        armBiliPartWatchdog(gen: gen)
+        state.toast("正在切换到第 \(ep.index) 集…")
+        let qn = state.currentQn
+        let cookie = state.biliCookie
+        let maxQn = BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip)
+        let bvid = ep.bvid
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            do {
+                let new = try BiliParser.parse(bvid, pageIndex: 1, qn: qn,
+                                               cookie: cookie, maxAllowedQn: maxQn)
+                DispatchQueue.main.async {
+                    guard self.biliPartGen == gen else { return }
+                    self.clearBiliPartBusy()
+                    self.apply(new, autoPlay: true, startPos: 0)
+                    self.publish(new)
+                }
+            } catch {
+                let msg = error.localizedDescription
+                DispatchQueue.main.async {
+                    guard self.biliPartGen == gen else { return }
+                    self.clearBiliPartBusy()
+                    self.state.toast("切换第 \(ep.index) 集失败：\(msg)")
+                }
+            }
+        }
+    }
+
+    private func clearBiliPartBusy() {
+        biliPartBusy = false
+        pendingBiliPart = nil
+        biliPartWatchdog?.cancel(); biliPartWatchdog = nil
+    }
+
+    /// 20s 看门狗：解析卡住时强制解锁 + 自增代际作废旧回包 + 按目标 P/集重解析一次
+    private func armBiliPartWatchdog(gen: Int) {
+        biliPartWatchdog?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            guard let self = self, self.biliPartBusy, self.biliPartGen == gen else { return }
+            let retry = self.pendingBiliPart
+            self.biliPartBusy = false
+            self.pendingBiliPart = nil
+            self.biliPartWatchdog = nil
+            self.biliPartGen &+= 1 // 作废仍在途的旧解析回包
+            SyncplayClient.sdiag("B站切P/切集 20s 解析超时：强制解锁 + 作废在途令牌")
+            if self.biliPartAutoRetry < 1, let r = retry {
+                self.biliPartAutoRetry += 1
+                self.state.toast("切换/解析超时，正在重新加载…")
+                switch r.kind {
+                case "season": self.switchSeasonEpisode(r.value, isRetry: true)
+                default: self.switchBiliPage(r.value, isRetry: true)
+                }
+            } else {
+                self.biliPartAutoRetry = 0
+                self.state.toast("切换超时，请检查网络后重试")
+            }
+        }
+        biliPartWatchdog = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 20, execute: w)
+    }
+
     // MARK: 房主发布片源与直链
 
     private func makeDirectLink(_ res: BiliResult) -> DirectLink {
