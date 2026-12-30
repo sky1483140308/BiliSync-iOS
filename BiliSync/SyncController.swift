@@ -1341,6 +1341,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 所以只有苹果端跳回开头，房主端因为有 setBy/发布者保护也不跳）。
         if paused, setBy == nil, target <= 0.5, localPos > 2.0 {
             SyncplayClient.sdiag("placeholder-nosetby dropped pos=\(String(format: "%.1f", target)) local=\(String(format: "%.1f", localPos)) age=\(String(format: "%.2f", messageAge))")
+            // 只「本机不跳」还不够：服务器的无主全局状态仍然是 0，任何照单全收的客户端
+            // （旧版 iOS、第三方 Syncplay 客户端）都会被拽回开头，房间也就一直拿 0 当基准。
+            // 这里复用 F2 的 2s 节流回播一次本机真实播放态，把房间基准顶回真实位置 ——
+            // 于是「需要两端一起改」变成「一端改完全房受益」。真实人为暂停带 setBy，不会走到这里。
+            if now.timeIntervalSince(lastPlaceholderReplyAt) >= 2.0 {
+                lastPlaceholderReplyAt = now
+                client?.reportState(false)
+            }
             return
         }
         // 安卓点暂停是明确的同步指令：iOS 端夸克片源缓冲状态抖动（state=buffering 频繁），
