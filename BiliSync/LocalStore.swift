@@ -276,6 +276,105 @@ final class LocalStore {
     func setDanmakuBottomReserve(_ v: Bool) { defs.set(v, forKey: "danmaku_bottom_reserve") }
     var danmakuFontScale: Float { defs.object(forKey: "danmaku_font_scale") as? Float ?? 1.0 }
     func setDanmakuFontScale(_ v: Float) { defs.set(v, forKey: "danmaku_font_scale") }
+
+    // MARK: 弹幕源（端侧能力，仅本机保存，不随 Syncplay 房间传）
+
+    /// 自建弹幕源：御坂 / 弹弹play 兼容 API，url 填到 /api/v1/<Token> 这一层
+    struct DanmakuSource: Codable, Identifiable {
+        var id: String
+        var name: String
+        var url: String
+        var enabled: Bool = true
+    }
+
+    /// 内置「B站登录搜索」源开关（默认开；朋友端零配置即可用）
+    var biliSearchDanmaku: Bool {
+        get { defs.object(forKey: "dm_bili_search") as? Bool ?? true }
+        set { defs.set(newValue, forKey: "dm_bili_search") }
+    }
+
+    var danmakuSources: [DanmakuSource] {
+        get {
+            guard let s = defs.string(forKey: "danmaku_sources"), let d = s.data(using: .utf8) else { return [] }
+            return (try? JSONDecoder().decode([DanmakuSource].self, from: d)) ?? []
+        }
+        set {
+            if let d = try? JSONEncoder().encode(newValue), let s = String(data: d, encoding: .utf8) {
+                defs.set(s, forKey: "danmaku_sources")
+            }
+        }
+    }
+
+    func addDanmakuSource(name: String, url: String) -> DanmakuSource {
+        let id = "dm_\(Int(Date().timeIntervalSince1970 * 1000))_\(Int.random(in: 1000...9999))"
+        let e = DanmakuSource(id: id, name: String(name.trimmingCharacters(in: .whitespaces).prefix(24)),
+                              url: url.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/")),
+                              enabled: true)
+        danmakuSources = danmakuSources + [e]
+        return e
+    }
+    func removeDanmakuSource(id: String) {
+        danmakuSources = danmakuSources.filter { $0.id != id }
+    }
+    func setDanmakuSourceEnabled(id: String, on: Bool) {
+        danmakuSources = danmakuSources.map { $0.id == id ? DanmakuSource(id: $0.id, name: $0.name, url: $0.url, enabled: on) : $0 }
+    }
+    var enabledDanmakuSourceCount: Int {
+        (biliSearchDanmaku ? 1 : 0) + danmakuSources.filter { $0.enabled }.count
+    }
+
+    /// 弹幕屏蔽关键词：逗号/换行/分号分隔，命中即不显示
+    var danmakuBlockWords: String {
+        get { defs.string(forKey: "dm_block_words") ?? "" }
+        set { defs.set(newValue, forKey: "dm_block_words") }
+    }
+
+    /// 中文简繁转换：0 不转换 / 1 转简体 / 2 转繁体
+    var danmakuConvertMode: Int {
+        get { defs.integer(forKey: "dm_convert_mode") }
+        set { defs.set(newValue, forKey: "dm_convert_mode") }
+    }
+
+    /// 当前片源的手动匹配结果（用户手动选过作品/集后记住，避免下次自动又配错）
+    struct DanmakuMatchState: Codable {
+        var sourceId: String
+        var animeId: String
+        var animeTitle: String
+        var episodeId: String
+        var episodeTitle: String
+        var offsetSec: Int = 0
+    }
+
+    private func matchKey(_ title: String, _ page: Int, _ pagePart: String) -> String {
+        "\(title)|\(page)|\(String(pagePart.prefix(40)))"
+    }
+    private var matchStateMap: [String: DanmakuMatchState] {
+        get {
+            guard let s = defs.string(forKey: "dm_match_state"), let d = s.data(using: .utf8) else { return [:] }
+            return (try? JSONDecoder().decode([String: DanmakuMatchState].self, from: d)) ?? [:]
+        }
+        set {
+            if let d = try? JSONEncoder().encode(newValue), let s = String(data: d, encoding: .utf8) {
+                defs.set(s, forKey: "dm_match_state")
+            }
+        }
+    }
+    func danmakuMatchState(title: String, page: Int, pagePart: String) -> DanmakuMatchState? {
+        matchStateMap[matchKey(title, page, pagePart)]
+    }
+    func setDanmakuMatchState(title: String, page: Int, pagePart: String, st: DanmakuMatchState) {
+        var map = matchStateMap
+        map[matchKey(title, page, pagePart)] = st
+        while map.count > 120 {
+            if let oldest = map.keys.first { map.removeValue(forKey: oldest) } else { break }
+        }
+        matchStateMap = map
+    }
+    func clearDanmakuMatchState(title: String, page: Int, pagePart: String) {
+        var map = matchStateMap
+        map.removeValue(forKey: matchKey(title, page, pagePart))
+        matchStateMap = map
+    }
     var hwdecSoftOnly: Bool { defs.object(forKey: "hwdec_soft_only") as? Bool ?? true }
     func setHwdecSoftOnly(_ v: Bool) { defs.set(v, forKey: "hwdec_soft_only") }
     /// 一次性迁移：iDroid 上 VideoToolbox 硬解在 seek 时不可靠，把历史遗留的硬解设置重置回软解

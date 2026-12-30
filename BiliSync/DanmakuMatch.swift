@@ -1,0 +1,796 @@
+import Foundation
+import CommonCrypto
+import Compression
+
+/**
+ * 夸克影视弹幕匹配：统一封装「自建源（弹弹play / 御坂）」「B站登录搜索」与
+ * 「内置兜底源（爱奇艺 / 腾讯视频 / 人人）」，对外提供一致的三段式接口：
+ *   search（搜作品）→ episodes（选分集）→ comments（拉弹幕）
+ * 以及自动匹配 + 两级择优。所有源最终映射到 BiliDanmaku.Item 交给 DanmakuView 渲染。
+ *
+ * 两级择优规则：
+ *   - 缓存命中：直接按缓存的 sourceId + episodeId 拉弹幕，零搜索。
+ *   - 第一级（B站 + 自建源）：B站条数 ≥ 自建源 → B站，否则取条数最多。
+ *   - 第二级（爱奇艺/腾讯/人人）：仅当第一级完全无结果时并发兜底；
+ *     片名相似度优先（差 ≥ 0.1 选更像），接近时才比条数。
+ *
+ * 所有方法为阻塞网络调用，调用方需在后台队列执行。
+ * 自建源地址填到 /api/v1/<Token> 这一层，例如 http://192.168.5.10:7768/api/v1/<Token>
+ */
+enum DanmakuMatch {
+    // MARK: - 数据结构
+
+    struct Source {
+        var id: String
+        var name: String
+        var url: String = ""
+        var isBili: Bool { id == "bili" }
+        /// 内置兜底源：爱奇艺 / 腾讯视频 / 人人，仅在第一级无结果时启用
+        var isBuiltin: Bool { id == "iqiyi" || id == "tencent" || id == "renren" }
+    }
+
+    struct SearchHit {
+        var sourceId: String
+        var sourceName: String
+        var animeId: String
+        var title: String
+        var subtitle: String
+        /// custom / bili_video / bili_season / iqiyi / tencent / renren
+        var kind: String
+    }
+
+    /// episodeId 对自建源是 episodeId，对 B站是 cid，对内置源是 tvid/vid/sid
+    struct EpisodeHit {
+        var episodeId: String
+        var title: String
+        var index: Int = 0
+    }
+
+    struct AutoResult {
+        var items: [BiliDanmaku.Item]
+        var state: LocalStore.DanmakuMatchState
+        var sourceName: String
+        /// 片名相似度，用于二级择优
+        var sim: Double = 0.0
+    }
+
+    // MARK: - 常量
+
+    private static let biliUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+    private static let chromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
+    private static let rrSalt = "cf65GPholnICgyw1xbrpA79XVkizOdMq"
+
+    /// 内置兜底源（第一级 B站+自建均无结果时才用）
+    static let builtinSources = [
+        Source(id: "iqiyi", name: "爱奇艺"),
+        Source(id: "tencent", name: "腾讯视频"),
+        Source(id: "renren", name: "人人")
+    ]
+
+    /// 已启用的弹幕源列表（内置 B站登录搜索 + 自建源 + 内置兜底源），用于搜索页的源标签
+    static func enabledSources() -> [Source] {
+        var out: [Source] = []
+        if LocalStore.shared.biliSearchDanmaku { out.append(Source(id: "bili", name: "B站搜索")) }
+        for s in LocalStore.shared.danmakuSources where s.enabled {
+            out.append(Source(id: s.id, name: s.name, url: s.url.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))))
+        }
+        out.append(contentsOf: builtinSources)
+        return out
+    }
+
+    // MARK: - 统一三段式接口
+
+    static func search(_ source: Source, keyword: String) -> [SearchHit] {
+        if source.isBili { return searchBili(keyword) }
+        if source.isBuiltin { return searchBuiltin(source, keyword: keyword) }
+        return searchCustom(source, keyword: keyword)
+    }
+
+    static func episodes(_ source: Source, hit: SearchHit) -> [EpisodeHit] {
+        if source.isBili { return episodesBili(hit) }
+        if source.isBuiltin { return episodesBuiltin(source, hit: hit) }
+        return episodesCustom(source, hit: hit)
+    }
+
+    static func comments(_ source: Source, hit: SearchHit, ep: EpisodeHit) -> [BiliDanmaku.Item] {
+        if source.isBili {
+            return BiliDanmaku.fetch(Int64(ep.episodeId) ?? 0, cookie: BiliLogin.cookie)
+        }
+        if source.isBuiltin { return commentsBuiltin(source, ep: ep) }
+        return fetchCustomComments(source, episodeId: ep.episodeId)
+    }
+
+    // MARK: - 通用 HTTP 工具
+
+    private static func enc(_ s: String) -> String {
+        s.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? s
+    }
+    private static func jsonEscape(_ s: String) -> String {
+        s.replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+            .replacingOccurrences(of: "\t", with: "\\t")
+    }
+
+    private static func getJSON(_ url: String, cookie: String = "", referer: String = "", timeout: Double = 10) -> [String: Any]? {
+        var h = ["User-Agent": biliUA]
+        if !cookie.isEmpty { h["Cookie"] = cookie }
+        if !referer.isEmpty { h["Referer"] = referer }
+        let r = Net.request(url, headers: h, timeout: timeout)
+        guard let obj = try? JSONSerialization.jsonObject(with: r.data) as? [String: Any] else { return nil }
+        return obj
+    }
+
+    private static func postJSON(_ url: String, body: String, headers: [String: String], timeout: Double = 8) -> [String: Any]? {
+        var h = headers
+        h["Content-Type"] = "application/json;charset=UTF-8"
+        let r = Net.request(url, method: "POST", headers: h,
+                            body: body.data(using: .utf8), timeout: timeout)
+        guard let obj = try? JSONSerialization.jsonObject(with: r.data) as? [String: Any] else { return nil }
+        return obj
+    }
+
+    /// 内置源专用短超时原始请求（避免某个域名不通时拖垮整体）
+    private static func rawText(_ url: String, method: String = "GET", body: String? = nil,
+                                headers: [String: String] = [:], timeout: Double = 6) -> String? {
+        var h = headers
+        if method == "POST" { h["Content-Type"] = "application/json;charset=UTF-8" }
+        let r = Net.request(url, method: method, headers: h,
+                            body: body?.data(using: .utf8), timeout: timeout)
+        return r.ok ? r.body : nil
+    }
+
+    private static func rawBytes(_ url: String, headers: [String: String] = [:], timeout: Double = 6) -> Data? {
+        let r = Net.request(url, headers: headers, timeout: timeout)
+        return r.ok ? r.data : nil
+    }
+
+    /// zlib 解压（爱奇艺 .z 弹幕分片；失败时原样按 UTF-8 解析）
+    private static func inflate(_ data: Data) -> String {
+        if data.isEmpty { return "" }
+        let dstSize = max(4096, data.count * 8)
+        var dst = [UInt8](repeating: 0, count: dstSize)
+        let src = [UInt8](data)
+        let n = src.withUnsafeBufferPointer { srcBuf in
+            dst.withUnsafeMutableBufferPointer { dstBuf in
+                compression_decode_buffer(UnsafeMutableRawPointer(dstBuf.baseAddress!), dstBuf.count,
+                                          UnsafeRawPointer(srcBuf.baseAddress!), srcBuf.count,
+                                          nil, COMPRESSION_ZLIB)
+            }
+        }
+        if n > 0 {
+            return String(decoding: dst[0..<n], as: UTF8.self)
+        }
+        return String(data: data, encoding: .utf8) ?? ""
+    }
+
+    private static func md5(_ s: String) -> String {
+        let data = Array(s.utf8)
+        var digest = [UInt8](repeating: 0, count: Int(CC_MD5_DIGEST_LENGTH))
+        data.withUnsafeBytes { buf in
+            if let p = buf.baseAddress?.assumingMemoryBound(to: UInt8.self) {
+                _ = CC_MD5(p, CC_LONG(data.count), &digest)
+            }
+        }
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func parseJSON(_ text: String?) -> [String: Any]? {
+        guard let t = text, !t.isEmpty, let d = t.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: d) as? [String: Any])
+    }
+    private static func parseArr(_ text: String?) -> [[String: Any]]? {
+        guard let t = text, !t.isEmpty, let d = t.data(using: .utf8) else { return nil }
+        return (try? JSONSerialization.jsonObject(with: d) as? [[String: Any]])
+    }
+    private static func str(_ o: [String: Any], _ key: String) -> String {
+        if let v = o[key] {
+            if let s = v as? String { return s }
+            if let n = v as? NSNumber { return n.stringValue }
+        }
+        return ""
+    }
+    private static func parseP(_ p: String, _ text: String) -> BiliDanmaku.Item? {
+        let parts = p.components(separatedBy: ",")
+        guard parts.count >= 1, let timeSec = Double(parts[0]) else { return nil }
+        let mode = parts.count > 1 ? (Int(parts[1]) ?? 1) : 1
+        let rgb = parts.count > 2 ? (Int(parts[2]) ?? 0xFFFFFF) : 0xFFFFFF
+        let size = parts.count > 3 ? (Int(parts[3]) ?? 25) : 25
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty { return nil }
+        return BiliDanmaku.Item(timeMs: Int64(timeSec * 1000), mode: mode,
+                                color: (0xFF000000 | (rgb & 0xFFFFFF)),
+                                fontSize: size, text: trimmed)
+    }
+    private static func stripEm(_ s: String) -> String {
+        s.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    // MARK: - 自建源（弹弹play / 御坂）
+
+    private static func searchCustom(_ source: Source, keyword: String) -> [SearchHit] {
+        guard let root = getJSON("\(source.url)/search/anime?keyword=\(enc(keyword))"),
+              let arr = root["animes"] as? [[String: Any]] else { return [] }
+        var out: [SearchHit] = []
+        for o in arr {
+            let id = str(o, "animeId"), title = str(o, "animeTitle")
+            if id.isEmpty || title.isEmpty { continue }
+            let type = str(o, "typeDescription")
+            let year = (o["year"] as? NSNumber)?.intValue ?? 0
+            let epCount = (o["episodeCount"] as? NSNumber)?.intValue ?? 0
+            var bits = [source.name]
+            if !type.isEmpty { bits.append(type) }
+            if epCount > 0 { bits.append("\(epCount) 集") }
+            if year > 0 { bits.append("\(year)") }
+            out.append(SearchHit(sourceId: source.id, sourceName: source.name, animeId: id,
+                                 title: title, subtitle: bits.joined(separator: " · "), kind: "custom"))
+        }
+        return out
+    }
+
+    private static func episodesCustom(_ source: Source, hit: SearchHit) -> [EpisodeHit] {
+        guard let root = getJSON("\(source.url)/search/episodes?anime=\(enc(hit.title))"),
+              let arr = root["animes"] as? [[String: Any]] else { return [] }
+        var best: [String: Any]? = nil
+        for o in arr {
+            if str(o, "animeTitle") == hit.title { best = o; break }
+            if best == nil, o["episodes"] != nil { best = o }
+        }
+        guard let eps = best?["episodes"] as? [[String: Any]] else { return [] }
+        var out: [EpisodeHit] = []
+        for o in eps {
+            let id = str(o, "episodeId")
+            if id.isEmpty { continue }
+            let idx = (o["episodeIndex"] as? NSNumber)?.intValue ?? (out.count + 1)
+            let title = str(o, "episodeTitle").isEmpty ? "第\(idx)集" : str(o, "episodeTitle")
+            out.append(EpisodeHit(episodeId: id, title: title, index: idx))
+        }
+        return out
+    }
+
+    private static func fetchCustomComments(_ source: Source, episodeId: String) -> [BiliDanmaku.Item] {
+        guard let root = getJSON("\(source.url)/comment/\(episodeId)?format=json"),
+              let arr = root["comments"] as? [[String: Any]] else { return [] }
+        var out: [BiliDanmaku.Item] = []
+        for o in arr {
+            let p = str(o, "p"), m = str(o, "m")
+            guard let item = parseP(p, m) else { continue }
+            out.append(item)
+        }
+        out.sort { $0.timeMs < $1.timeMs }
+        return out
+    }
+
+    // MARK: - B站登录搜索（朋友端零配置兜底）
+
+    private static func searchBili(_ keyword: String) -> [SearchHit] {
+        let cookie = BiliLogin.cookie
+        let ref = "https://search.bilibili.com/"
+        var hits: [SearchHit] = []
+        // 1) 投稿视频
+        if let vRoot = getJSON("https://api.bilibili.com/x/web-interface/search/type?search_type=video&page=1&keyword=\(enc(keyword))",
+                               cookie: cookie, referer: ref),
+           (vRoot["code"] as? NSNumber)?.intValue == 0,
+           let arr = (vRoot["data"] as? [String: Any])?["result"] as? [[String: Any]] {
+            for o in arr {
+                let bv = str(o, "bvid"), cid = str(o, "cid")
+                if bv.isEmpty || cid.isEmpty { continue }
+                let title = stripEm(str(o, "title"))
+                let author = str(o, "author")
+                let dm = (o["video_review"] as? NSNumber)?.intValue ?? 0
+                var sub = "B站搜索 · UP投稿"
+                if !author.isEmpty { sub += " · \(author)" }
+                if dm > 0 { sub += " · \(dm) 弹幕" }
+                hits.append(SearchHit(sourceId: "bili", sourceName: "B站搜索", animeId: cid,
+                                      title: title, subtitle: sub, kind: "bili_video"))
+                if hits.count >= 12 { break }
+            }
+        }
+        // 2) 番剧 / 电影
+        for st in ["media_bangumi", "media_ft"] {
+            guard let root = getJSON("https://api.bilibili.com/x/web-interface/search/type?search_type=\(st)&page=1&keyword=\(enc(keyword))",
+                                     cookie: cookie, referer: ref),
+                  (root["code"] as? NSNumber)?.intValue == 0,
+                  let arr = (root["data"] as? [String: Any])?["result"] as? [[String: Any]] else { continue }
+            for o in arr {
+                let sid = str(o, "season_id")
+                if sid.isEmpty { continue }
+                let title = stripEm(str(o, "title"))
+                let sub = "B站搜索 · \(st == "media_ft" ? "影视" : "番剧")"
+                hits.append(SearchHit(sourceId: "bili", sourceName: "B站搜索", animeId: sid,
+                                      title: title, subtitle: sub, kind: "bili_season"))
+                if hits.count >= 20 { break }
+            }
+        }
+        return hits
+    }
+
+    private static func episodesBili(_ hit: SearchHit) -> [EpisodeHit] {
+        if hit.kind == "bili_video" { return [EpisodeHit(episodeId: hit.animeId, title: "正片", index: 1)] }
+        guard let root = getJSON("https://api.bilibili.com/pgc/view/web/season?season_id=\(hit.animeId)",
+                                 cookie: BiliLogin.cookie, referer: "https://www.bilibili.com/"),
+              let arr = (root["result"] as? [String: Any])?["episodes"] as? [[String: Any]] else { return [] }
+        var out: [EpisodeHit] = []
+        for o in arr {
+            let cid = str(o, "cid")
+            if cid.isEmpty { continue }
+            let title = str(o, "title").isEmpty ? "第\(out.count + 1)集" : str(o, "title")
+            out.append(EpisodeHit(episodeId: cid, title: title, index: out.count + 1))
+        }
+        return out
+    }
+
+    // MARK: - 内置兜底源分发
+
+    private static func searchBuiltin(_ source: Source, keyword: String) -> [SearchHit] {
+        switch source.id {
+        case "iqiyi": return searchIqiyi(keyword)
+        case "tencent": return searchTencent(keyword)
+        case "renren": return searchRenren(keyword)
+        default: return []
+        }
+    }
+    private static func episodesBuiltin(_ source: Source, hit: SearchHit) -> [EpisodeHit] {
+        switch source.id {
+        case "iqiyi": return episodesIqiyi(hit)
+        case "tencent": return episodesTencent(hit)
+        case "renren": return episodesRenren(hit)
+        default: return []
+        }
+    }
+    private static func commentsBuiltin(_ source: Source, ep: EpisodeHit) -> [BiliDanmaku.Item] {
+        switch source.id {
+        case "iqiyi": return commentsIqiyi(ep.episodeId)
+        case "tencent": return commentsTencent(ep.episodeId)
+        case "renren": return commentsRenren(ep.episodeId)
+        default: return []
+        }
+    }
+
+    // MARK: - 爱奇艺
+
+    private static func searchIqiyi(_ keyword: String) -> [SearchHit] {
+        guard let root = parseJSON(rawText("https://search.video.iqiyi.com/o?if=html5&key=\(enc(keyword))&pageNum=1&pageSize=10",
+                                           headers: ["User-Agent": chromeUA])),
+              let docs = (root["data"] as? [String: Any])?["docinfos"] as? [[String: Any]] else { return [] }
+        var out: [SearchHit] = []
+        for el in docs {
+            guard let doc = el["albumDocInfo"] as? [String: Any] else { continue }
+            let id = str(doc, "albumId"), title = str(doc, "albumTitle")
+            if id.isEmpty || title.isEmpty { continue }
+            out.append(SearchHit(sourceId: "iqiyi", sourceName: "爱奇艺", animeId: id,
+                                 title: title, subtitle: "爱奇艺 · 影视", kind: "iqiyi"))
+        }
+        return out
+    }
+
+    private static func episodesIqiyi(_ hit: SearchHit) -> [EpisodeHit] {
+        guard let root = parseJSON(rawText("https://pcw-api.iqiyi.com/albums/album/avlistinfo?aid=\(enc(hit.animeId))&page=1&size=100",
+                                           headers: ["User-Agent": chromeUA])),
+              let eps = (root["data"] as? [String: Any])?["epsodelist"] as? [[String: Any]] else { return [] }
+        var out: [EpisodeHit] = []
+        for o in eps {
+            let tvid = str(o, "tvId")
+            if tvid.isEmpty { continue }
+            let idx = out.count + 1
+            let title = str(o, "title").isEmpty ? "第\(idx)集" : str(o, "title")
+            out.append(EpisodeHit(episodeId: tvid, title: title, index: idx))
+        }
+        return out
+    }
+
+    private static func commentsIqiyi(_ tvid: String) -> [BiliDanmaku.Item] {
+        guard tvid.count >= 4 else { return [] }
+        let a = String(tvid.dropLast(2).suffix(2)), b = String(tvid.suffix(2))
+        let headers = ["User-Agent": chromeUA, "Referer": "https://www.iqiyi.com/"]
+        var out: [BiliDanmaku.Item] = []
+        // 每个 _300_{page}.z 约 5 分钟，最多拉 45 片（约 3.75 小时），空片即停
+        for page in 1...45 {
+            guard let bytes = rawBytes("https://cmts.iqiyi.com/bullet/\(a)/\(b)/\(tvid)_300_\(page).z", headers: headers) else { break }
+            let xml = inflate(bytes)
+            if !xml.contains("<bulletInfo>") { break }
+            out.append(contentsOf: parseIqiyiXml(xml))
+        }
+        out.sort { $0.timeMs < $1.timeMs }
+        return out
+    }
+
+    private static func parseIqiyiXml(_ xml: String) -> [BiliDanmaku.Item] {
+        var out: [BiliDanmaku.Item] = []
+        let blockRe = try? NSRegularExpression(pattern: "<bulletInfo>([\\s\\S]*?)</bulletInfo>")
+        let ns = xml as NSString
+        let matches = blockRe?.matches(in: xml, range: NSRange(location: 0, length: ns.length)) ?? []
+        func tag(_ s: String, _ name: String) -> String {
+            guard let re = try? NSRegularExpression(pattern: "<\(name)>([\\s\\S]*?)</\(name)>") else { return "" }
+            let sn = s as NSString
+            guard let m = re.firstMatch(in: s, range: NSRange(location: 0, length: sn.length)), m.numberOfRanges >= 2 else { return "" }
+            return sn.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                .replacingOccurrences(of: "&amp;", with: "&")
+                .replacingOccurrences(of: "&lt;", with: "<")
+                .replacingOccurrences(of: "&gt;", with: ">")
+                .replacingOccurrences(of: "&quot;", with: "\"")
+                .replacingOccurrences(of: "&apos;", with: "'")
+        }
+        for m in matches {
+            guard m.numberOfRanges >= 2 else { continue }
+            let s = ns.substring(with: m.range(at: 1))
+            let content = tag(s, "content")
+            guard let showTime = Double(tag(s, "showTime")), !content.isEmpty else { continue }
+            let rgb = Int(tag(s, "color"), radix: 16) ?? 0xFFFFFF
+            out.append(BiliDanmaku.Item(timeMs: Int64(showTime * 1000), mode: 1,
+                                        color: (0xFF000000 | (rgb & 0xFFFFFF)), fontSize: 25, text: content))
+        }
+        return out
+    }
+
+    // MARK: - 腾讯视频
+
+    private static func tencentHeaders() -> [String: String] {
+        ["User-Agent": chromeUA, "Origin": "https://v.qq.com", "Referer": "https://v.qq.com/"]
+    }
+
+    private static func searchTencent(_ keyword: String) -> [SearchHit] {
+        let body = "{\"version\":\"25071701\",\"clientType\":1,\"filterValue\":\"\",\"uuid\":\"0379274D-05A0-4EB6-A89C-878C9A460426\",\"query\":\"\(jsonEscape(keyword))\",\"retry\":0,\"pagenum\":0,\"isPrefetch\":true,\"pagesize\":30,\"queryFrom\":0,\"searchDatakey\":\"\",\"transInfo\":\"\",\"isneedQc\":true,\"preQid\":\"\",\"adClientInfo\":\"\",\"extraInfo\":{\"multi_terminal_pc\":\"1\",\"themeType\":\"1\",\"sugRelatedIds\":\"{}\",\"appVersion\":\"\"}}"
+        guard let root = postJSON("https://pbaccess.video.qq.com/trpc.videosearch.mobile_search.MultiTerminalSearch/MbSearch?vplatform=2",
+                                  body: body, headers: tencentHeaders()),
+              let data = root["data"] as? [String: Any] else { return [] }
+        var items = (data["normalList"] as? [String: Any])?["itemList"] as? [[String: Any]]
+        if let boxes = data["areaBoxList"] as? [[String: Any]] {
+            for box in boxes where str(box, "boxId") == "MainNeed" {
+                items = box["itemList"] as? [[String: Any]]
+                break
+            }
+        }
+        guard let list = items else { return [] }
+        var out: [SearchHit] = []
+        for o in list {
+            guard let vi = o["videoInfo"] as? [String: Any], let doc = o["doc"] as? [String: Any] else { continue }
+            let cid = str(doc, "id"), title = stripEm(str(vi, "title"))
+            if cid.isEmpty || title.isEmpty { continue }
+            // 只收腾讯自有版权（playSites 含 qq 或 episodeSites 非空）
+            let sites = vi["playSites"] as? [[String: Any]] ?? []
+            let hasQq = sites.contains { str($0, "enName") == "qq" }
+            let eps = vi["episodeSites"] as? [[String: Any]] ?? []
+            if !hasQq && eps.isEmpty { continue }
+            let typeName = str(vi, "typeName").isEmpty ? "腾讯视频" : str(vi, "typeName")
+            let year = str(vi, "year")
+            var sub = "腾讯视频 · \(typeName)"
+            if !year.isEmpty && year != "0" { sub += " · \(year)" }
+            out.append(SearchHit(sourceId: "tencent", sourceName: "腾讯视频", animeId: cid,
+                                 title: title, subtitle: sub, kind: "tencent"))
+        }
+        return out
+    }
+
+    private static func episodesTencent(_ hit: SearchHit) -> [EpisodeHit] {
+        let body = "{\"has_cache\":1,\"pageParams\":{\"cid\":\"\(jsonEscape(hit.animeId))\",\"lid\":\"0\",\"vid\":\"\",\"req_from\":\"web_mobile\",\"page_type\":\"detail_operation\",\"page_id\":\"vsite_episode_list\",\"id_type\":\"1\",\"page_size\":\"100\",\"page_context\":\"\"}}"
+        guard let root = postJSON("https://pbaccess.video.qq.com/trpc.universal_backend_service.page_server_rpc.PageServer/GetPageData?video_appid=3000010&vversion_name=8.2.96&vversion_platform=2",
+                                  body: body, headers: tencentHeaders()),
+              let mld = (root["data"] as? [String: Any])?["module_list_datas"] as? [[String: Any]],
+              let first = mld.first,
+              let md = first["module_datas"] as? [[String: Any]],
+              let mdFirst = md.first,
+              let datas = (mdFirst["item_data_lists"] as? [String: Any])?["item_datas"] as? [[String: Any]] else { return [] }
+        var out: [EpisodeHit] = []
+        var seen = Set<String>()
+        for el in datas {
+            guard let p = el["item_params"] as? [String: Any] else { continue }
+            let vid = str(p, "vid")
+            if vid.isEmpty || seen.contains(vid) { continue }
+            seen.insert(vid)
+            if str(p, "is_trailer") == "1" { continue }
+            let idx = out.count + 1
+            let title = str(p, "play_title").isEmpty ? "第\(idx)集" : str(p, "play_title")
+            out.append(EpisodeHit(episodeId: vid, title: title, index: idx))
+        }
+        return out
+    }
+
+    private static func commentsTencent(_ vid: String) -> [BiliDanmaku.Item] {
+        let h = tencentHeaders()
+        guard let base = parseJSON(rawText("https://dm.video.qq.com/barrage/base/\(vid)", headers: h)),
+              let idx = base["segment_index"] as? [String: Any] else { return [] }
+        var names: [String] = []
+        for (_, v) in idx {
+            if let o = v as? [String: Any] {
+                let n = str(o, "segment_name")
+                if !n.isEmpty { names.append(n) }
+            }
+        }
+        if names.isEmpty { return [] }
+        // 每个分片 30 秒，最多拉 120 片（约 60 分钟），并发 4 路
+        var out: [BiliDanmaku.Item] = []
+        let group = DispatchGroup()
+        let lock = NSLock()
+        let queue = DispatchQueue.global(qos: .utility)
+        for seg in names.prefix(120) {
+            group.enter()
+            queue.async {
+                defer { group.leave() }
+                guard let root = parseJSON(rawText("https://dm.video.qq.com/barrage/segment/\(vid)/\(seg)", headers: h)),
+                      let list = root["barrage_list"] as? [[String: Any]] else { return }
+                var items: [BiliDanmaku.Item] = []
+                for o in list {
+                    let text = str(o, "content")
+                    guard let timeSec = Double(str(o, "time_offset")), !text.isEmpty else { continue }
+                    let style = parseJSON(str(o, "content_style"))
+                    var colorHex = style.flatMap { str($0, "color") } ?? ""
+                    if colorHex.isEmpty, let st = style, let grad = st["gradient_colors"] as? [String], let first = grad.first {
+                        colorHex = first
+                    }
+                    let rgb = Int(colorHex.replacingOccurrences(of: "#", with: ""), radix: 16) ?? 0xFFFFFF
+                    items.append(BiliDanmaku.Item(timeMs: Int64(timeSec / 1000), mode: 1,
+                                                  color: (0xFF000000 | (rgb & 0xFFFFFF)), fontSize: 25,
+                                                  text: text.trimmingCharacters(in: .whitespacesAndNewlines)))
+                }
+                lock.lock(); out.append(contentsOf: items); lock.unlock()
+            }
+        }
+        _ = group.wait(timeout: .now() + 10)
+        out.sort { $0.timeMs < $1.timeMs }
+        return out
+    }
+
+    // MARK: - 人人
+
+    private static func rrHeaders(_ path: String, _ params: [String: String], _ ts: Int64) -> [String: String] {
+        let kv = params.keys.sorted().map { "\($0)\(params[$0] ?? "")" }.joined()
+        let sign = md5("\(path)t\(ts)\(kv)\(rrSalt)")
+        return [
+            "User-Agent": "okhttp/3.12.13",
+            "clientVersion": "1.2.2",
+            "p": "Android",
+            "deviceid": "tWEtIN7JG2DTDkBBigvj6A%3D%3D",
+            "token": "",
+            "aliid": "aYN4D0XfSREDAJaw3UAjG33K",
+            "umid": "",
+            "clienttype": "android_qwtv_RRSP",
+            "pkt": "rrmj",
+            "t": String(ts),
+            "sign": sign,
+            "isAgree": "1",
+            "et": "2"
+        ]
+    }
+
+    private static func rrQuery(_ params: [String: String]) -> String {
+        params.map { "\(enc($0.key))=\(enc($0.value))" }.joined(separator: "&")
+    }
+
+    private static func searchRenren(_ keyword: String) -> [SearchHit] {
+        let params = ["searchWord": keyword, "num": "30", "searchNext": "", "well": "match"]
+        let ts = Int64(Date().timeIntervalSince1970 * 1000)
+        let path = "/qwtv/search"
+        guard let root = parseJSON(rawText("https://api.gorafie.com\(path)?\(rrQuery(params))",
+                                           headers: rrHeaders(path, params, ts))),
+              let arr = root["data"] as? [[String: Any]] else { return [] }
+        var out: [SearchHit] = []
+        for o in arr {
+            let id = str(o, "id"), title = str(o, "title")
+            if id.isEmpty || title.isEmpty { continue }
+            let classify = str(o, "classify").isEmpty ? "人人" : str(o, "classify")
+            let year = str(o, "year")
+            var sub = "人人 · \(classify)"
+            if !year.isEmpty { sub += " · \(year)" }
+            out.append(SearchHit(sourceId: "renren", sourceName: "人人", animeId: id,
+                                 title: title, subtitle: sub, kind: "renren"))
+        }
+        return out
+    }
+
+    private static func episodesRenren(_ hit: SearchHit) -> [EpisodeHit] {
+        let params = ["isAgeLimit": "false", "seriesId": hit.animeId, "episodeId": "",
+                      "clarity": "HD", "caption": "0", "hevcOpen": "1"]
+        let ts = Int64(Date().timeIntervalSince1970 * 1000)
+        let path = "/qwtv/drama/details"
+        guard let root = parseJSON(rawText("https://api.gorafie.com\(path)?\(rrQuery(params))",
+                                           headers: rrHeaders(path, params, ts))),
+              let eps = (root["data"] as? [String: Any])?["episodeList"] as? [[String: Any]] else { return [] }
+        var out: [EpisodeHit] = []
+        for o in eps {
+            let sid = str(o, "sid")
+            if sid.isEmpty { continue }
+            let idx = out.count + 1
+            let epNo = str(o, "episodeNo").isEmpty ? "\(idx)" : str(o, "episodeNo")
+            let title = str(o, "title").isEmpty ? "第\(epNo)集" : str(o, "title")
+            out.append(EpisodeHit(episodeId: sid, title: title, index: idx))
+        }
+        return out
+    }
+
+    private static func commentsRenren(_ sid: String) -> [BiliDanmaku.Item] {
+        let ts = Int64(Date().timeIntervalSince1970 * 1000)
+        let path = "/v1/produce/danmu/EPISODE/\(sid)"
+        var h = rrHeaders(path, [:], ts)
+        // 弹幕正文 sign 只含 path + t + salt，不含参数
+        h["sign"] = md5("\(path)t\(ts)\(rrSalt)")
+        guard let arr = parseArr(rawText("https://static-dm.qwdjapp.com\(path)", headers: h)) else { return [] }
+        var out: [BiliDanmaku.Item] = []
+        for o in arr {
+            let text = str(o, "d"), p = str(o, "p")
+            if p.isEmpty { continue }
+            let parts = p.components(separatedBy: ",")
+            let normP = [parts.first ?? "", "1", parts.count > 3 ? parts[3] : "16777215",
+                         parts.count > 2 ? parts[2] : "25"].joined(separator: ",")
+            if let item = parseP(normP, text) { out.append(item) }
+        }
+        out.sort { $0.timeMs < $1.timeMs }
+        return out
+    }
+
+    // MARK: - 自动匹配 + 两级择优
+
+    /// 自动匹配当前夸克片源的弹幕（两级择优）
+    static func autoMatch(title: String, pagePart: String, pageIndex: Int, durationSec: Int) -> AutoResult? {
+        let keyTitle = title.isEmpty ? pagePart : title
+        let keyword = cleanKeyword(keyTitle.count >= 2 ? keyTitle : pagePart)
+        if keyword.count < 2 { return nil }
+        let epNo = extractEpisodeNo(pagePart) ?? extractEpisodeNo(keyTitle) ?? pageIndex
+        let sources = enabledSources()
+        if sources.isEmpty { return nil }
+
+        // 1) 命中缓存的手动/上次匹配 → 直接按缓存的 episodeId 拉弹幕，零搜索
+        if let cached = LocalStore.shared.danmakuMatchState(title: title, page: pageIndex, pagePart: pagePart),
+           let src = sources.first(where: { $0.id == cached.sourceId }) {
+            let kind = src.isBili ? "bili_video" : (src.isBuiltin ? src.id : "custom")
+            let hit = SearchHit(sourceId: src.id, sourceName: src.name, animeId: cached.animeId,
+                                title: cached.animeTitle, subtitle: "", kind: kind)
+            let items = applyOffset(comments(src, hit, EpisodeHit(episodeId: cached.episodeId, title: cached.episodeTitle)),
+                                    offsetSec: cached.offsetSec)
+            if !items.isEmpty {
+                return AutoResult(items: items, state: cached, sourceName: "\(src.name) · \(cached.episodeTitle)")
+            }
+        }
+
+        // 2) 第一级：B站 + 自建源，择优
+        var t1: [AutoResult] = []
+        for src in sources where !src.isBuiltin {
+            if let r = matchOne(src, keyword: keyword, epNo: epNo, durationSec: durationSec) { t1.append(r) }
+        }
+        if !t1.isEmpty {
+            let bili = t1.first { $0.state.sourceId == "bili" }
+            let bestOther = t1.filter { $0.state.sourceId != "bili" }.max { $0.items.count < $1.items.count }
+            if let b = bili, let o = bestOther {
+                return b.items.count >= o.items.count ? b : o
+            }
+            return bili ?? bestOther
+        }
+
+        // 3) 第二级：内置兜底源并发跑，相似度优先、接近时比条数
+        let tier2 = sources.filter { $0.isBuiltin }
+        if tier2.isEmpty { return nil }
+        var t2: [AutoResult] = []
+        let group = DispatchGroup()
+        let lock = NSLock()
+        let queue = DispatchQueue.global(qos: .utility)
+        for src in tier2 {
+            group.enter()
+            queue.async {
+                defer { group.leave() }
+                if let r = matchOne(src, keyword: keyword, epNo: epNo, durationSec: durationSec) {
+                    lock.lock(); t2.append(r); lock.unlock()
+                }
+            }
+        }
+        _ = group.wait(timeout: .now() + 12)
+        if t2.isEmpty { return nil }
+        // 相似度优先（差 ≥ 0.1 选更像），接近时才比条数；显式遍历避免 max(by:) 语义陷阱
+        var best = t2[0]
+        for c in t2.dropFirst() {
+            if c.sim - best.sim >= 0.1 {
+                best = c
+            } else if best.sim - c.sim < 0.1 && c.items.count > best.items.count {
+                best = c
+            }
+        }
+        return best
+    }
+
+    /// 单个源走完整三段式 + 相似度/集号/时长校验
+    private static func matchOne(_ src: Source, keyword: String, epNo: Int, durationSec: Int) -> AutoResult? {
+        let hits = search(src, keyword: keyword)
+        if hits.isEmpty { return nil }
+        guard let bestHit = hits.max(by: { similarity(keyword, $0.title) < similarity(keyword, $1.title) }) else { return nil }
+        let sim = similarity(keyword, bestHit.title)
+        if sim < 0.32 { return nil }
+        let eps = episodes(src, hit: bestHit)
+        if eps.isEmpty { return nil }
+        // 集号对齐：优先按提取到的集号，其次按 index，最后回退第一集（仅单集时）
+        guard let ep = eps.first(where: { $0.index == epNo })
+                ?? eps.first(where: { extractEpisodeNo($0.title) == epNo })
+                ?? (eps.count == 1 ? eps[0] : nil) else { return nil }
+        let items = comments(src, hit: bestHit, ep: ep)
+        if items.isEmpty { return nil }
+        // 时长校验：弹幕时间明显超出本集时长太多，判为配错
+        if durationSec > 60 {
+            let maxDmSec = items.map { $0.timeMs }.max() ?? 0
+            if Int64(maxDmSec) > Int64(durationSec) * 1000 * 3 / 2 + 120_000 { return nil }
+        }
+        let st = LocalStore.DanmakuMatchState(sourceId: src.id, animeId: bestHit.animeId,
+                                              animeTitle: bestHit.title, episodeId: ep.episodeId,
+                                              episodeTitle: ep.title, offsetSec: 0)
+        return AutoResult(items: items, state: st, sourceName: "\(src.name) · \(ep.title)", sim: sim)
+    }
+
+    // MARK: - 工具
+
+    private static let noiseTokens = [
+        "1080p", "720p", "2160p", "4k", "WEB-DL", "WEBRip", "BluRay", "BDRip", "H.264", "H.265",
+        "x264", "x265", "HEVC", "AVC", "AAC", "FLAC", "DTS", "10bit", "8bit", "HDR", "DV",
+        "CHS", "CHT", "GB", "BIG5", "国配", "中字", "双语", "无水印", "高清", "超清", "全集"
+    ]
+
+    /// 清洗文件名，提取用于搜索的片名（不含扩展名、分辨率、字幕组、集号）
+    static func cleanKeyword(_ raw: String) -> String {
+        var s = (raw as NSString).lastPathComponent
+        s = s.replacingOccurrences(of: "\\.[A-Za-z0-9]{2,4}$", with: "", options: .regularExpression)
+        s = s.replacingOccurrences(of: "\\[[^\\]]*\\]", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?i)[Ss]\\d{1,2}[Ee]\\d{1,3}", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "第\\s*\\d+\\s*[集话回期]", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?i)\\bEP?\\s*\\d{1,3}\\b", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?i)[._\\-\\s]\\d{1,3}[._\\-\\s]*(?=\\.[A-Za-z0-9]{2,4}|$)", with: " ", options: .regularExpression)
+        for t in noiseTokens {
+            s = s.replacingOccurrences(of: "(?i)(?<![A-Za-z0-9])\(NSRegularExpression.escapedPattern(for: t))(?![A-Za-z0-9])",
+                                       with: " ", options: .regularExpression)
+        }
+        return s.replacingOccurrences(of: "[._]+", with: " ", options: .regularExpression)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 提取集号（1-based）
+    static func extractEpisodeNo(_ raw: String) -> Int? {
+        let s = (raw as NSString).lastPathComponent
+        func firstGroup(_ pattern: String) -> Int? {
+            guard let m = regexFirst(pattern, s), let n = Int(m[1]) else { return nil }
+            return n
+        }
+        return firstGroup("(?i)[Ss]\\d{1,2}[Ee](\\d{1,3})")
+            ?? firstGroup("第\\s*(\\d+)\\s*[集话回期]")
+            ?? firstGroup("(?i)\\bEP?\\s*(\\d{1,3})\\b")
+            ?? firstGroup("[._\\-\\s](\\d{2,3})[._\\-\\s]*(?:\\.[A-Za-z0-9]{2,4}|$)")
+    }
+
+    private static func regexFirst(_ pattern: String, _ text: String) -> [String]? {
+        guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+        let ns = text as NSString
+        guard let m = re.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) else { return nil }
+        return (0..<m.numberOfRanges).map { ns.substring(with: m.range(at: $0)) }
+    }
+
+    /// 时间偏移（秒）应用到弹幕
+    static func applyOffset(_ items: [BiliDanmaku.Item], offsetSec: Int) -> [BiliDanmaku.Item] {
+        if offsetSec == 0 { return items }
+        let delta = Int64(offsetSec) * 1000
+        return items.map { BiliDanmaku.Item(timeMs: max(0, $0.timeMs + delta), mode: $0.mode,
+                                            color: $0.color, fontSize: $0.fontSize, text: $0.text) }
+    }
+
+    /// 标题相似度（0~1）
+    static func similarity(_ a: String, _ b: String) -> Double {
+        let na = norm(a), nb = norm(b)
+        if na.isEmpty || nb.isEmpty { return 0 }
+        if na == nb { return 1 }
+        if na.contains(nb) || nb.contains(na) { return 0.85 }
+        let ga = bigrams(na), gb = bigrams(nb)
+        if ga.isEmpty || gb.isEmpty { return 0 }
+        return 2.0 * Double(ga.filter { gb.contains($0) }.count) / Double(ga.count + gb.count)
+    }
+
+    private static func norm(_ s: String) -> String {
+        var out = s.lowercased()
+            .replacingOccurrences(of: "[\\s，。·・\\-_()（）\\[\\]【】《》]+", with: "", options: .regularExpression)
+        out = out.replacingOccurrences(of: "(第\\d+集|全集|正片|预告|花絮)", with: "", options: .regularExpression)
+        return out
+    }
+
+    private static func bigrams(_ s: String) -> Set<String> {
+        let chars = Array(s)
+        if chars.count < 2 { return [s] }
+        var out = Set<String>()
+        for i in 0..<(chars.count - 1) { out.insert(String(chars[i...i+1])) }
+        return out
+    }
+}

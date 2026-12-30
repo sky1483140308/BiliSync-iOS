@@ -265,6 +265,46 @@ enum QuarkParser {
         return FolderResult(files: files, page: page, hasMore: hasMore, total: total)
     }
 
+    /// 全盘搜索文件（夸克网页搜索接口，走账号 Cookie，跨所有目录按文件名搜）。
+    /// 实测参数：GET /1/clouddrive/file/search?pr=ucpro&fr=pc&q=<词>&_page=1&_size=50&_fetch_total=1&_sort=...&_is_hl=1
+    /// 注意搜索词参数名是 q（query/keyword 会被忽略而返回全盘列表）；category 为数字 1=视频/4=其他/0=目录。
+    static func search(_ cookie: String, query: String, page: Int = 1, size: Int = 50) throws -> FolderResult {
+        let ck = cleanCookie(cookie)
+        if ck.isEmpty { throw NSError(domain: "Quark", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先填写夸克网盘 Cookie"]) }
+        if !hasLoginFields(ck) {
+            throw NSError(domain: "Quark", code: 2, userInfo: [NSLocalizedDescriptionKey: "Cookie 缺少登录态字段 __pus / __puus：请从 pan.quark.cn 的请求头完整复制 Cookie 值"])
+        }
+        let kw = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        if kw.isEmpty { return FolderResult(files: [], page: 1, hasMore: false, total: 0) }
+        let q = kw.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? kw
+        let url = "\(base)/search?pr=ucpro&fr=pc&q=\(q)&_page=\(page)&_size=\(size)&_fetch_total=1&_sort=file_type:asc,updated_at:desc&_is_hl=1"
+        let r = Net.request(url, headers: baseHeaders(ck))
+        guard let json = try? JSONSerialization.jsonObject(with: r.data) as? [String: Any] else {
+            throw NSError(domain: "Quark", code: 3, userInfo: [NSLocalizedDescriptionKey: "夸克接口 HTTP \(r.code)：\(r.body.prefix(160))"])
+        }
+        try ensureOk(json, "搜索", httpCode: r.code, body: r.body)
+        let data = json["data"] as? [String: Any]
+        let arr = data?["list"] as? [[String: Any]] ?? []
+        var files: [QuarkFile] = []
+        for o in arr {
+            guard let fid = o["fid"] as? String, let name = o["file_name"] as? String else { continue }
+            let isDir = (o["dir"] as? Bool) ?? false
+            let sizeB = (o["size"] as? NSNumber)?.int64Value ?? 0
+            // 列目录 category 是字符串（"video"），搜索接口是数字（1=视频，4=其他，0=目录）
+            let catNum = o["category"] as? NSNumber
+            let cat: String = {
+                if let s = o["category"] as? String { return s }
+                if let n = catNum { return n.intValue == 1 ? "video" : String(n.intValue) }
+                return ""
+            }()
+            let token = o["share_fid_token"] as? String ?? ""
+            files.append(QuarkFile(fid: fid, name: name, size: sizeB, isDir: isDir, category: cat, shareFidToken: token))
+        }
+        let total = (json["metadata"] as? [String: Any])?["_total"] as? Int ?? -1
+        let hasMore = total >= 0 ? page * size < total : files.count >= size
+        return FolderResult(files: files, page: page, hasMore: hasMore, total: total)
+    }
+
     /// 自动翻完所有页再返回（夸克目录常混大量 .nfo/.json 刮削文件，
     /// 只取第一页 50 条会被这类文件占满 → 视频一个都看不到，例如「孟菲斯美女号」「穿越极致美洲」）。
     static func listAllFolder(_ cookie: String, pdirFid: String = "0",

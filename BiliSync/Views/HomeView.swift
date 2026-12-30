@@ -16,6 +16,9 @@ struct HomeView: View {
     @State private var showOwnerExitConfirm = false
     @State private var showFeedback = false
     @State private var showUpdate = false
+    @State private var showDanmakuSources = false
+    @State private var showBlockWords = false
+    @State private var showConvertPicker = false
     @State private var updateBadge = FeedbackHelper.badgeText()
     @State private var requirePin = LocalStore.shared.requirePin
     @State private var sourcesChip = 0  // 0=视频链接 1=播放历史
@@ -67,6 +70,9 @@ struct HomeView: View {
         .sheet(isPresented: $showInviteLink) { InviteLinkSheet() }
         .sheet(isPresented: $showFeedback) { FeedbackSheet() }
         .sheet(isPresented: $showUpdate) { UpdateSheet() }
+        .sheet(isPresented: $showDanmakuSources) { DanmakuSourcesSheet() }
+        .sheet(isPresented: $showBlockWords) { DanmakuBlockWordsSheet() }
+        .sheet(isPresented: $showConvertPicker) { DanmakuConvertPicker() }
         .alert("解散房间？", isPresented: $showOwnerExitConfirm) {
             Button("取消", role: .cancel) {}
             Button("解散房间", role: .destructive) { doLeaveRoom() }
@@ -426,6 +432,19 @@ struct HomeView: View {
                         LocalStore.shared.setHwdecSoftOnly(state.hwdecSoftOnly)
                         state.toast(state.hwdecSoftOnly ? "已设为软解，下次打开视频生效" : "已设为硬解，下次打开视频生效")
                     }
+                }
+
+                // 弹幕
+                Text("弹幕").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
+                meCard {
+                    let blockWords = LocalStore.shared.danmakuBlockWords.trimmingCharacters(in: .whitespacesAndNewlines)
+                    let blockSummary = BiliDanmaku.parseBlockWords(blockWords).isEmpty ? "未设置" : "\(BiliDanmaku.parseBlockWords(blockWords).count) 个关键词"
+                    let convertLabel = ["不转换", "转简体", "转繁体"][min(2, max(0, LocalStore.shared.danmakuConvertMode))]
+                    SettingRow(title: "弹幕源", subtitle: "\(LocalStore.shared.enabledDanmakuSourceCount) 个弹幕源 · 夸克影视匹配弹幕") { showDanmakuSources = true }
+                    Divider().background(Theme.surface3).padding(.leading, 14)
+                    SettingRow(title: "屏蔽关键词", subtitle: blockSummary) { showBlockWords = true }
+                    Divider().background(Theme.surface3).padding(.leading, 14)
+                    SettingRow(title: "中文简繁转换", subtitle: "当前：\(convertLabel)") { showConvertPicker = true }
                 }
 
                 // 个人

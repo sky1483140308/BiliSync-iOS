@@ -1836,22 +1836,89 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                                   userAgent: res.httpUserAgent, softOnly: state.hwdecSoftOnly,
                                   isQuark: res.isQuark)
         // 切视频（含夸克/无弹幕片源）一律先清空上一部视频的弹幕，避免旧弹幕残留无法关闭
-        DanmakuStore.shared.items = []
-        if !res.isQuark {
+        DanmakuStore.shared.clear()
+        if res.isQuark {
+            // 夸克片源：按文件名自动匹配弹幕（两级择优：B站+自建 → 爱奇艺/腾讯/人人兜底）
+            autoMatchDanmaku(res)
+        } else {
             loadDanmaku(res)
         }
         // 起播即主动上报一次播放态，让房间全局状态从 paused@0 切到「播放中」，避免成员被拉停
         if autoPlay { client?.reportState(true) }
     }
 
+    /// B站片源：按 cid 拉弹幕，再做屏蔽词 + 繁简转换后处理
     func loadDanmaku(_ res: BiliResult) {
         guard res.cid > 0 else { return }
+        let identity = res.fileIdentity
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let items = BiliDanmaku.fetch(res.cid, cookie: self?.state.biliCookie ?? "")
+            let raw = BiliDanmaku.fetch(res.cid, cookie: self?.state.biliCookie ?? "")
+            let items = BiliDanmaku.postProcess(raw,
+                                                blockWords: LocalStore.shared.danmakuBlockWords,
+                                                convertMode: LocalStore.shared.danmakuConvertMode)
             let mapped = items.map { DanmakuCanvas.DItem(timeMs: $0.timeMs, mode: $0.mode, color: $0.color, fontSize: $0.fontSize, text: $0.text) }
             DispatchQueue.main.async {
-                if self?.state.result?.cid == res.cid {
+                if self?.state.result?.fileIdentity == identity {
                     DanmakuStore.shared.items = mapped
+                    DanmakuStore.shared.matchLabel = "B站弹幕"
+                }
+            }
+        }
+    }
+
+    /// 夸克片源：自动匹配弹幕并写入缓存；匹配结果同样过屏蔽词 + 繁简转换
+    func autoMatchDanmaku(_ res: BiliResult) {
+        let identity = res.fileIdentity
+        let title = res.title
+        let pagePart = res.currentP <= res.pages.count ? res.pages[res.currentP - 1].part : ""
+        let pageIndex = res.currentP
+        let durationSec = res.durationSec
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let r = DanmakuMatch.autoMatch(title: title, pagePart: pagePart,
+                                                 pageIndex: pageIndex, durationSec: durationSec) else {
+                DispatchQueue.main.async {
+                    if self?.state.result?.fileIdentity == identity {
+                        DanmakuStore.shared.matchLabel = "未匹配到弹幕"
+                    }
+                }
+                return
+            }
+            LocalStore.shared.setDanmakuMatchState(title: title, page: pageIndex, pagePart: pagePart, st: r.state)
+            let items = BiliDanmaku.postProcess(r.items,
+                                                blockWords: LocalStore.shared.danmakuBlockWords,
+                                                convertMode: LocalStore.shared.danmakuConvertMode)
+            let mapped = items.map { DanmakuCanvas.DItem(timeMs: $0.timeMs, mode: $0.mode, color: $0.color, fontSize: $0.fontSize, text: $0.text) }
+            DispatchQueue.main.async {
+                if self?.state.result?.fileIdentity == identity {
+                    DanmakuStore.shared.items = mapped
+                    DanmakuStore.shared.matchLabel = r.sourceName
+                }
+            }
+        }
+    }
+
+    /// 用户手动选定作品/分集后：记住匹配状态并立即装载该集弹幕
+    func applyManualDanmaku(source: DanmakuMatch.Source, hit: DanmakuMatch.SearchHit, ep: DanmakuMatch.EpisodeHit) {
+        guard let res = state.result else { return }
+        let identity = res.fileIdentity
+        let title = res.title
+        let pagePart = res.currentP <= res.pages.count ? res.pages[res.currentP - 1].part : ""
+        let pageIndex = res.currentP
+        let st = LocalStore.DanmakuMatchState(sourceId: source.id, animeId: hit.animeId,
+                                              animeTitle: hit.title, episodeId: ep.episodeId,
+                                              episodeTitle: ep.title, offsetSec: 0)
+        LocalStore.shared.setDanmakuMatchState(title: title, page: pageIndex, pagePart: pagePart, st: st)
+        DispatchQueue.global(qos: .utility).async {
+            let raw = DanmakuMatch.comments(source, hit: hit, ep: ep)
+            let items = BiliDanmaku.postProcess(raw,
+                                                blockWords: LocalStore.shared.danmakuBlockWords,
+                                                convertMode: LocalStore.shared.danmakuConvertMode)
+            let mapped = items.map { DanmakuCanvas.DItem(timeMs: $0.timeMs, mode: $0.mode, color: $0.color, fontSize: $0.fontSize, text: $0.text) }
+            DispatchQueue.main.async {
+                if self.state.result?.fileIdentity == identity {
+                    DanmakuStore.shared.items = mapped
+                    DanmakuStore.shared.matchLabel = "\(source.name) · \(ep.title)"
+                    state.toast("已匹配 \(items.count) 条弹幕 · \(source.name) · \(ep.title)")
                 }
             }
         }
@@ -1869,4 +1936,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 final class DanmakuStore: ObservableObject {
     static let shared = DanmakuStore()
     @Published var items: [DanmakuCanvas.DItem] = []
+    /// 当前弹幕来源标签（自动匹配 / 手动选集结果，供弹幕设置页展示）
+    @Published var matchLabel: String = ""
+    func clear() {
+        items = []
+        matchLabel = ""
+    }
 }

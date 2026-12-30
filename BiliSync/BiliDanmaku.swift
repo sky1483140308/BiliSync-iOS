@@ -18,6 +18,58 @@ enum BiliDanmaku {
 
     private static let ua = "Mozilla/5.0 (Linux; Android 13) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36"
 
+    // ==================== 弹幕后处理：屏蔽词 + 繁简转换 ====================
+
+    /// 按逗号/换行/分号拆分屏蔽关键词，忽略空白与大小写
+    static func parseBlockWords(_ raw: String) -> [String] {
+        raw.components(separatedBy: CharacterSet(charactersIn: ",，、;；\n\r"))
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() }
+            .filter { !$0.isEmpty }
+    }
+
+    /// 常用繁简字对（简→繁），只列有差异的字；iOS 无 ICU Transliterator 时的轻量实现
+    private static let simpToTrad: [Character: Character] = [
+        "这":"這","个":"個","为":"為","说":"說","时":"時","来":"來","会":"會","还":"還","没":"沒",
+        "着":"著","过":"過","们":"們","么":"麼","对":"對","与":"與","于":"於","从":"從","给":"給",
+        "让":"讓","进":"進","里":"裡","后":"後","长":"長","爱":"愛","觉":"覺","听":"聽","见":"見",
+        "读":"讀","写":"寫","话":"話","语":"語","词":"詞","剧":"劇","场":"場","电":"電","视":"視",
+        "网":"網","盘":"盤","书":"書","画":"畫","乐":"樂","声":"聲","开":"開","关":"關","门":"門",
+        "车":"車","国":"國","学":"學","师":"師","亲":"親","钱":"錢","买":"買","卖":"賣","贵":"貴",
+        "贱":"賤","红":"紅","蓝":"藍","绿":"綠","黄":"黃","颜":"顏","头":"頭","脸":"臉","脚":"腳",
+        "发":"發","齿":"齒","气":"氣","风":"風","云":"雲","树":"樹","叶":"葉","鸟":"鳥","鱼":"魚",
+        "猫":"貓","马":"馬","鸡":"雞","猪":"豬","龙":"龍","凤":"鳳","龟":"龜","虫":"蟲","万":"萬",
+        "亿":"億","几":"幾","谁":"誰","应":"應","该":"該","须":"須","确":"確","实":"實","赞":"贊",
+        "顶":"頂","帅":"帥","丑":"醜","咸":"鹹","热":"熱","凉":"涼","干":"乾","湿":"濕","净":"淨",
+        "脏":"髒","旧":"舊","儿":"兒","孙":"孫","爷":"爺","妈":"媽","婶":"嬸"
+    ]
+    private static let tradToSimp: [Character: Character] = simpToTrad.reduce(into: [Character: Character]()) { acc, kv in
+        acc[kv.value] = kv.key
+    }
+
+    /// 统一后处理：先按屏蔽词过滤，再按 convertMode 做繁简转换。
+    /// 0 不转换 / 1 转简体 / 2 转繁体。
+    static func postProcess(_ items: [Item], blockWords: String, convertMode: Int) -> [Item] {
+        let words = parseBlockWords(blockWords)
+        let table: [Character: Character]? = convertMode == 1 ? tradToSimp : (convertMode == 2 ? simpToTrad : nil)
+        if words.isEmpty && table == nil { return items }
+        var out: [Item] = []
+        out.reserveCapacity(items.count)
+        for it in items {
+            let lower = it.text.lowercased()
+            if words.contains(where: { lower.contains($0) }) { continue }
+            if let t = table {
+                let converted = String(it.text.map { t[$0] ?? $0 })
+                if converted != it.text {
+                    out.append(Item(timeMs: it.timeMs, mode: it.mode, color: it.color,
+                                    fontSize: it.fontSize, text: converted))
+                    continue
+                }
+            }
+            out.append(it)
+        }
+        return out
+    }
+
     static func fetch(_ cid: Int64, cookie: String = "") -> [Item] {
         var all: [Item] = []
         var prevRaw: Data? = nil

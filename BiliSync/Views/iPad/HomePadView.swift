@@ -22,6 +22,9 @@ struct HomePadView: View {
     @State private var showNickname = false
     @State private var showInviteLink = false
     @State private var showSettings = false
+    @State private var showDanmakuSources = false
+    @State private var showBlockWords = false
+    @State private var showConvertPicker = false
     @State private var showOwnerExitConfirm = false
     @State private var requirePin = LocalStore.shared.requirePin
     @State private var parsing = false
@@ -60,6 +63,9 @@ struct HomePadView: View {
         .sheet(isPresented: $showNickname) { NicknameSheet() }
         .sheet(isPresented: $showInviteLink) { InviteLinkSheet() }
         .sheet(isPresented: $showSettings) { MoreSettingsSheet() }
+        .sheet(isPresented: $showDanmakuSources) { DanmakuSourcesSheet() }
+        .sheet(isPresented: $showBlockWords) { DanmakuBlockWordsSheet() }
+        .sheet(isPresented: $showConvertPicker) { DanmakuConvertPicker() }
         .alert("解散房间？", isPresented: $showOwnerExitConfirm) {
             Button("取消", role: .cancel) {}
             Button("解散房间", role: .destructive) { doLeaveRoom() }
@@ -717,6 +723,18 @@ struct HomePadView: View {
                     Text("房主离开时房间会解散并通知所有成员一起退出")
                         .font(.system(size: 11)).foregroundColor(Theme.text3)
                         .padding(.leading, 14).padding(.trailing, 12).padding(.bottom, 11)
+                }
+
+                // 弹幕（对齐 iPhone「我的」页与安卓）
+                padMeTitle("弹幕")
+                padMeCard {
+                    let blockWords = BiliDanmaku.parseBlockWords(LocalStore.shared.danmakuBlockWords)
+                    let convertLabel = ["不转换", "转简体", "转繁体"][min(2, max(0, LocalStore.shared.danmakuConvertMode))]
+                    SettingRow(title: "弹幕源", subtitle: "\(LocalStore.shared.enabledDanmakuSourceCount) 个弹幕源 · 夸克影视匹配弹幕") { showDanmakuSources = true }
+                    padMeDivider()
+                    SettingRow(title: "屏蔽关键词", subtitle: blockWords.isEmpty ? "未设置" : "\(blockWords.count) 个关键词") { showBlockWords = true }
+                    padMeDivider()
+                    SettingRow(title: "中文简繁转换", subtitle: "当前：\(convertLabel)") { showConvertPicker = true }
                 }
 
                 // 账号与更多

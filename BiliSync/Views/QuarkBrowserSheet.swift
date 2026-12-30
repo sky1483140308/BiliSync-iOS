@@ -16,6 +16,12 @@ struct QuarkBrowserSheet: View {
     @State private var loading = false
     @State private var fromPlayer = false
     @State private var showQrLogin = false
+    // 全盘搜索状态
+    @State private var searchText = ""
+    @State private var searchMode = false
+    @State private var searchKeyword = ""
+    @State private var searchPage = 1
+    @State private var searchHasMore = false
 
     var body: some View {
         NavigationView {
@@ -51,15 +57,41 @@ struct QuarkBrowserSheet: View {
                     }
                 }
 
+                // 全盘搜索栏（iOS 风格：灰底圆角 + 放大镜 + 清除 + 搜索），44pt 点击目标
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Text("搜").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text3)
+                            .frame(width: 20)
+                        TextField("搜索文件名 / 片名（全盘）", text: $searchText)
+                            .font(.system(size: 14)).foregroundColor(Theme.text1)
+                            .submitLabel(.search)
+                            .onSubmit { doSearch(searchText, pageNo: 1, append: false) }
+                            .onChange(of: searchText) { v in
+                                if v.isEmpty && searchMode { exitSearch() }
+                            }
+                        if !searchText.isEmpty {
+                            Button { searchText = ""; exitSearch() } label: {
+                                Text("✕").font(.system(size: 12)).foregroundColor(Theme.text3)
+                            }
+                            .frame(width: 28, height: 28)
+                        }
+                    }
+                    .padding(.horizontal, 10).frame(height: 44)
+                    .background(Theme.surface2).cornerRadius(12)
+                    Button("搜索") { doSearch(searchText, pageNo: 1, append: false) }
+                        .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.accent)
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+
                 Text(status).font(.system(size: 11)).foregroundColor(Theme.text3)
 
-                if dirStack.count > 1 {
+                if !searchMode && dirStack.count > 1 {
                     Button { dirStack.removeLast(); page = 1; loadDir(dirStack.last!.fid, dirStack.last!.name, 1) } label: {
                         Text("↑ 返回上级（\(dirStack.last?.name ?? "")）").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
                     }
                 }
 
-                if dirStack.count > 1 && series.count >= 2 {
+                if !searchMode && dirStack.count > 1 && series.count >= 2 {
                     Button { playQuarkSeries(1) } label: {
                         HStack(spacing: 10) {
                             Text(">")
@@ -80,7 +112,13 @@ struct QuarkBrowserSheet: View {
 
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(files.filter { $0.isDir || $0.isVideo }, id: \.fid) { f in
+                        let visible = files.filter { $0.isDir || $0.isVideo }
+                        if visible.isEmpty && !loading {
+                            Text(searchMode ? "没有找到匹配「\(searchKeyword)」的文件" : "该目录没有可播放的文件")
+                                .font(.system(size: 13)).foregroundColor(Theme.text3)
+                                .frame(maxWidth: .infinity).padding(.vertical, 20)
+                        }
+                        ForEach(visible, id: \.fid) { f in
                             Button { onFile(f) } label: {
                                 HStack(spacing: 10) {
                                     Text(Theme.sym(f.isDir ? "folder" : "play.circle"))
@@ -90,9 +128,15 @@ struct QuarkBrowserSheet: View {
                                     Text(f.isDir ? "文件夹" : fmtSize(f.size)).font(.system(size: 11)).foregroundColor(Theme.text3)
                                 }
                                 .padding(.vertical, 12).padding(.horizontal, 6)
+                                .frame(minHeight: 44)
                             }
                         }
-                        if hasMore {
+                        if searchMode && searchHasMore {
+                            Button { doSearch(searchKeyword, pageNo: searchPage + 1, append: true) } label: {
+                                Text("↓ 加载更多结果").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
+                                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                            }
+                        } else if !searchMode && hasMore {
                             Button { page += 1; loadDir(dirStack.last!.fid, dirStack.last!.name, page) } label: {
                                 Text("↓ 加载下一页").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
                                     .frame(maxWidth: .infinity).padding(.vertical, 12)
@@ -153,6 +197,53 @@ struct QuarkBrowserSheet: View {
         }
     }
 
+    /// 全盘搜索（跨所有目录），结果复用文件列表渲染；点文件夹进入该目录、点视频直接选片
+    func doSearch(_ raw: String, pageNo: Int, append: Bool) {
+        let kw = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let ck = QuarkParser.cleanCookie(cookieInput)
+        guard !ck.isEmpty else { status = "请先填写夸克 Cookie"; showCookie = true; return }
+        guard !kw.isEmpty else { status = "请输入要搜索的文件名 / 片名"; return }
+        searchMode = true
+        searchKeyword = kw
+        searchPage = pageNo
+        loading = true
+        status = append ? "正在加载更多「\(kw)」…" : "正在全盘搜索「\(kw)」…"
+        DispatchQueue.global(qos: .utility).async {
+            do {
+                let res = try QuarkParser.search(ck, query: kw, page: pageNo, size: 50)
+                let visibleCount = res.files.filter { $0.isDir || $0.isVideo }.count
+                DispatchQueue.main.async {
+                    loading = false
+                    LocalStore.shared.setQuarkCookie(ck)
+                    state.quarkCookie = ck
+                    showCookie = false
+                    state.reloadLocalSettings()
+                    self.searchHasMore = res.hasMore
+                    self.files = append ? (self.files + res.files) : res.files
+                    self.series = []
+                    status = "搜索「\(kw)」· \(visibleCount) 个视频/文件夹"
+                }
+            } catch {
+                let msg = error.localizedDescription
+                DispatchQueue.main.async {
+                    loading = false
+                    status = "搜索失败：\(msg)"
+                    if QuarkParser.looksLikeCookieExpired(msg) {
+                        showCookie = true
+                        state.toast("夸克 Cookie 可能已失效，请重新粘贴")
+                    }
+                }
+            }
+        }
+    }
+
+    /// 清空搜索 → 回到当前目录浏览
+    private func exitSearch() {
+        searchMode = false
+        searchHasMore = false
+        loadDir(dirStack.last!.fid, dirStack.last!.name, 1)
+    }
+
     /// 片源决定权只在房主：进了别人的房间后，成员仍然可以浏览目录，但不能选片起播
     private func canPickSource() -> Bool {
         if !state.currentRoom.isEmpty && !sync.isOwner {
@@ -164,7 +255,15 @@ struct QuarkBrowserSheet: View {
 
     func onFile(_ f: QuarkParser.QuarkFile) {
         if f.isDir {
-            dirStack.append((f.fid, f.name))
+            if searchMode {
+                // 搜索结果里点文件夹：退出搜索、把该目录压入栈（其上级为根目录）后正常浏览
+                searchMode = false
+                searchHasMore = false
+                searchText = ""
+                dirStack = [("0", "根目录"), (f.fid, f.name)]
+            } else {
+                dirStack.append((f.fid, f.name))
+            }
             page = 1
             loadDir(f.fid, f.name, 1)
             return

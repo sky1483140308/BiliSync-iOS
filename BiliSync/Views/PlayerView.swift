@@ -94,6 +94,21 @@ struct PlayerView: View {
                 if showSubtitles {
                     subtitlePanel(size: geo.size, safeTop: safeTop)
                 }
+                // 弹幕浮层：单浮层栈（入口/显示设置/搜索弹幕/选集），横屏+iPad 右侧悬浮、竖屏底部 sheet
+                if showDanmaku {
+                    // iPad 分栏态（未沉浸）：锚定到左上视频区右缘，不覆盖右侧历史列；
+                    // 沉浸态/横屏视频占满整屏，anchor=nil 走整屏右侧悬浮。
+                    let dmAnchor: CGRect? = {
+                        guard pad && !padChatCollapsed else { return nil }
+                        let availH = max(200, geo.size.height - safeTop)
+                        let vw = min(geo.size.width * 0.62, max(180.0, availH * 0.60) * 16 / 9)
+                        let vh = vw * 9 / 16
+                        return CGRect(x: 0, y: safeTop, width: vw, height: vh)
+                    }()
+                    DanmakuPanel(size: geo.size, safeTop: safeTop, anchor: dmAnchor) {
+                        withAnimation(.easeInOut(duration: 0.18)) { showDanmaku = false }
+                    }
+                }
             }
             .frame(width: geo.size.width, height: geo.size.height)
             .onAppear { padRegular = pad }
@@ -114,7 +129,6 @@ struct PlayerView: View {
         .sheet(isPresented: $showSwitchInput) { SwitchSourceSheet { input in
             handleSwitchSource(input)
         } }
-        .sheet(isPresented: $showDanmaku) { DanmakuSettingsPanel() }
         .sheet(isPresented: $showQuality) { QualityPanel { qn in
             state.currentQn = qn
             reloadQuality()
