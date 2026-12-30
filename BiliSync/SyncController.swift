@@ -191,6 +191,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 房主身份：显式建房（createAsOwner）直接把本机确立为房主并写本地记录（同码重建时清掉销毁标记）；
         // 加入别人房间则只认本地记录（本机曾是该房房主，如房主改名重连），否则留空等 OWNER 广播
         if createAsOwner {
+            // 二重验证：建房（成为房主）时生成 4 位进房 PIN，编进 Syncplay 房间名实现服务端原生隔离；
+            // 已有 PIN 的房间复用旧 PIN，避免房主重进导致已发出的邀请链接失效
+            if LocalStore.shared.requirePin && LocalStore.shared.roomPin(room).isEmpty {
+                LocalStore.shared.setRoomPin(room, LocalStore.genPin())
+            }
             state.roomOwner = name
             LocalStore.shared.setRoomOwner(room, nickname: name)
             LocalStore.shared.clearRoomDestroyed(room)
@@ -198,8 +203,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             let savedOwner = LocalStore.shared.roomOwner(room)
             state.roomOwner = (savedOwner == name) ? savedOwner : ""
         }
+        // 二重验证：连 Syncplay 用真实房间名（房间码-PIN），让服务端原生房间隔离生效；
+        // 本地状态/UI/历史始终用 6 位房间码
+        let syncRoom = LocalStore.shared.makeSyncRoom(room)
         let c = SyncplayClient(host: state.syncHost, port: LocalStore.syncPort,
-                               username: name, room: room, callbacks: self)
+                               username: name, room: syncRoom, callbacks: self)
         c.roomOwner = state.roomOwner
         client = c
         c.start(fileId: fileId, durationSec: durationSec)
@@ -217,10 +225,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         } else {
             startJoinVerify(room)
         }
-        // 进入房间只把房间号复制到剪贴板（短、方便直接发房间码；完整邀请链接在房内「邀请」里）
-        UIPasteboard.general.string = room
+        // 进入房间把合并口令（房间码-进房码）复制到剪贴板，好友粘贴一次即可加入；完整邀请链接在房内「邀请」里
+        let passcode = LocalStore.shared.roomPasscode(room)
+        UIPasteboard.general.string = passcode
         if isOwner {
-            state.toast("已进入房间 \(room)，房间号已复制到剪贴板")
+            state.toast("已进入房间 \(room)，进房口令 \(passcode) 已复制")
         } else {
             state.toast("正在进入房间 \(room)…")
         }
@@ -314,7 +323,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         guard !code.isEmpty else { return }
         cancelOwnerGoneChecks()
         cancelJoinVerify()
-        client?.sendRoomDestroy(code)
+        client?.sendRoomDestroy()
         LocalStore.shared.destroyRoomNow(code)
         destroyWorks[code]?.cancel(); destroyWorks[code] = nil
         stateTimer?.invalidate(); stateTimer = nil

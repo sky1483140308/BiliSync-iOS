@@ -23,6 +23,7 @@ struct HomePadView: View {
     @State private var showInviteLink = false
     @State private var showSettings = false
     @State private var showOwnerExitConfirm = false
+    @State private var requirePin = LocalStore.shared.requirePin
     @State private var parsing = false
     @State private var rooms: [LocalStore.RoomEntry] = LocalStore.shared.rooms()
     @State private var joined: [LocalStore.JoinedRoom] = LocalStore.shared.joinedRooms()
@@ -80,7 +81,7 @@ struct HomePadView: View {
         .onReceive(NotificationCenter.default.publisher(for: .bilisyncOpenJoin)) { note in
             if let q = note.object as? [String: String], let room = q["room"], !room.isEmpty {
                 roomCode = room
-                handleInvite(room: room, bvid: q["bvid"], page: Int(q["page"] ?? "1") ?? 1)
+                handleInvite(room: room, bvid: q["bvid"], page: Int(q["page"] ?? "1") ?? 1, pin: q["pin"] ?? "")
             }
         }
     }
@@ -701,6 +702,13 @@ struct HomePadView: View {
                         state.toast(state.ownerExitConfirm ? "已开启房主退出二次确认" : "已关闭房主退出二次确认")
                     }
                     padMeDivider()
+                    padMeToggleRow(title: "进房密码（二重验证）", sub: "新建房间自动生成 4 位进房码，邀请链接自动带上",
+                                   on: requirePin) {
+                        requirePin.toggle()
+                        LocalStore.shared.requirePin = requirePin
+                        state.toast(requirePin ? "已开启，新建房间自动生成 4 位进房码" : "已关闭，新建房间无需进房码（老房间仍保留原 PIN）")
+                    }
+                    padMeDivider()
                     padMeToggleRow(title: "同步观看", sub: "关闭后本机独立播放，不跟随房间",
                                    on: state.syncEnabled) {
                         sync.setSyncEnabled(!state.syncEnabled)
@@ -793,7 +801,8 @@ struct HomePadView: View {
                 let room = q["room"] ?? ""
                 let bvid = q["bvid"] ?? ""
                 let page = Int(q["page"] ?? "1") ?? 1
-                handleInvite(room: room, bvid: bvid.isEmpty ? nil : bvid, page: page)
+                let pin = q["pin"] ?? ""
+                handleInvite(room: room, bvid: bvid.isEmpty ? nil : bvid, page: page, pin: pin)
                 return
             }
         }
@@ -809,12 +818,13 @@ struct HomePadView: View {
 
     private func joinByCodeDirect(code override: String? = nil) {
         BiliSyncApp.dismissKeyboard()
-        let code = LocalStore.normRoom(override ?? roomCode)
+        let (code, pin) = LocalStore.parseRoomInput(override ?? roomCode)
         guard !code.isEmpty else { return }
         guard LocalStore.isValidRoomCode(code) else {
-            state.toast("房间码应为 6 位字母或数字")
+            state.toast("房间码应为 6 位字母或数字（或 房间码-进房码）")
             return
         }
+        if !pin.isEmpty { LocalStore.shared.setRoomPin(code, pin) }
         if LocalStore.shared.isRoomDestroyed(code) {
             state.toast("房间 \(code) 已销毁，无法重建")
             return
@@ -828,7 +838,7 @@ struct HomePadView: View {
         }
     }
 
-    private func handleInvite(room rawRoom: String, bvid: String?, page: Int) {
+    private func handleInvite(room rawRoom: String, bvid: String?, page: Int, pin: String = "") {
         BiliSyncApp.dismissKeyboard()
         let room = LocalStore.normRoom(rawRoom)
         guard !room.isEmpty else { return }
@@ -836,6 +846,7 @@ struct HomePadView: View {
             state.toast("邀请链接里的房间码无效（应为 6 位字母或数字）")
             return
         }
+        if pin.count == 4 { LocalStore.shared.setRoomPin(room, pin) }
         if LocalStore.shared.isRoomDestroyed(room) {
             state.toast("房间 \(room) 已销毁，无法重建")
             return

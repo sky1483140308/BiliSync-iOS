@@ -42,6 +42,52 @@ final class LocalStore {
         normRoom(raw).range(of: "^[A-Z0-9]{6}$", options: .regularExpression) != nil
     }
 
+    // MARK: - 进房密码（二重验证，对齐安卓）
+    /// 总开关：默认开。关掉后新建房间不带 PIN，老房间仍可用已存 PIN
+    var requirePin: Bool {
+        get { defs.object(forKey: "require_pin") as? Bool ?? true }
+        set { defs.set(newValue, forKey: "require_pin") }
+    }
+    /// 按房间码记住 4 位进房 PIN（从链接/口令获得后记住，下次进同房间免输）
+    func roomPin(_ code: String) -> String {
+        defs.string(forKey: "room_pin_\(LocalStore.normRoom(code))") ?? ""
+    }
+    func setRoomPin(_ code: String, _ pin: String) {
+        let c = LocalStore.normRoom(code)
+        if c.isEmpty { return }
+        defs.set(pin, forKey: "room_pin_\(c)")
+    }
+    /// 生成 4 位数字进房 PIN
+    static func genPin() -> String {
+        (0..<4).map { _ in String(Int.random(in: 0...9)) }.joined()
+    }
+    /// 真实 Syncplay 房间名：本机存有该房间 4 位 PIN 时用「房间码-PIN」，服务端原生房间隔离；
+    /// 否则退回纯房间码（兼容开关关闭 / 老房间）。本地记录与 UI 始终用 6 位房间码。
+    /// 只看 PIN 是否存在，不依赖 requirePin 开关——开关只控制「建房是否生成 PIN」。
+    func makeSyncRoom(_ code: String) -> String {
+        let cd = LocalStore.normRoom(code)
+        let p = roomPin(cd).trimmingCharacters(in: .whitespacesAndNewlines)
+        return p.count == 4 ? "\(cd)-\(p)" : cd
+    }
+    /// 手动转发用的合并口令：房间码-进房码（如 RZRW4R-4827），单框一次粘贴即可进房
+    func roomPasscode(_ code: String) -> String {
+        let cd = LocalStore.normRoom(code)
+        let p = roomPin(cd)
+        return p.count == 4 ? "\(cd)-\(p)" : cd
+    }
+    /// 解析手动输入的房间码或合并口令（RZRW4R-4827 → 房间码 + PIN），返回 (房间码, PIN)
+    static func parseRoomInput(_ raw: String) -> (String, String) {
+        let s = normRoom(raw)
+        if let m = s.range(of: "^([A-Z0-9]{6})-?([0-9]{4})$", options: .regularExpression) {
+            let a = s[m]
+            let parts = a.split(separator: "-", omittingEmptySubsequences: false)
+            if parts.count == 2 { return (String(parts[0]), String(parts[1])) }
+            // 无分隔符的 6+4 形式
+            return (String(a.prefix(6)), String(a.suffix(4)))
+        }
+        return (s, "")
+    }
+
     /// 历史加入过的房间（别人开的房 / 自己加入过的房）
     struct JoinedRoom: Codable {
         var code: String

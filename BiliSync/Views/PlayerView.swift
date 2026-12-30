@@ -1394,8 +1394,9 @@ struct RoomChatDock: View {
                     .background(Theme.surface2).cornerRadius(14)
                     .onTapGesture {
                         if !state.currentRoom.isEmpty {
-                            UIPasteboard.general.string = state.currentRoom
-                            state.toast("房码已复制：\(state.currentRoom)")
+                            let pass = LocalStore.shared.roomPasscode(state.currentRoom)
+                            UIPasteboard.general.string = pass
+                            state.toast("进房口令已复制：\(pass)")
                         }
                     }
                 Text("· \(state.users.count) 人").font(.system(size: 12)).foregroundColor(Theme.text3)
@@ -1759,11 +1760,15 @@ struct RoomInviteSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             Text("邀请好友进房").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
-            let link = "bilisync://join?room=\(state.currentRoom)"
+            let passcode = LocalStore.shared.roomPasscode(state.currentRoom)
+            let pin = LocalStore.shared.roomPin(state.currentRoom)
+            let link = "bilisync://join?room=\(state.currentRoom)" + (pin.count == 4 ? "&pin=\(pin)" : "")
+            Text(pin.count == 4 ? "进房口令（房间码-进房码）：\(passcode)" : "房间码：\(passcode)")
+                .font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1).textSelection(.enabled)
             Text(link).font(.system(size: 12)).foregroundColor(Theme.text2).textSelection(.enabled)
             PrimaryButton(title: "复制邀请链接") {
                 UIPasteboard.general.string = link
-                state.toast("已复制邀请链接")
+                state.toast("已复制邀请链接（含进房码）")
             }
             SecondaryButton(title: "关闭") { dismiss() }
         }.padding(20).background(Theme.bg)

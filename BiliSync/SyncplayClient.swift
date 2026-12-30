@@ -174,10 +174,12 @@ final class SyncplayClient {
         send(["Chat": payload])
     }
 
-    /// 房主退出时广播房间销毁指令，成员收到后立即退房并标记房间销毁
-    func sendRoomDestroy(_ code: String) {
-        guard logged, !code.isEmpty else { return }
-        let payload = SyncplayClient.destroyPrefix + code
+    /// 房主退出时广播房间销毁指令，成员收到后立即退房并标记房间销毁。
+    /// 用真实 Syncplay 房间名（可能带 -PIN）做载荷，与成员端 `room.trimmingCharacters` 校验一致。
+    func sendRoomDestroy(_ code: String? = nil) {
+        let target = (code ?? room).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard logged, !target.isEmpty else { return }
+        let payload = SyncplayClient.destroyPrefix + target
         guard payload.count <= 148 else { return }
         send(["Chat": payload])
     }
