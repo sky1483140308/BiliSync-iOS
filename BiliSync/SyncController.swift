@@ -1332,6 +1332,17 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 就永久为真，本机将永远拒绝房间纠偏 —— 跨端「彻底不再同步」就是这么来的。
         if state.userSeekActive || PlayerEngine.shared.isSeeking { return }
         if state.seekingByUser { state.endUserSeek() }
+        // F13：Syncplay 服务器在成员进出 / 重连握手时会重发一份「无主」全局状态 —— 特征是
+        // **没有 setBy**、playstate 常为 position=0 / paused=true（安卓反馈日志实证：同一房间里
+        // setBy=三更 的真实状态与 setBy=null、pos=0.00 的占位状态前后脚出现，local 实际在 446s）。
+        // 真实的人为暂停一定带 setBy，所以「无 setBy + 近零位置 + 本机明显领先」直接丢弃：
+        // 不拦的话下面 pausedAlign 会因为 abs(0-446) > 阈值把成员 seek 回开头，
+        // 这正是「B 站播放十几分钟、成员反复归零三四次」的直接来源（同一条安卓记成 seeked=false，
+        // 所以只有苹果端跳回开头，房主端因为有 setBy/发布者保护也不跳）。
+        if paused, setBy == nil, target <= 0.5, localPos > 2.0 {
+            SyncplayClient.sdiag("placeholder-nosetby dropped pos=\(String(format: "%.1f", target)) local=\(String(format: "%.1f", localPos)) age=\(String(format: "%.2f", messageAge))")
+            return
+        }
         // 安卓点暂停是明确的同步指令：iOS 端夸克片源缓冲状态抖动（state=buffering 频繁），
         // 若被下面的缓冲保护吞掉，就表现为「安卓暂停 iOS 不生效、进度条不动」。
         // 暂停态必须穿透缓冲保护，并把进度条对齐到房间暂停位置。
@@ -1396,7 +1407,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 常规纠偏只向前追（本机落后 → seek 追上去）；绝不因其他成员（尤其是缓冲卡住的成员）
         // 上报的较旧进度把本机往回拉。向后对齐只允许显式 doSeek（上面的 remoteSeek 分支）或房间暂停态。
         let needForwardSeek = target > localPos + threshold
-        let pausedAlign = paused && abs(target - localPos) > threshold
+        // F13：暂停态纠偏也只允许向前追。向后（回到更早位置）只能由显式 remoteSeek 触发 ——
+        // 与安卓实测行为对齐（同一句无主 pos=0，安卓 diff=446 但 seeked=false）。
+        let pausedAlign = paused && target > localPos + threshold
         if (needForwardSeek || pausedAlign) && now.timeIntervalSince(lastCorrectAt) >= 1.5 {
             PlayerEngine.shared.seekWhenReady(target)
             state.posSec = target
