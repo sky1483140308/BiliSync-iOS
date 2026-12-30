@@ -1,5 +1,6 @@
 import Foundation
 import UIKit
+import SwiftUI
 
 /** 日志反馈码 & GitHub 发布页更新检测（对齐安卓端「我的 → 反馈与更新」） */
 enum FeedbackHelper {
