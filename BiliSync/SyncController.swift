@@ -447,6 +447,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     }
 
     private func syncTick() {
+        // F5：借 1s 心跳做兜底解锁。取链最长等 20s，超时即释放切 P / 换档互斥；
+        // 迟到的旧回包会被后续 apply/publish 的片源一致性判断丢弃，不会污染当前播放。
+        if quarkPartBusy, Date() > quarkBusyDeadline {
+            quarkPartBusy = false
+            quarkBusyDeadline = Date.distantPast
+            SyncplayClient.sdiag("busy-timeout 20s 未等到夸克取链结果，释放切P/换档互斥")
+        }
         if state.syncEnabled && state.connected {
             client?.sendStateNow()
         }
@@ -455,6 +462,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     // MARK: 夸克分 P（同目录整季）
 
     private var quarkPartBusy = false
+    /// busy 的兜底解锁时刻（F5）：QuarkParser.getDownloadUrl 是同步网络调用，链路挂住不返回时
+    /// （DNS 抽风、iPad 回前台、412 重试）busy 会永久为真，之后所有切 P / 换档只会提示
+    /// 「上一次切换还在进行」，必须退房间或杀进程才能恢复。
+    private var quarkBusyDeadline = Date.distantPast
 
     /// 夸克切 P：只有房主可以（与 B 站切 P 的权限一致）。
     /// 做法是取同目录下一集的直链，然后完全复用现成的换源管道
@@ -473,6 +484,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         if part.fid == res.sourceFid { return }
         guard !quarkPartBusy else { state.toast("上一次切换还在取直链，稍等…"); return }
         quarkPartBusy = true
+        quarkBusyDeadline = Date().addingTimeInterval(20)
         state.toast("正在切换到 \(part.name)…")
         let title = res.title
         let seriesParts = series.parts
@@ -499,6 +511,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 nres.currentP = page
                 DispatchQueue.main.async {
                     self.quarkPartBusy = false
+                    self.quarkBusyDeadline = Date.distantPast
                     // 顺序与 B 站切 P 保持一致；startPos=0 —— 新的一集从片头起播
                     // （上一集的 durationSec/posSec 由 apply 内部按新片源重置）
                     self.apply(nres, autoPlay: true, startPos: 0)
@@ -513,6 +526,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 let msg = error.localizedDescription
                 DispatchQueue.main.async {
                     self.quarkPartBusy = false
+                    self.quarkBusyDeadline = Date.distantPast
                     self.state.toast("切 P 失败（\(part.name)）：\(msg)")
                     if QuarkParser.looksLikeCookieExpired(msg) { self.state.toast("夸克 Cookie 可能已过期，重新复制后再试") }
                 }
@@ -530,6 +544,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         }
         guard !quarkPartBusy else { state.toast("上一次切换还在进行，稍等…"); return }
         quarkPartBusy = true
+        quarkBusyDeadline = Date().addingTimeInterval(20)
         state.toast("正在切换到 \(prefer == "raw" ? "原文件" : QuarkParser.resolutionLabel(prefer))…")
         let ck = res.httpCookie.isEmpty ? state.quarkCookie : res.httpCookie
         let keepPos = state.posSec
@@ -546,6 +561,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 if link.durationSec > 0 { nres.durationSec = link.durationSec }
                 DispatchQueue.main.async {
                     self.quarkPartBusy = false
+                    self.quarkBusyDeadline = Date.distantPast
                     self.apply(nres, autoPlay: !pausedNow, startPos: keepPos)
                     self.publish(nres)
                     self.state.toast(link.resolution.lowercased() == "raw"
@@ -556,6 +572,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 let msg = error.localizedDescription
                 DispatchQueue.main.async {
                     self.quarkPartBusy = false
+                    self.quarkBusyDeadline = Date.distantPast
                     self.state.toast("夸克换档失败：\(msg)")
                 }
             }
