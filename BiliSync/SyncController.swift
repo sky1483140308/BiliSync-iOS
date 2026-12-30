@@ -42,6 +42,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     // 房间进度优先：进房后以第一条房间 State 的进度为准（先于本机上次退出的记忆进度），
     // 对齐前不上报本机旧进度，避免把房间里正在播放的进度覆盖成上次退出位置。
     private var hasSyncedRoomState = false
+    /// joinPreviewPending 的兜底到期时间（进房预览/首次跟随标记）
+    private var joinPreviewDeadline = Date.distantPast
     private var connectAt = Date.distantPast
     // 片源切换保护窗口：本机换源(主动/跟随)后短时间内忽略 List 快照里其他成员残留的旧片源，
     // 防止新旧片源来回跳（Set.file 广播的新切换不受影响）
@@ -152,6 +154,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         hasConnectedOnce = false
         previewPaused = false
         joinPreviewPending = true
+        joinPreviewDeadline = Date().addingTimeInterval(12)
         joinPreviewTarget = -1
         joinHostTarget = -1
         resetOwnerState()
@@ -683,6 +686,20 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         sourceSwitchAt = .distantPast
     }
 
+    /// 预览锁是否仍然生效（带兜底到期）。
+    /// F1：joinPreviewPending 的消费点原来全是可选路径 —— 重连 / 同片源直链命中缓存时，
+    /// applyDirectLink 在消费之前就 return、followRemoteFile 又只在 joinPreview=true 时才消费，
+    /// 于是一次进房留下的 pending 会永久为真：getLocalState 恒返回 nil（别人看不到本机进度与暂停），
+    /// onGlobalState 每帧在预览分支早退（本机完全不跟随），只能换源或杀进程恢复。
+    /// 超过兜底时限仍未消费就自动释放并留日志；previewPaused（等用户点播放）不参与超时，那是有意等待。
+    private func previewLockActive(now: Date? = nil) -> Bool {
+        if joinPreviewPending, (now ?? Date()) > joinPreviewDeadline {
+            joinPreviewPending = false
+            SyncplayClient.sdiag("preview-expire 兜底释放 joinPreviewPending（首次跟随标记未被任何 apply 消费）")
+        }
+        return previewPaused || joinPreviewPending
+    }
+
     /// 新加入房间后的第一次远端片源应用：消费「预览暂停」标记
     private func consumeJoinPreview() -> Bool {
         let v = joinPreviewPending
@@ -871,7 +888,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         }
         if dl.fileId == state.pendingRoomFileId || dl.fileId == state.result?.roomFileId || sameFileId(state.result?.roomFileId ?? "", dl.fileId) || (!isPublisher && expected.isEmpty) {
             // 同一片源已应用过：只缓存直链，不再重复触发 apply（避免多路径 apply 风暴与进度被拉回）
-            if dl.fileId == state.result?.roomFileId, appliedRemoteLinkFor == dl.fileId { return }
+            if dl.fileId == state.result?.roomFileId, appliedRemoteLinkFor == dl.fileId {
+                // 但进房留下的「首次跟随」标记必须在这里消费掉，否则它会卡死上报与跟随（F1）
+                _ = consumeJoinPreview()
+                return
+            }
             // 新加入房间的首次跟随（直链路径同样适用）：先暂停在房间当前进度，等用户点播放
             let pv = joinPreviewPending ? consumeJoinPreview() : false
             applyDirectLink(dl, previewPause: pv)
@@ -967,7 +988,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
         // 新加入预览暂停态：先把进度条/画面位置对齐到房间「最长进度」（取见过的最大位置，
         // 避免被某个成员缓冲中的旧进度拉回）；对齐后房间在播即自动解除预览并起播上报。
-        if previewPaused || joinPreviewPending {
+        if previewLockActive(now: now) {
             // 房主主动拖动（doSeek 且 setBy==房主）：以房主新位置为基准，允许回退
             let hostSeek = doSeek && !state.roomOwner.isEmpty && (setBy ?? "") == state.roomOwner
             if hostSeek {
@@ -1183,7 +1204,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 等待房主片源/直链期间本机没有可上报的真实播放位置：不上报 playstate，只发 ping 保活
         if state.waitingForSource { return nil }
         // 预览暂停等待用户点播放：不上报任何 playstate，避免把房间其他人的播放暂停或进度拉回
-        if previewPaused || joinPreviewPending { return nil }
+        // （带兜底到期，见 previewLockActive / F1）
+        if previewLockActive() { return nil }
         // 进房对齐房间状态前不上报本机旧进度（最多等 2.5s），避免把房间正在播放的进度覆盖成上次退出的位置
         if !hasSyncedRoomState && Date().timeIntervalSince(connectAt) < 2.5 {
             return nil
@@ -1281,8 +1303,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         }
         let parsed = RoomFileId.parse(fileId)
         guard !parsed.bvid.isEmpty else { return }
-        // 先决定是否走预览暂停（在后台线程前消费，避免并发重复消费）
-        let usePreview = (joinPreview && joinPreviewPending) ? consumeJoinPreview() : previewPaused
+        // 先决定是否走预览暂停（在后台线程前消费，避免并发重复消费）。
+        // pending 必须无条件消费：只在 joinPreview=true 时消费会让它在别的路径上永久残留（F1）
+        let pendingAtEntry = consumeJoinPreview()
+        let usePreview = joinPreview ? (pendingAtEntry || previewPaused) : previewPaused
         DispatchQueue.global(qos: .utility).async { [weak self] in
             guard let self = self else { return }
             do {
