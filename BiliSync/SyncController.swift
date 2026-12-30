@@ -1194,7 +1194,16 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 房间「暂停在 0 附近」多为片源刚切换/对端未起播的占位状态，不能据此把本机进度抹回开头；
         // 另外本机领先时不得把界面镜像往回拽（其他成员缓冲中的旧进度/new joiner 占位态每秒上报低位置
         // 时，进度条会被持续往回拖，表现为「进度条同步有问题/被拉回开头」）。
-        if !(paused && target <= 0.5 && localPos > 1.0), paused || target >= localPos - threshold {
+        // F4：镜像写入闸门。原条件的容差直接等于纠偏阈值（B 站 1.2s / 夸克 0.7s），而房间状态是
+        // 每秒一条 —— 于是别人的略低进度能把界面连续往回拖，用户看到的正是「进度条乱跳、被拖回开头」。
+        // 现在：播放中只接受向前的、幅度 >0.3s 的纠正（向后一律交给显式 remoteSeek / 房间暂停分支）；
+        // 房间暂停时允许双向对齐，但仍然挡掉「暂停在 0」这种占位态把界面抹回开头。
+        let mirrorDev = target - localPos
+        if paused {
+            if !(target <= 0.5 && localPos > 1.0), abs(mirrorDev) > 0.3 {
+                state.posSec = target
+            }
+        } else if mirrorDev > 0.3 {
             state.posSec = target
         }
     }
