@@ -154,6 +154,8 @@ struct PlayerView: View {
                 if dur > 0 { state.durationSec = dur }
             }
             PlayerEngine.shared.onEnd = { /* 播放结束 */ }
+            // 换源/加载重试预算耗尽（夸克长加载 120s / 普通 22s，多次重建仍失败）→ 明确提示用户
+            PlayerEngine.shared.onLoadTimeout = { msg in state.toast(msg) }
             controlsVisible = true
             locked = false
             unlockVisible = false

@@ -60,6 +60,21 @@ final class PlayerEngine: NSObject {
     private var lastSpec: PlaySpec?
     private var playGeneration = 0
     private var watchdog: DispatchWorkItem?
+    // ---- 换源/加载/卡顿周期看门狗（对齐安卓 PlayerActivity tick 的 load/stall 自愈）----
+    // 旧实现只有 startFresh 后的一次性 3.5s 检查：只要 VLC 进了 opening/buffering 就放行，
+    // 之后无论卡在缓冲、报错还是 stopped 都没人再管 —— 夸克单文件 MP4 的 moov 头可达 90MB，
+    // 读完前一直 opening/buffering，真失败时却又停在 error 黑屏。
+    // 现在改为 2s 周期巡查：加载期给夸克 120s / 普通片源 22s 预算，超时才重建重试；
+    // 播放中位置连续 25s/12s 不前进也重建续播；重建多次仍失败才提示用户。
+    private var monitorTimer: Timer?
+    private var loadingSince: Date?
+    private var lastAdvanceAt = Date.distantPast
+    private var lastAdvancePos: Double = -1
+    private var rebuildCount = 0
+    private var lastRebuildAt = Date.distantPast
+    private var ignoreStaleUntil = Date.distantPast
+    /// 换源/加载重试耗尽时回调（上层弹 toast）
+    var onLoadTimeout: ((String) -> Void)?
     private var pendingSeek: Double?
     private var intendedPaused = false
     private var stateObs: NSObjectProtocol?
@@ -232,7 +247,11 @@ final class PlayerEngine: NSObject {
         diag("detach (pause, keep instance)", force: true)
         // 退出播放器只暂停、保留当前实例与 drawable；再次进房同片源直接 resume 复用。
         watchdog?.cancel(); watchdog = nil
-                playGeneration += 1
+        stopMonitor()
+        rebuildCount = 0
+        loadingSince = nil
+        ignoreStaleUntil = Date.distantPast
+        playGeneration += 1
         suspended = true
         seekTargetPos = nil
         pendingSeek = nil
@@ -264,6 +283,12 @@ final class PlayerEngine: NSObject {
         lastPlayMediaKey = mkey
         lastPlayAt = now
         lastSpec = spec
+        // 新的播放/换源请求：重置加载超时预算并确保周期看门狗在跑
+        rebuildCount = 0
+        loadingSince = nil
+        lastAdvanceAt = now
+        lastAdvancePos = -1
+        startMonitor()
 
         // 同片源复播（退出播放器后再进同一房间 / 重连后再次 apply）：
         // 复用当前实例，只做 seek+恢复播放；绝不替换 media、不重建。
@@ -317,8 +342,14 @@ final class PlayerEngine: NSObject {
     /// 全新实例起播：旧实例退役（后台 stop + 延迟释放，不在主线程析构），新实例配新 drawable
     private func startFresh(spec: PlaySpec, retry: Int) {
         watchdog?.cancel(); watchdog = nil
-                playGeneration += 1
+        playGeneration += 1
         let gen = playGeneration
+        // 新实例起播：重置加载计时；换源后 1.5s 内忽略瞬时 stopped/ended/error
+        ignoreStaleUntil = Date().addingTimeInterval(1.5)
+        loadingSince = nil
+        lastAdvanceAt = Date()
+        lastAdvancePos = -1
+        startMonitor()
         // 先摘掉旧实例的观察者，防止旧实例迟到事件干扰
         if let t = stateObs { NotificationCenter.default.removeObserver(t); stateObs = nil }
         let old = player
@@ -452,6 +483,90 @@ final class PlayerEngine: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.5, execute: w)
     }
 
+    // MARK: - 换源 / 加载 / 卡顿周期看门狗（对齐安卓 PlayerActivity tick 的 load/stall 自愈）
+
+    private func startMonitor() {
+        guard monitorTimer == nil else { return }
+        let t = Timer(timeInterval: 2.0, repeats: true) { [weak self] _ in self?.tickMonitor() }
+        // 必须挂 .common：手指按住/滑动期间 default 模式定时器会停摆
+        RunLoop.main.add(t, forMode: .common)
+        monitorTimer = t
+    }
+
+    private func stopMonitor() {
+        monitorTimer?.invalidate()
+        monitorTimer = nil
+    }
+
+    /// 每 2s 巡查：加载超时 / 播放卡住 / 起播失败都在预算内重建续播；预算耗尽才提示用户
+    private func tickMonitor() {
+        guard !suspended, let spec = lastSpec else { stopMonitor(); return }
+        let now = Date()
+        // 预览暂停 / 用户主动暂停：有意等待，不计时也不重建
+        if intendedPaused || spec.paused {
+            loadingSince = nil
+            lastAdvancePos = -1
+            lastAdvanceAt = now
+            return
+        }
+        let st = player.state
+        if st == .playing {
+            loadingSince = nil
+            let pos = position
+            if lastAdvancePos < 0 || abs(pos - lastAdvancePos) > 0.3 {
+                lastAdvancePos = pos
+                lastAdvanceAt = now
+                // 稳定播放 20s 后清空重建计数，允许应对后续新的卡顿/错误
+                if rebuildCount > 0, now.timeIntervalSince(lastRebuildAt) > 20 { rebuildCount = 0 }
+            } else if now.timeIntervalSince(lastAdvanceAt) > (spec.isQuark ? 25.0 : 12.0) {
+                diag("monitor stall \(Int(now.timeIntervalSince(lastAdvanceAt)))s pos=\(pos) -> rebuild", force: true)
+                recoverRebuild(reason: "画面卡住", pos: pos)
+            }
+            return
+        }
+        lastAdvancePos = -1
+        lastAdvanceAt = now
+        // 换源/重建后 1.5s 内忽略瞬时 stopped/ended/error（旧实例观察者已摘除，这里兜底新实例毛刺）
+        if now < ignoreStaleUntil { return }
+        if st == .opening || st == .buffering {
+            let since = loadingSince ?? now
+            if loadingSince == nil { loadingSince = since }
+            // 夸克单文件 MP4 要读完 moov 头才起播（可达 90MB+），给 120s；普通片源 22s
+            if now.timeIntervalSince(since) > (spec.isQuark ? 120.0 : 22.0) {
+                diag("monitor load timeout \(Int(now.timeIntervalSince(since)))s isQuark=\(spec.isQuark) -> rebuild", force: true)
+                recoverRebuild(reason: "加载超时", pos: pendingSeek ?? 0)
+            }
+            return
+        }
+        loadingSince = nil
+        // 正常播完（已起播且接近片尾）不重建
+        if st == .ended, hasStarted {
+            let dur = duration
+            if dur <= 0 || position >= dur - 3.0 { return }
+        }
+        // 其余非播放态（error / stopped / idle / 非预期 paused）＝起播失败或中途被中断
+        recoverRebuild(reason: st == .error ? "播放错误" : "加载失败", pos: pendingSeek ?? max(position, 0))
+    }
+
+    /// 重建全新实例续播（保留当前位置）；连续重建仍失败才回调提示，不再无限黑屏重试
+    private func recoverRebuild(reason: String, pos: Double) {
+        guard !suspended, let spec = lastSpec else { return }
+        let maxRetry = spec.isQuark ? 4 : 3
+        if rebuildCount >= maxRetry {
+            diag("monitor give up after \(rebuildCount) rebuilds (\(reason))", force: true)
+            stopMonitor()
+            onLoadTimeout?(spec.isQuark ? "夸克片源加载超时，请重试" : "视频加载超时，请重试")
+            return
+        }
+        rebuildCount += 1
+        lastRebuildAt = Date()
+        var next = spec
+        next.paused = false
+        next.startSec = pos > 0.5 ? pos : (pendingSeek ?? 0)
+        diag("monitor recover(\(reason)) rebuild#\(rebuildCount) pos=\(next.startSec)", force: true)
+        startFresh(spec: next, retry: rebuildCount)
+    }
+
     /// 起播位置补跳：夸克（本机中继 HLS）在起播头几秒最容易出现「seek 被吞」——
     /// 分片表/时长还没建好就 set time，VLC 不报错也不生效，房间进度就永远停在开头。
     /// 这里在 1.8 / 3.4 / 5.5 秒各复查一次：位置没到位就再 seek 一遍。
@@ -539,6 +654,11 @@ final class PlayerEngine: NSObject {
         } else {
             lastSpec?.paused = false
             if player.state != .playing {
+                // 恢复播放：重置加载/卡顿计时（暂停期间不计时），确保周期看门狗在跑
+                loadingSince = nil
+                lastAdvanceAt = Date()
+                lastAdvancePos = -1
+                startMonitor()
                 player.play()
                 // 从 paused 恢复若 2.5s 无反应（iDroid 上同类实例复用可能「罢工」）则重建全新实例续播
                 if let spec = lastSpec {
@@ -675,6 +795,7 @@ final class PlayerEngine: NSObject {
         if state == .playing || state == .paused || state == .stopped || state == .ended {
             syncMediaCenter(playing: playing)
         }
-        if state == .ended { onEnd?() }
+        // 换源瞬间（1.5s 内）不把新实例的瞬时 ended 当播放结束上报（对齐安卓 stop 后忽略旧文件 END_FILE）
+        if state == .ended, Date() >= ignoreStaleUntil { onEnd?() }
     }
 }

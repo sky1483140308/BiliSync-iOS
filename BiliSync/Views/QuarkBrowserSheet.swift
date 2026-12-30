@@ -25,128 +25,136 @@ struct QuarkBrowserSheet: View {
 
     var body: some View {
         NavigationView {
-            VStack(alignment: .leading, spacing: 12) {
-                if showCookie {
-                    VStack(alignment: .leading, spacing: 8) {
-                        Button { showQrLogin = true } label: {
-                            HStack(spacing: 8) {
-                                Text("扫码登录夸克网盘（推荐）")
-                                    .font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.onPrimary)
-                                Spacer()
-                                Text("用夸克 App 扫码 >").font(.system(size: 12)).foregroundColor(Theme.onPrimary.opacity(0.8))
-                            }
-                            .padding(.horizontal, 16).padding(.vertical, 13)
-                            .background(Theme.primary).cornerRadius(16)
-                        }
-                        Text("或手动粘贴 Cookie（扫码失效时的备用方式）")
-                            .font(.system(size: 12, weight: .medium)).foregroundColor(Theme.text2)
-                        TextEditor(text: $cookieInput)
-                            .foregroundColor(Theme.text1).font(.system(size: 12))
-                            .frame(minHeight: 78)
-                            .padding(8).background(Theme.surface2).cornerRadius(12)
-                        Text("Chrome 登录 pan.quark.cn → F12 → Network → 点任意 drive-pc.quark.cn 请求 → Request Headers 里 Cookie: 只复制冒号后的一整段（须含 __pus、__puus，不要带 Cookie: 前缀、引号或花括号）。私有文件需会员账号才能满速。")
-                            .font(.system(size: 11)).foregroundColor(Theme.text3)
-                        PrimaryButton(title: "测试登录并列出文件") { loadDir("0", "根目录", 1) }
-                    }
-                } else {
-                    HStack {
-                        Text("已登录 · \(dirStack.last?.name ?? "根目录")").font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text1)
-                        Spacer()
-                        Button("更换 Cookie") { showCookie = true }
-                            .font(.system(size: 12)).foregroundColor(Theme.accent)
-                    }
-                }
-
-                // 全盘搜索栏（iOS 风格：灰底圆角 + 放大镜 + 清除 + 搜索），44pt 点击目标
-                HStack(spacing: 8) {
-                    HStack(spacing: 6) {
-                        Text("搜").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text3)
-                            .frame(width: 20)
-                        TextField("搜索文件名 / 片名（全盘）", text: $searchText)
-                            .font(.system(size: 14)).foregroundColor(Theme.text1)
-                            .submitLabel(.search)
-                            .onSubmit { doSearch(searchText, pageNo: 1, append: false) }
-                            .onChange(of: searchText) { v in
-                                if v.isEmpty && searchMode { exitSearch() }
-                            }
-                        if !searchText.isEmpty {
-                            Button { searchText = ""; exitSearch() } label: {
-                                Text("✕").font(.system(size: 12)).foregroundColor(Theme.text3)
-                            }
-                            .frame(width: 28, height: 28)
-                        }
-                    }
-                    .padding(.horizontal, 10).frame(height: 44)
-                    .background(Theme.surface2).cornerRadius(12)
-                    Button("搜索") { doSearch(searchText, pageNo: 1, append: false) }
-                        .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.accent)
-                        .frame(minWidth: 44, minHeight: 44)
-                }
-
-                Text(status).font(.system(size: 11)).foregroundColor(Theme.text3)
-
-                if !searchMode && dirStack.count > 1 {
-                    Button { dirStack.removeLast(); page = 1; loadDir(dirStack.last!.fid, dirStack.last!.name, 1) } label: {
-                        Text("↑ 返回上级（\(dirStack.last?.name ?? "")）").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
-                    }
-                }
-
-                if !searchMode && dirStack.count > 1 && series.count >= 2 {
-                    Button { playQuarkSeries(1) } label: {
-                        HStack(spacing: 10) {
-                            Text(">")
-                                .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.onPrimary)
-                                .frame(width: 34, height: 34).background(Theme.primary).cornerRadius(12)
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text("作为分 P 播放本目录 · \(series.count) 集")
-                                    .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
-                                    .lineLimit(1)
-                                Text("\(seriesLabel(series.first)) → \(seriesLabel(series.last)) · 按集数排序，仅房主可切 P")
-                                    .font(.system(size: 11)).foregroundColor(Theme.text3).lineLimit(1)
-                            }
-                            Spacer()
-                        }
-                        .padding(12).background(Theme.surface2).cornerRadius(18)
-                    }
-                }
-
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        let visible = files.filter { $0.isDir || $0.isVideo }
-                        if visible.isEmpty && !loading {
-                            Text(searchMode ? "没有找到匹配「\(searchKeyword)」的文件" : "该目录没有可播放的文件")
-                                .font(.system(size: 13)).foregroundColor(Theme.text3)
-                                .frame(maxWidth: .infinity).padding(.vertical, 20)
-                        }
-                        ForEach(visible, id: \.fid) { f in
-                            Button { onFile(f) } label: {
-                                HStack(spacing: 10) {
-                                    Text(Theme.sym(f.isDir ? "folder" : "play.circle"))
-                                        .foregroundColor(f.isDir ? Theme.text2 : Theme.accent)
-                                    Text(f.name).font(.system(size: 13)).foregroundColor(Theme.text1).lineLimit(1)
-                                    Spacer()
-                                    Text(f.isDir ? "文件夹" : fmtSize(f.size)).font(.system(size: 11)).foregroundColor(Theme.text3)
+            // 单层滚动：整页（Cookie 区 / 搜索 / 状态 / 文件列表）都在同一个 ScrollView 里，
+            // 文件列表不再自己嵌一层 ScrollView。旧结构是 VStack{ 头部 + 内层 ScrollView }：
+            // Cookie 区展开或键盘弹出时头部把剩余高度吃光，列表只剩几行且滑不动（对齐安卓 Clean 版同款修复）。
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        if showCookie {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Button { showQrLogin = true } label: {
+                                    HStack(spacing: 8) {
+                                        Text("扫码登录夸克网盘（推荐）")
+                                            .font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.onPrimary)
+                                        Spacer()
+                                        Text("用夸克 App 扫码 >").font(.system(size: 12)).foregroundColor(Theme.onPrimary.opacity(0.8))
+                                    }
+                                    .padding(.horizontal, 16).padding(.vertical, 13)
+                                    .background(Theme.primary).cornerRadius(16)
                                 }
-                                .padding(.vertical, 12).padding(.horizontal, 6)
-                                .frame(minHeight: 44)
+                                Text("或手动粘贴 Cookie（扫码失效时的备用方式）")
+                                    .font(.system(size: 12, weight: .medium)).foregroundColor(Theme.text2)
+                                TextEditor(text: $cookieInput)
+                                    .foregroundColor(Theme.text1).font(.system(size: 12))
+                                    .frame(minHeight: 78)
+                                    .padding(8).background(Theme.surface2).cornerRadius(12)
+                                Text("Chrome 登录 pan.quark.cn → F12 → Network → 点任意 drive-pc.quark.cn 请求 → Request Headers 里 Cookie: 只复制冒号后的一整段（须含 __pus、__puus，不要带 Cookie: 前缀、引号或花括号）。私有文件需会员账号才能满速。")
+                                    .font(.system(size: 11)).foregroundColor(Theme.text3)
+                                PrimaryButton(title: "测试登录并列出文件") { loadDir("0", "根目录", 1) }
+                            }
+                        } else {
+                            HStack {
+                                Text("已登录 · \(dirStack.last?.name ?? "根目录")").font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text1)
+                                Spacer()
+                                Button("更换 Cookie") { showCookie = true }
+                                    .font(.system(size: 12)).foregroundColor(Theme.accent)
                             }
                         }
-                        if searchMode && searchHasMore {
-                            Button { doSearch(searchKeyword, pageNo: searchPage + 1, append: true) } label: {
-                                Text("↓ 加载更多结果").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
-                                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+
+                        // 全盘搜索栏（iOS 风格：灰底圆角 + 放大镜 + 清除 + 搜索），44pt 点击目标
+                        HStack(spacing: 8) {
+                            HStack(spacing: 6) {
+                                Text("搜").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text3)
+                                    .frame(width: 20)
+                                TextField("搜索文件名 / 片名（全盘）", text: $searchText)
+                                    .font(.system(size: 14)).foregroundColor(Theme.text1)
+                                    .submitLabel(.search)
+                                    .onSubmit { doSearch(searchText, pageNo: 1, append: false) }
+                                    .onChange(of: searchText) { v in
+                                        if v.isEmpty && searchMode { exitSearch() }
+                                    }
+                                if !searchText.isEmpty {
+                                    Button { searchText = ""; exitSearch() } label: {
+                                        Text("✕").font(.system(size: 12)).foregroundColor(Theme.text3)
+                                    }
+                                    .frame(width: 28, height: 28)
+                                }
                             }
-                        } else if !searchMode && hasMore {
-                            Button { page += 1; loadDir(dirStack.last!.fid, dirStack.last!.name, page) } label: {
-                                Text("↓ 加载下一页").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
-                                    .frame(maxWidth: .infinity).padding(.vertical, 12)
+                            .padding(.horizontal, 10).frame(height: 44)
+                            .background(Theme.surface2).cornerRadius(12)
+                            Button("搜索") { doSearch(searchText, pageNo: 1, append: false) }
+                                .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.accent)
+                                .frame(minWidth: 44, minHeight: 44)
+                        }
+
+                        Text(status).font(.system(size: 11)).foregroundColor(Theme.text3)
+
+                        if !searchMode && dirStack.count > 1 {
+                            Button { dirStack.removeLast(); page = 1; loadDir(dirStack.last!.fid, dirStack.last!.name, 1) } label: {
+                                Text("↑ 返回上级（\(dirStack.last?.name ?? "")）").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
+                            }
+                        }
+
+                        if !searchMode && dirStack.count > 1 && series.count >= 2 {
+                            Button { playQuarkSeries(1) } label: {
+                                HStack(spacing: 10) {
+                                    Text(">")
+                                        .font(.system(size: 15, weight: .bold)).foregroundColor(Theme.onPrimary)
+                                        .frame(width: 34, height: 34).background(Theme.primary).cornerRadius(12)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text("作为分 P 播放本目录 · \(series.count) 集")
+                                            .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
+                                            .lineLimit(1)
+                                        Text("\(seriesLabel(series.first)) → \(seriesLabel(series.last)) · 按集数排序，仅房主可切 P")
+                                            .font(.system(size: 11)).foregroundColor(Theme.text3).lineLimit(1)
+                                    }
+                                    Spacer()
+                                }
+                                .padding(12).background(Theme.surface2).cornerRadius(18)
                             }
                         }
                     }
+                    .padding(.horizontal, 16)
+                    .padding(.top, 16)
+                    .padding(.bottom, 8)
+
+                    // 文件列表：直接铺在同一层 ScrollView 的 LazyVStack 里，跟随整页滚动
+                    let visible = files.filter { $0.isDir || $0.isVideo }
+                    if visible.isEmpty && !loading {
+                        Text(searchMode ? "没有找到匹配「\(searchKeyword)」的文件" : "该目录没有可播放的文件")
+                            .font(.system(size: 13)).foregroundColor(Theme.text3)
+                            .frame(maxWidth: .infinity).padding(.vertical, 20)
+                    }
+                    ForEach(visible, id: \.fid) { f in
+                        Button { onFile(f) } label: {
+                            HStack(spacing: 10) {
+                                Text(Theme.sym(f.isDir ? "folder" : "play.circle"))
+                                    .foregroundColor(f.isDir ? Theme.text2 : Theme.accent)
+                                Text(f.name).font(.system(size: 13)).foregroundColor(Theme.text1).lineLimit(1)
+                                Spacer()
+                                Text(f.isDir ? "文件夹" : fmtSize(f.size)).font(.system(size: 11)).foregroundColor(Theme.text3)
+                            }
+                            .padding(.vertical, 12).padding(.horizontal, 22)
+                            .frame(minHeight: 44)
+                        }
+                    }
+                    if searchMode && searchHasMore {
+                        Button { doSearch(searchKeyword, pageNo: searchPage + 1, append: true) } label: {
+                            Text("↓ 加载更多结果").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
+                                .frame(maxWidth: .infinity).padding(.vertical, 12)
+                        }
+                    } else if !searchMode && hasMore {
+                        Button { page += 1; loadDir(dirStack.last!.fid, dirStack.last!.name, page) } label: {
+                            Text("↓ 加载下一页").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.accent)
+                                .frame(maxWidth: .infinity).padding(.vertical, 12)
+                        }
+                    }
+                    if loading { ProgressView().frame(maxWidth: .infinity).padding(.vertical, 12) }
                 }
-                if loading { ProgressView().frame(maxWidth: .infinity) }
+                .padding(.bottom, 16)
             }
-            .padding(16).background(Theme.bg)
+            .background(Theme.bg.ignoresSafeArea())
             .navigationTitle("夸克网盘 · 我的网盘").navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } } }
             .onAppear { if !cookieInput.isEmpty { loadDir("0", "根目录", 1) } }
