@@ -637,7 +637,7 @@ enum DanmakuMatch {
             let kind = src.isBili ? "bili_video" : (src.isBuiltin ? src.id : "custom")
             let hit = SearchHit(sourceId: src.id, sourceName: src.name, animeId: cached.animeId,
                                 title: cached.animeTitle, subtitle: "", kind: kind)
-            let items = applyOffset(comments(src, hit, EpisodeHit(episodeId: cached.episodeId, title: cached.episodeTitle)),
+            let items = applyOffset(comments(src, hit: hit, ep: EpisodeHit(episodeId: cached.episodeId, title: cached.episodeTitle)),
                                     offsetSec: cached.offsetSec)
             if !items.isEmpty {
                 return AutoResult(items: items, state: cached, sourceName: "\(src.name) · \(cached.episodeTitle)")

@@ -1914,8 +1914,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                                                 blockWords: LocalStore.shared.danmakuBlockWords,
                                                 convertMode: LocalStore.shared.danmakuConvertMode)
             let mapped = items.map { DanmakuCanvas.DItem(timeMs: $0.timeMs, mode: $0.mode, color: $0.color, fontSize: $0.fontSize, text: $0.text) }
-            DispatchQueue.main.async {
-                if self.state.result?.fileIdentity == identity {
+            DispatchQueue.main.async { [self] in
+                if state.result?.fileIdentity == identity {
                     DanmakuStore.shared.items = mapped
                     DanmakuStore.shared.matchLabel = "\(source.name) · \(ep.title)"
                     state.toast("已匹配 \(items.count) 条弹幕 · \(source.name) · \(ep.title)")
