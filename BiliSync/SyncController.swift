@@ -1121,6 +1121,18 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             SyncplayClient.sdiag("ignore stale list file during switch window file=\(fileId) cur=\(cur)")
             return
         }
+        // F15：切 P 的 List 回灌保护。B 站不同 P 的 fileId 只差 cid，服务端 List（进房 / 重连 /
+        // 成员数变化时重发）很容易把「上一次切换之前」的旧 cid 再送回来，而这种回灌与 4 秒窗口无关，
+        // 一旦发生就会把刚发起的新 P 起播打断 → 表现就是「长时间播放后切 P 没反应、房主一直缓冲」。
+        // 判据保守：只对同一 bvid、不同 cid、且本机当前片源正是刚才切过去的目标时忽略；
+        // 用户真换 BV 或主动切回上一集都会刷新 lastSourceSwitchFile，不会被这条挡住。
+        if fromList, let cur = state.result?.roomFileId, cur != fileId, lastSourceSwitchFile == cur {
+            let a = RoomFileId.parse(cur), b = RoomFileId.parse(fileId)
+            if !a.isQuark && !b.isQuark && !a.bvid.isEmpty && a.bvid == b.bvid {
+                SyncplayClient.sdiag("ignore stale list page (same bvid, older cid) file=\(fileId) cur=\(cur)")
+                return
+            }
+        }
         followRemoteFile(fileId, fromList: fromList, joinPreview: true)
     }
 
