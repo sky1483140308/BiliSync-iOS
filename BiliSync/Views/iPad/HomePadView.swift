@@ -318,11 +318,12 @@ struct HomePadView: View {
         Text(title).font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
     }
 
-    /// 历史房间货架：「我的房间 + 历史加入」合并去重，销毁房间不展示，房码退居元信息行
+    /// 历史房间货架：「我的房间 + 历史加入」合并去重，销毁房间不展示，房码退居元信息行。
+    /// 卡片宽度固定 shelfCardW、间距固定 colGap —— 之前标题不限宽会把卡片撑长，缝隙随标题长短忽大忽小
     private var roomShelf: some View {
         let merged = mergeRoomShelves()
         return ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 14) {
+            HStack(spacing: colGap) {
                 ForEach(merged, id: \.code) { entry in
                     roomCard(entry)
                 }
@@ -335,6 +336,19 @@ struct HomePadView: View {
         let code: String
         let title: String
         let bvid: String
+        let cover: String
+    }
+
+    /// 房间封面：优先复用该房间/该片源的历史片源封面（B 站真实封面），没有则走生成式封面
+    private func roomCoverURL(bvid: String, code: String) -> String {
+        var raw = ""
+        if !bvid.isEmpty, let h = history.first(where: { $0.bvid == bvid && !$0.cover.isEmpty }) {
+            raw = h.cover
+        } else if let h = history.first(where: { ($0.room ?? "") == code && !$0.cover.isEmpty }) {
+            raw = h.cover
+        }
+        if raw.hasPrefix("//") { raw = "https:" + raw }
+        return raw
     }
 
     private func mergeRoomShelves() -> [RoomShelfEntry] {
@@ -344,15 +358,69 @@ struct HomePadView: View {
             let code = LocalStore.normRoom(r.code)
             guard !seen.contains(code), !LocalStore.shared.isRoomDestroyed(code) else { continue }
             seen.insert(code)
-            out.append(RoomShelfEntry(code: code, title: r.title.isEmpty ? "房间 \(code)" : r.title, bvid: r.bvid))
+            out.append(RoomShelfEntry(code: code, title: r.title.isEmpty ? "房间 \(code)" : r.title, bvid: r.bvid,
+                                      cover: roomCoverURL(bvid: r.bvid, code: code)))
         }
         for j in joined {
             let code = LocalStore.normRoom(j.code)
             guard !seen.contains(code), !LocalStore.shared.isRoomDestroyed(code) else { continue }
             seen.insert(code)
-            out.append(RoomShelfEntry(code: code, title: j.title.isEmpty ? "房间 \(code)" : j.title, bvid: ""))
+            out.append(RoomShelfEntry(code: code, title: j.title.isEmpty ? "房间 \(code)" : j.title, bvid: "",
+                                      cover: roomCoverURL(bvid: "", code: code)))
         }
         return out
+    }
+
+    // MARK: - 历史房间生成式封面（成熟方案：真实封面优先 + 确定性渐变 + 首字标识兜底）
+    // 参考 Notion/Linear 的 generative cover：用稳定哈希（不能 String.hashValue，跨启动随机）
+    // 从调色板取一组双色渐变 + 柔和光斑 + 首字大字标，保证没有封面的房间也有辨识度、不撞脸。
+
+    private static let roomCoverPalettes: [[Color]] = [
+        [Color(red: 0.20, green: 0.36, blue: 0.86), Color(red: 0.46, green: 0.24, blue: 0.78)],
+        [Color(red: 0.09, green: 0.55, blue: 0.62), Color(red: 0.15, green: 0.28, blue: 0.72)],
+        [Color(red: 0.84, green: 0.32, blue: 0.48), Color(red: 0.92, green: 0.56, blue: 0.24)],
+        [Color(red: 0.88, green: 0.44, blue: 0.20), Color(red: 0.62, green: 0.22, blue: 0.46)],
+        [Color(red: 0.36, green: 0.30, blue: 0.86), Color(red: 0.13, green: 0.56, blue: 0.74)],
+        [Color(red: 0.12, green: 0.60, blue: 0.44), Color(red: 0.09, green: 0.37, blue: 0.52)]
+    ]
+
+    private func roomCoverPalette(_ seed: String) -> [Color] {
+        var h: UInt64 = 5381
+        for u in seed.unicodeScalars { h = ((h << 5) &+ h) &+ UInt64(u.value) }
+        return Self.roomCoverPalettes[Int(h % UInt64(Self.roomCoverPalettes.count))]
+    }
+
+    private func roomCoverArt(_ e: RoomShelfEntry) -> some View {
+        let cols = roomCoverPalette(e.code)
+        let trimmed = e.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        let initial = trimmed.isEmpty ? String(e.code.prefix(1)) : String(trimmed.prefix(1))
+        return ZStack {
+            LinearGradient(colors: cols, startPoint: .topLeading, endPoint: .bottomTrailing)
+            // 柔和光斑：让纯渐变有层次，不像占位色块
+            Circle().fill(Color.white.opacity(0.16))
+                .frame(width: 120, height: 120).blur(radius: 30)
+                .offset(x: 62, y: -38)
+            Circle().fill(Color.black.opacity(0.22))
+                .frame(width: 150, height: 150).blur(radius: 40)
+                .offset(x: -74, y: 48)
+            Text(initial)
+                .font(.system(size: 62, weight: .heavy))
+                .foregroundColor(.white.opacity(0.92))
+                .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
+            if !e.cover.isEmpty, let url = URL(string: e.cover) {
+                AsyncImage(url: url) { phase in
+                    if let img = phase.image {
+                        img.resizable().aspectRatio(contentMode: .fill)
+                    } else {
+                        Color.clear   // 加载中/失败保留生成式封面
+                    }
+                }
+            }
+            // 底部轻压暗，保证左上角状态胶囊与底部边缘都干净
+            LinearGradient(colors: [.clear, .black.opacity(0.28)], startPoint: .center, endPoint: .bottom)
+        }
+        .frame(width: shelfCardW, height: shelfCardH)
+        .clipShape(RoundedRectangle(cornerRadius: 12))
     }
 
     private func roomCard(_ e: RoomShelfEntry) -> some View {
@@ -362,28 +430,22 @@ struct HomePadView: View {
             enterRoomByCode(code: e.code, savedBvid: e.bvid)
         } label: {
             VStack(alignment: .leading, spacing: 6) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 12)
-                        .fill(Theme.surface2)
-                    Text(e.title)
-                        .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text3)
-                        .lineLimit(1).padding(.horizontal, 10)
-                }
-                .frame(width: shelfCardW, height: shelfCardH)
-                .overlay(alignment: .topLeading) {
-                    if state.currentRoom == e.code {
-                        Text(state.connected ? "放映中" : "已加入")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundColor(Theme.onPrimary)
-                            .padding(.horizontal, 8).padding(.vertical, 3)
-                            .background(Theme.success).cornerRadius(10)
-                            .padding(8)
+                roomCoverArt(e)
+                    .overlay(alignment: .topLeading) {
+                        if state.currentRoom == e.code {
+                            Text(state.connected ? "放映中" : "已加入")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundColor(Theme.onPrimary)
+                                .padding(.horizontal, 8).padding(.vertical, 3)
+                                .background(Theme.success).cornerRadius(10)
+                                .padding(8)
+                        }
                     }
-                }
                 Text(e.title).font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1).lineLimit(1)
                 Text("房码 \(e.code)")
-                    .font(.system(size: 12)).foregroundColor(Theme.text3)
+                    .font(.system(size: 12)).foregroundColor(Theme.text3).lineLimit(1)
             }
+            .frame(width: shelfCardW, alignment: .leading)
         }
         .buttonStyle(.plain)
     }
@@ -398,9 +460,10 @@ struct HomePadView: View {
                     Text("＋ 新建").font(.system(size: 13)).foregroundColor(Theme.text3)
                 }
                 .frame(width: shelfCardW, height: shelfCardH)
-                Text("新房间").font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
-                Text("创建并发布片源").font(.system(size: 12)).foregroundColor(Theme.text3)
+                Text("新房间").font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1).lineLimit(1)
+                Text("创建并发布片源").font(.system(size: 12)).foregroundColor(Theme.text3).lineLimit(1)
             }
+            .frame(width: shelfCardW, alignment: .leading)
         }
         .buttonStyle(.plain)
     }
@@ -446,7 +509,7 @@ struct HomePadView: View {
                             .font(.system(size: 10)).foregroundColor(.white.opacity(0.75)).lineLimit(1)
                     }
                     .padding(.horizontal, 10).padding(.bottom, 8)
-                    .frame(width: 216, alignment: .bottomLeading)
+                    .frame(width: shelfCardW, alignment: .bottomLeading)
                     .background(LinearGradient(colors: [.clear, .black.opacity(0.82)], startPoint: .center, endPoint: .bottom))
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -467,10 +530,11 @@ struct HomePadView: View {
                     Text("＋ 粘贴 B站\n链接解析").font(.system(size: 12)).foregroundColor(Theme.text3)
                         .multilineTextAlignment(.center)
                 }
-                .frame(width: 216, height: 122)
-                Text("解析新片源").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.text1)
-                Text("B站 / 夸克网盘").font(.system(size: 10.5)).foregroundColor(Theme.text3)
+                .frame(width: shelfCardW, height: shelfCardH)
+                Text("解析新片源").font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.text1).lineLimit(1)
+                Text("B站 / 夸克网盘").font(.system(size: 10.5)).foregroundColor(Theme.text3).lineLimit(1)
             }
+            .frame(width: shelfCardW, alignment: .leading)
         }
         .buttonStyle(.plain)
     }
