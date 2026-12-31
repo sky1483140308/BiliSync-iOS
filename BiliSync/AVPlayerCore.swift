@@ -24,7 +24,6 @@ final class AVPlayerCore: NSObject {
     private var stalledObs: NSObjectProtocol?
     private var rateIntent: Float = 1.0
     private var pausedIntent = false
-    private var bufferObs: NSKeyValueObservation?
     private var seekGen = 0
     private(set) var lastPos: Double = 0
     private(set) var lastDur: Double = 0
@@ -48,10 +47,7 @@ final class AVPlayerCore: NSObject {
         return lastDur
     }
     var playingNow: Bool { player?.timeControlStatus == .playing }
-    var isBufferingNow: Bool {
-        (player?.timeControlStatus == .waitingToPlayAtSpecifiedRate)
-            || (player?.currentItem?.isPlaybackBufferEmpty ?? false)
-    }
+    var isBufferingNow: Bool { player?.timeControlStatus == .waitingToPlayAtSpecifiedRate }
     var failedNow: Bool { player?.currentItem?.status == .failed }
 
     /// 渲染层挂到共享 surface（与 VLC drawable 同一视图容器；VLC renew 重建视图后由 attach 重挂）
@@ -78,12 +74,10 @@ final class AVPlayerCore: NSObject {
         lastPos = 0
         lastDur = 0
         let item = AVPlayerItem(url: url)
-        // 缓冲策略（iDroid 实测：起播 1.7s → 可压到近乎瞬时）：不等"攒够"才播，
-        // 靠两级纠偏兜底；同时把前瞻缓冲放宽到 30s，减少中段卡顿
-        item.preferredForwardBufferDuration = 30
+        // 缓冲策略保持 AVPlayer 默认：关掉「等待最小化卡顿」在 iDroid 弱网实测反而更容易间歇卡，
+        // 起播 1.7s 本身已足够好（撤掉激进调参，回审后确认不必要）
         let p = AVPlayer(playerItem: item)
         p.actionAtItemEnd = .none
-        p.automaticallyWaitsToMinimizeStalling = false
         player = p
         attach(view)
 
@@ -132,11 +126,6 @@ final class AVPlayerCore: NSObject {
         ) { [weak self] _ in
             guard let self = self else { return }
             self.onEvent?(.ended, self.position, self.duration)
-        }
-        // 原生缓冲洞察：bufferEmpty 比 timeControlStatus 更早感知卡顿（喂 isBuffering 提前进纠偏静默）
-        bufferObs = item.observe(\.isPlaybackBufferEmpty, options: [.new]) { [weak self] it, _ in
-            guard let self = self, it.isPlaybackBufferEmpty, !self.pausedIntent else { return }
-            self.onEvent?(.buffering, self.position, self.duration)
         }
         // 卡顿
         stalledObs = NotificationCenter.default.addObserver(
@@ -199,7 +188,6 @@ final class AVPlayerCore: NSObject {
         if let t = timeObs { player?.removeTimeObserver(t); timeObs = nil }
         rateObs?.invalidate(); rateObs = nil
         statusObs?.invalidate(); statusObs = nil
-        bufferObs?.invalidate(); bufferObs = nil
         if let e = endedObs { NotificationCenter.default.removeObserver(e); endedObs = nil }
         if let s = stalledObs { NotificationCenter.default.removeObserver(s); stalledObs = nil }
         player?.pause()
