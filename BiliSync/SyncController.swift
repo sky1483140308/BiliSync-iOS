@@ -89,6 +89,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var joinPreviewTarget: Double = -1
     /// 新成员进房对齐目标：房主广播的进度是权威基准（优先于其他成员的 max），-1 表示尚未收到
     private var joinHostTarget: Double = -1
+    /// 最近一次 apply 实际起播位置：切源窗口保护用它判断“接近新片起播点”的状态放行
+    ///（引擎加载中 localPos 读 0，只用 localPos 会误杀新片源的真实房主状态）
+    private var lastApplyStart: Double = -1
     /// 房主最近一次 State/List 进度（仅由房主 setBy==roomOwner 的状态更新）。
     /// 切 P / 换源跟随新片源时起播位置只认房主进度，不用房间最长进度 / 旧集残留 / 本地记忆。
     private var ownerStatePosSec: Double = -1
@@ -945,6 +948,15 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     /// 开始跟随新片源：只认此刻之后更新的房主 State（旧集房主进度由 ownerStateAt 门控过滤）
     private func markOwnerSourceSwitch() {
         sourceSwitchAt = Date()
+        // 关键：清掉跨片源残留。上一部片源的房主进度/房间高水位若不清，
+        // 会泄漏到新片源：起播位置带出旧视频的秒数（新片直接跳到旧片尾），
+        // 成员「同步」按钮永远对齐到旧片位置（605.3 事件）。
+        ownerStatePosSec = -1
+        ownerStateAt = .distantPast
+        state.pendingRoomPos = -1
+        joinPreviewTarget = -1
+        joinHostTarget = -1
+        lastApplyStart = -1
     }
 
     /// 切 P / 换源跟随起播位置（秒）：只认切换之后更新的房主进度；尚无则归 0 等房主心跳对齐
@@ -1307,10 +1319,19 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 窗口内只放行：与自己接近（±3s）的状态、带 setBy 的真实暂停、房主显式拖动（doSeek，
         // 由后面的 remoteSeek 分支处理）；其余一律丢弃，等窗口结束后按房主新集进度对齐。
         // （本机回显已在函数入口过滤，不会走到这里。）
-        if now.timeIntervalSince(sourceSwitchAt) < 8.0 && !(doSeek && setBy != nil && setBy != state.nickname) {
+        // 切 P / 换源窗口保护。窗口内策略：
+        //  · 房主状态一律放行 —— Syncplay 服务端按发送者 FIFO 中继，Set.file 之后到达的
+        //    房主状态必然是新集状态（旧的迟到尾巴会在 Set 之前到达、已被 markOwnerSourceSwitch 清掉）
+        //  · 其他成员的状态一律丢弃（他们还在旧集位置/落后位置，跟随=被拽走）
+        //  · 起播保护/加载期 localPos 读 0：用 lastApplyStart 豁免“接近新片起播点”的状态
+        if now.timeIntervalSince(sourceSwitchAt) < 8.0,
+           !previewLockActive(now: now), hasSyncedRoomState,
+           !(doSeek && setBy != nil && setBy != state.nickname) {
             let realPause = paused && setBy != nil
+            let isOwnerState = setBy == state.roomOwner
             let near = abs(localPos - target) <= 3.0
-            if !near && !realPause {
+            let nearStart = lastApplyStart > 0.5 && abs(target - lastApplyStart) <= 3.0
+            if !isOwnerState && !near && !nearStart && !realPause {
                 SyncplayClient.sdiag("drop stale-old-P state in switch window setBy=\(setBy ?? "nil") target=\(String(format: "%.1f", target)) my=\(String(format: "%.1f", localPos))")
                 return
             }
@@ -1947,6 +1968,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             safeStart = res.isQuark ? max(0, Double(effDur) - 5.0) : 0
         }
         state.posSec = safeStart
+        lastApplyStart = safeStart
         previewPaused = previewPause
         if previewPause {
             joinPreviewPending = false
@@ -2098,7 +2120,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             state.toast("已将当前进度同步给房间")
             return
         }
-        let target = max(expectedOwnerPos(), state.pendingRoomPos)
+        // 只用 expectedOwnerPos（房主实时位置）：pendingRoomPos 是“最高水位”，
+        // 房主回拖后它会停在高处，用它会把成员拽到房主已经离开的位置
+        let target = expectedOwnerPos()
         if target > 0.5 {
             state.posSec = target
             PlayerEngine.shared.seekWhenReady(target)
