@@ -36,39 +36,39 @@ struct QuarkBrowserSheet: View {
                                 Button { showQrLogin = true } label: {
                                     HStack(spacing: 8) {
                                         Text("扫码登录夸克网盘（推荐）")
-                                            .font(Theme.Type.sub(.semibold)).foregroundColor(Theme.onPrimary)
+                                            .font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.onPrimary)
                                         Spacer()
-                                        Text("用夸克 App 扫码 >").font(Theme.Type.caption()).foregroundColor(Theme.onPrimary.opacity(0.8))
+                                        Text("用夸克 App 扫码 >").font(Theme.Typo.caption()).foregroundColor(Theme.onPrimary.opacity(0.8))
                                     }
                                     .padding(.horizontal, 16).padding(.vertical, 13)
                                     .background(Theme.primary).cornerRadius(16)
                                 }
                                 Text("或手动粘贴 Cookie（扫码失效时的备用方式）")
-                                    .font(Theme.Type.caption(.medium)).foregroundColor(Theme.text2)
+                                    .font(Theme.Typo.caption(.medium)).foregroundColor(Theme.text2)
                                 TextEditor(text: $cookieInput)
-                                    .foregroundColor(Theme.text1).font(Theme.Type.caption())
+                                    .foregroundColor(Theme.text1).font(Theme.Typo.caption())
                                     .frame(minHeight: 78)
                                     .padding(8).background(Theme.surface2).cornerRadius(12)
                                 Text("Chrome 登录 pan.quark.cn → F12 → Network → 点任意 drive-pc.quark.cn 请求 → Request Headers 里 Cookie: 只复制冒号后的一整段（须含 __pus、__puus，不要带 Cookie: 前缀、引号或花括号）。私有文件需会员账号才能满速。")
-                                    .font(Theme.Type.caption()).foregroundColor(Theme.text3)
+                                    .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
                                 PrimaryButton(title: "测试登录并列出文件") { loadDir("0", "根目录", 1) }
                             }
                         } else {
                             HStack {
-                                Text("已登录 · \(dirStack.last?.name ?? "根目录")").font(Theme.Type.caption(.medium)).foregroundColor(Theme.text1)
+                                Text("已登录 · \(dirStack.last?.name ?? "根目录")").font(Theme.Typo.caption(.medium)).foregroundColor(Theme.text1)
                                 Spacer()
                                 Button("更换 Cookie") { showCookie = true }
-                                    .font(Theme.Type.caption()).foregroundColor(Theme.accent)
+                                    .font(Theme.Typo.caption()).foregroundColor(Theme.accent)
                             }
                         }
 
                         // 全盘搜索栏（iOS 风格：灰底圆角 + 放大镜 + 清除 + 搜索），44pt 点击目标
                         HStack(spacing: 8) {
                             HStack(spacing: 6) {
-                                Text("搜").font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text3)
+                                Text("搜").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text3)
                                     .frame(width: 20)
                                 TextField("搜索文件名 / 片名（全盘）", text: $searchText)
-                                    .font(Theme.Type.sub()).foregroundColor(Theme.text1)
+                                    .font(Theme.Typo.sub()).foregroundColor(Theme.text1)
                                     .submitLabel(.search)
                                     .onSubmit { doSearch(searchText, pageNo: 1, append: false) }
                                     .onChange(of: searchText) { v in
@@ -76,7 +76,7 @@ struct QuarkBrowserSheet: View {
                                     }
                                 if !searchText.isEmpty {
                                     Button { searchText = ""; exitSearch() } label: {
-                                        Text("✕").font(Theme.Type.caption()).foregroundColor(Theme.text3)
+                                        Text("✕").font(Theme.Typo.caption()).foregroundColor(Theme.text3)
                                     }
                                     .frame(width: 28, height: 28)
                                 }
@@ -84,15 +84,15 @@ struct QuarkBrowserSheet: View {
                             .padding(.horizontal, 10).frame(height: 44)
                             .background(Theme.surface2).cornerRadius(12)
                             Button("搜索") { doSearch(searchText, pageNo: 1, append: false) }
-                                .font(Theme.Type.sub(.semibold)).foregroundColor(Theme.accent)
+                                .font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.accent)
                                 .frame(minWidth: 44, minHeight: 44)
                         }
 
-                        Text(status).font(Theme.Type.caption()).foregroundColor(Theme.text3)
+                        Text(status).font(Theme.Typo.caption()).foregroundColor(Theme.text3)
 
                         if !searchMode && dirStack.count > 1 {
                             Button { dirStack.removeLast(); page = 1; loadDir(dirStack.last!.fid, dirStack.last!.name, 1) } label: {
-                                Text("↑ 返回上级（\(dirStack.last?.name ?? "")）").font(Theme.Type.caption(.semibold)).foregroundColor(Theme.accent)
+                                Text("↑ 返回上级（\(dirStack.last?.name ?? "")）").font(Theme.Typo.caption(.semibold)).foregroundColor(Theme.accent)
                             }
                         }
 
@@ -100,14 +100,14 @@ struct QuarkBrowserSheet: View {
                             Button { playQuarkSeries(1) } label: {
                                 HStack(spacing: 10) {
                                     Text(">")
-                                        .font(Theme.Type.sub(.bold)).foregroundColor(Theme.onPrimary)
+                                        .font(Theme.Typo.sub(.bold)).foregroundColor(Theme.onPrimary)
                                         .frame(width: 34, height: 34).background(Theme.primary).cornerRadius(12)
                                     VStack(alignment: .leading, spacing: 2) {
                                         Text("作为分 P 播放本目录 · \(series.count) 集")
-                                            .font(Theme.Type.caption(.semibold)).foregroundColor(Theme.text1)
+                                            .font(Theme.Typo.caption(.semibold)).foregroundColor(Theme.text1)
                                             .lineLimit(1)
                                         Text("\(seriesLabel(series.first)) → \(seriesLabel(series.last)) · 按集数排序，仅房主可切 P")
-                                            .font(Theme.Type.caption()).foregroundColor(Theme.text3).lineLimit(1)
+                                            .font(Theme.Typo.caption()).foregroundColor(Theme.text3).lineLimit(1)
                                     }
                                     Spacer()
                                 }
@@ -123,7 +123,7 @@ struct QuarkBrowserSheet: View {
                     let visible = files.filter { $0.isDir || $0.isVideo }
                     if visible.isEmpty && !loading {
                         Text(searchMode ? "没有找到匹配「\(searchKeyword)」的文件" : "该目录没有可播放的文件")
-                            .font(Theme.Type.caption()).foregroundColor(Theme.text3)
+                            .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
                             .frame(maxWidth: .infinity).padding(.vertical, 20)
                     }
                     ForEach(visible, id: \.fid) { f in
@@ -131,9 +131,9 @@ struct QuarkBrowserSheet: View {
                             HStack(spacing: 10) {
                                 Text(Theme.sym(f.isDir ? "folder" : "play.circle"))
                                     .foregroundColor(f.isDir ? Theme.text2 : Theme.accent)
-                                Text(f.name).font(Theme.Type.caption()).foregroundColor(Theme.text1).lineLimit(1)
+                                Text(f.name).font(Theme.Typo.caption()).foregroundColor(Theme.text1).lineLimit(1)
                                 Spacer()
-                                Text(f.isDir ? "文件夹" : fmtSize(f.size)).font(Theme.Type.caption()).foregroundColor(Theme.text3)
+                                Text(f.isDir ? "文件夹" : fmtSize(f.size)).font(Theme.Typo.caption()).foregroundColor(Theme.text3)
                             }
                             .padding(.vertical, 12).padding(.horizontal, 22)
                             .frame(minHeight: 44)
@@ -141,12 +141,12 @@ struct QuarkBrowserSheet: View {
                     }
                     if searchMode && searchHasMore {
                         Button { doSearch(searchKeyword, pageNo: searchPage + 1, append: true) } label: {
-                            Text("↓ 加载更多结果").font(Theme.Type.caption(.semibold)).foregroundColor(Theme.accent)
+                            Text("↓ 加载更多结果").font(Theme.Typo.caption(.semibold)).foregroundColor(Theme.accent)
                                 .frame(maxWidth: .infinity).padding(.vertical, 12)
                         }
                     } else if !searchMode && hasMore {
                         Button { page += 1; loadDir(dirStack.last!.fid, dirStack.last!.name, page) } label: {
-                            Text("↓ 加载下一页").font(Theme.Type.caption(.semibold)).foregroundColor(Theme.accent)
+                            Text("↓ 加载下一页").font(Theme.Typo.caption(.semibold)).foregroundColor(Theme.accent)
                                 .frame(maxWidth: .infinity).padding(.vertical, 12)
                         }
                     }
@@ -383,7 +383,7 @@ struct QuarkQrLoginSheet: View {
 
     var body: some View {
         VStack(spacing: 16) {
-            Text("扫码登录夸克网盘").font(Theme.Type.title(.bold)).foregroundColor(Theme.text1)
+            Text("扫码登录夸克网盘").font(Theme.Typo.title(.bold)).foregroundColor(Theme.text1)
             if let img = qr?.image {
                 Image(uiImage: img)
                     .interpolation(.none).resizable().scaledToFit()
@@ -393,15 +393,15 @@ struct QuarkQrLoginSheet: View {
                 Rectangle().fill(Theme.surface2).frame(width: 220, height: 220).cornerRadius(16)
                     .overlay(ProgressView())
             }
-            Text(status).font(Theme.Type.caption()).foregroundColor(Theme.text2)
+            Text(status).font(Theme.Typo.caption()).foregroundColor(Theme.text2)
                 .multilineTextAlignment(.center)
             Text("打开手机「夸克 App」→ 扫一扫 → 确认登录。二维码约 5 分钟有效，过期请刷新。")
-                .font(Theme.Type.caption()).foregroundColor(Theme.text3)
+                .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
                 .multilineTextAlignment(.center)
             Button("刷新二维码") { newQr() }
-                .font(Theme.Type.sub(.semibold)).foregroundColor(Theme.accent)
+                .font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.accent)
             Button("取消") { dismiss() }
-                .font(Theme.Type.sub()).foregroundColor(Theme.text3)
+                .font(Theme.Typo.sub()).foregroundColor(Theme.text3)
         }
         .padding(24).background(Theme.bg)
         .onAppear { newQr() }

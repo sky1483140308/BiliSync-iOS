@@ -52,7 +52,7 @@ struct DanmakuSourcesSheet: View {
                         .background(Theme.surface).cornerRadius(16)
 
                         Text("内置兜底源（爱奇艺 / 腾讯视频 / 人人）默认启用，仅当 B站与自建源都没有匹配结果时才会启用，无需配置。自建源填御坂 / 弹弹play 兼容地址（到 /api/v1/<Token> 这一层）。")
-                            .font(Theme.Type.caption()).foregroundColor(Theme.text3)
+                            .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
                             .padding(.horizontal, 16)
                     }
                     .padding(16)
@@ -70,8 +70,8 @@ struct DanmakuSourcesSheet: View {
         HStack(spacing: 0) {
             Text("").frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(Theme.Type.body()).foregroundColor(Theme.text1).lineLimit(1)
-                Text(sub).font(Theme.Type.caption()).foregroundColor(Theme.text3).lineLimit(1)
+                Text(title).font(Theme.Typo.body()).foregroundColor(Theme.text1).lineLimit(1)
+                Text(sub).font(Theme.Typo.caption()).foregroundColor(Theme.text3).lineLimit(1)
                     .truncationMode(.tail)
             }
             .contentShape(Rectangle())
@@ -92,9 +92,9 @@ struct DanmakuSourcesSheet: View {
         Button(action: action) {
             HStack(spacing: 0) {
                 Text("").frame(width: 24)
-                Text(title).font(Theme.Type.body()).foregroundColor(Theme.accent)
+                Text(title).font(Theme.Typo.body()).foregroundColor(Theme.accent)
                 Spacer()
-                Text(">").font(Theme.Type.sub()).foregroundColor(Theme.text3).frame(width: 16)
+                Text(">").font(Theme.Typo.sub()).foregroundColor(Theme.text3).frame(width: 16)
             }
             .padding(.horizontal, 16).frame(minHeight: 52).contentShape(Rectangle())
         }.buttonStyle(.pressable)
@@ -113,23 +113,23 @@ struct DanmakuSourceEditView: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(spacing: 0) {
                 HStack {
-                    Text("名称").font(Theme.Type.body()).foregroundColor(Theme.text1).frame(width: 56)
+                    Text("名称").font(Theme.Typo.body()).foregroundColor(Theme.text1).frame(width: 56)
                     TextField("例如：御坂弹幕", text: $name)
-                        .font(Theme.Type.body()).foregroundColor(Theme.text1)
+                        .font(Theme.Typo.body()).foregroundColor(Theme.text1)
                 }
                 .padding(.horizontal, 16).frame(minHeight: 52)
                 Divider().background(Theme.surface3).padding(.leading, 16)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("接口地址").font(Theme.Type.caption()).foregroundColor(Theme.text2)
+                    Text("接口地址").font(Theme.Typo.caption()).foregroundColor(Theme.text2)
                     TextField("http://192.168.5.10:7768/api/v1/<Token>", text: $url)
-                        .font(Theme.Type.sub()).foregroundColor(Theme.text1)
+                        .font(Theme.Typo.sub()).foregroundColor(Theme.text1)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
             }
             .background(Theme.surface).cornerRadius(16)
             Text("填到 /api/v1/<Token> 这一层，App 会拼接 /search/anime、/search/episodes、/comment/{episodeId}。地址仅保存在本机，不随房间传给他人。")
-                .font(Theme.Type.caption()).foregroundColor(Theme.text3).padding(.horizontal, 16)
+                .font(Theme.Typo.caption()).foregroundColor(Theme.text3).padding(.horizontal, 16)
             Spacer()
             Button("保存") {
                 let s = source == nil
@@ -143,7 +143,7 @@ struct DanmakuSourceEditView: View {
                 }
                 onSave(s)
             }
-            .font(Theme.Type.sub(.semibold)).foregroundColor(Theme.onPrimary)
+            .font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.onPrimary)
             .frame(maxWidth: .infinity, minHeight: 46).background(Theme.primary).cornerRadius(16)
             .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
         }
@@ -162,9 +162,9 @@ struct DanmakuBlockWordsSheet: View {
         NavigationView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("逗号、换行或分号分隔；命中即不显示该条弹幕。")
-                    .font(Theme.Type.caption()).foregroundColor(Theme.text2)
+                    .font(Theme.Typo.caption()).foregroundColor(Theme.text2)
                 TextEditor(text: $text)
-                    .font(Theme.Type.sub()).foregroundColor(Theme.text1)
+                    .font(Theme.Typo.sub()).foregroundColor(Theme.text1)
                     .frame(minHeight: 180)
                     .padding(8).background(Theme.surface).cornerRadius(14)
                 Spacer()
@@ -196,9 +196,9 @@ struct DanmakuConvertPicker: View {
                         LocalStore.shared.danmakuConvertMode = m
                     } label: {
                         HStack {
-                            Text(label).font(Theme.Type.body()).foregroundColor(Theme.text1)
+                            Text(label).font(Theme.Typo.body()).foregroundColor(Theme.text1)
                             Spacer()
-                            if mode == m { Text("√").font(Theme.Type.body(.semibold)).foregroundColor(Theme.accent) }
+                            if mode == m { Text("√").font(Theme.Typo.body(.semibold)).foregroundColor(Theme.accent) }
                         }
                         .padding(.horizontal, 16).frame(minHeight: 52).contentShape(Rectangle())
                     }.buttonStyle(.pressable)

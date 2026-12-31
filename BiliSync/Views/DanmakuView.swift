@@ -197,10 +197,10 @@ struct DanmakuSettingsPanel: View {
             Theme.bg.ignoresSafeArea()
             VStack(spacing: 0) {
                 HStack {
-                    Text("弹幕设置").font(Theme.Type.body(.semibold)).foregroundColor(Theme.text1)
+                    Text("弹幕设置").font(Theme.Typo.body(.semibold)).foregroundColor(Theme.text1)
                     Spacer()
                     Button { dismiss() } label: {
-                        Text("关闭").font(Theme.Type.sub(.semibold)).foregroundColor(Theme.accent)
+                        Text("关闭").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.accent)
                     }
                 }
                 .padding(.horizontal, 18).padding(.vertical, 14)
@@ -209,7 +209,7 @@ struct DanmakuSettingsPanel: View {
                     VStack(alignment: .leading, spacing: 18) {
                         // 显示弹幕 / 关闭弹幕（与安卓一致，关闭时清空已装载弹幕）
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("显示弹幕").font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text2)
+                            Text("显示弹幕").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text2)
                             HStack(spacing: 10) {
                                 chip("显示弹幕", selected: state.danmakuOn) {
                                     state.danmakuOn = true
@@ -222,7 +222,7 @@ struct DanmakuSettingsPanel: View {
                         }
                         // 覆盖区域
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("覆盖区域").font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text2)
+                            Text("覆盖区域").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text2)
                             HStack(spacing: 10) {
                                 ForEach(coverageOpts.indices, id: \.self) { i in
                                     chip(coverageOpts[i].1, selected: isCoverageSelected(coverageOpts[i].0)) {
@@ -233,7 +233,7 @@ struct DanmakuSettingsPanel: View {
                         }
                         // 底部字幕避让
                         HStack {
-                            Text("不遮挡底部字幕").font(Theme.Type.sub()).foregroundColor(Theme.text1)
+                            Text("不遮挡底部字幕").font(Theme.Typo.sub()).foregroundColor(Theme.text1)
                             Spacer()
                             Toggle("", isOn: Binding(
                                 get: { state.danmakuBottomReserve },
@@ -246,10 +246,10 @@ struct DanmakuSettingsPanel: View {
                         // 字体大小
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Text("字体大小").font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text2)
+                                Text("字体大小").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text2)
                                 Spacer()
                                 Text("≈\(Int(round(17 * state.danmakuFontScale)))sp")
-                                    .font(Theme.Type.caption()).foregroundColor(Theme.text2)
+                                    .font(Theme.Typo.caption()).foregroundColor(Theme.text2)
                             }
                             HStack(spacing: 10) {
                                 ForEach(fontOpts.indices, id: \.self) { i in
@@ -264,17 +264,17 @@ struct DanmakuSettingsPanel: View {
                             ), in: 0.6...1.8, step: 0.05)
                             .accentColor(Theme.accent)
                             HStack {
-                                Text("小").font(Theme.Type.caption()).foregroundColor(Theme.text2)
+                                Text("小").font(Theme.Typo.caption()).foregroundColor(Theme.text2)
                                 Spacer()
-                                Text("大").font(Theme.Type.caption()).foregroundColor(Theme.text2)
+                                Text("大").font(Theme.Typo.caption()).foregroundColor(Theme.text2)
                             }
                         }
                         // 不透明度
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text("不透明度").font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text2)
+                                Text("不透明度").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text2)
                                 Spacer()
-                                Text("\(Int((state.danmakuOpacity * 100).rounded()))%").font(Theme.Type.caption()).foregroundColor(Theme.text2)
+                                Text("\(Int((state.danmakuOpacity * 100).rounded()))%").font(Theme.Typo.caption()).foregroundColor(Theme.text2)
                             }
                             Slider(value: Binding(
                                 get: { Double(state.danmakuOpacity) },
@@ -285,9 +285,9 @@ struct DanmakuSettingsPanel: View {
                         // 滚动速度（滚动时长）
                         VStack(alignment: .leading, spacing: 6) {
                             HStack {
-                                Text("滚动速度").font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text2)
+                                Text("滚动速度").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text2)
                                 Spacer()
-                                Text(String(format: "%.1f 秒", state.danmakuScrollDuration)).font(Theme.Type.caption()).foregroundColor(Theme.text2)
+                                Text(String(format: "%.1f 秒", state.danmakuScrollDuration)).font(Theme.Typo.caption()).foregroundColor(Theme.text2)
                             }
                             Slider(value: Binding(
                                 get: { Double(state.danmakuScrollDuration) },
@@ -295,14 +295,14 @@ struct DanmakuSettingsPanel: View {
                             ), in: 4...12, step: 0.5)
                             .accentColor(Theme.accent)
                             HStack {
-                                Text("快").font(Theme.Type.caption()).foregroundColor(Theme.text2)
+                                Text("快").font(Theme.Typo.caption()).foregroundColor(Theme.text2)
                                 Spacer()
-                                Text("慢").font(Theme.Type.caption()).foregroundColor(Theme.text2)
+                                Text("慢").font(Theme.Typo.caption()).foregroundColor(Theme.text2)
                             }
                         }
                         // 描边
                         VStack(alignment: .leading, spacing: 10) {
-                            Text("描边").font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text2)
+                            Text("描边").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text2)
                             HStack(spacing: 10) {
                                 ForEach(strokeOpts.indices, id: \.self) { i in
                                     chip(strokeOpts[i].1, selected: abs(state.danmakuStroke - strokeOpts[i].0) < 0.05) {
@@ -313,7 +313,7 @@ struct DanmakuSettingsPanel: View {
                         }
                         // 隐藏某类弹幕
                         VStack(alignment: .leading, spacing: 0) {
-                            Text("隐藏弹幕").font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text2).padding(.bottom, 2)
+                            Text("隐藏弹幕").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text2).padding(.bottom, 2)
                             hideToggle("滚动弹幕", on: Binding(
                                 get: { state.danmakuHideScroll },
                                 set: { v in state.danmakuHideScroll = v; LocalStore.shared.setDanmakuHideScroll(v) }))
@@ -325,13 +325,13 @@ struct DanmakuSettingsPanel: View {
                                 set: { v in state.danmakuHideBottom = v; LocalStore.shared.setDanmakuHideBottom(v) }))
                         }
                         Text("覆盖区域 20% 只占画面顶部一条；全屏会铺满整个播放器。字体大小按 17sp 为「标准」基准。滚动时长越大弹幕飘得越慢、同屏越多。")
-                            .font(Theme.Type.caption()).foregroundColor(Theme.text2)
+                            .font(Theme.Typo.caption()).foregroundColor(Theme.text2)
                     }
                     .padding(.horizontal, 18).padding(.vertical, 16)
                 }
                 Divider().background(Theme.surface2)
                 Button { dismiss() } label: {
-                    Text("完成").font(Theme.Type.sub(.semibold)).foregroundColor(Theme.onPrimary)
+                    Text("完成").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.onPrimary)
                         .frame(maxWidth: .infinity).padding(.vertical, 14)
                         .background(Theme.accent).cornerRadius(12)
                         .padding(.horizontal, 18).padding(.vertical, 10)
@@ -373,7 +373,7 @@ struct DanmakuSettingsPanel: View {
     }
     private func hideToggle(_ title: String, on: Binding<Bool>) -> some View {
         HStack {
-            Text(title).font(Theme.Type.sub()).foregroundColor(Theme.text1)
+            Text(title).font(Theme.Typo.sub()).foregroundColor(Theme.text1)
             Spacer()
             Toggle("", isOn: on).labelsHidden()
         }
@@ -383,7 +383,7 @@ struct DanmakuSettingsPanel: View {
     private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
-                .font(Theme.Type.caption(.semibold))
+                .font(Theme.Typo.caption(.semibold))
                 .foregroundColor(selected ? Theme.onPrimary : Theme.text1)
                 .frame(maxWidth: .infinity)
                 .padding(.vertical, 10)

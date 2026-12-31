@@ -90,7 +90,7 @@ enum Theme {
 
 /// 语义字阶（Apple HIG + Clean 约定：5 档，禁止散填裸字号，字重作为可选参数）
 extension Theme {
-    enum Type {
+    enum Typo {
         /// 浮层/页面大标题：20pt（强调时显式传 .bold / .semibold）
         static func title(_ weight: Font.Weight = .regular) -> Font { .system(size: 20, weight: weight) }
         /// 行主标题 / 正文：16pt
@@ -136,7 +136,7 @@ struct PrimaryButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(Theme.Type.body(.semibold))
+                .font(Theme.Typo.body(.semibold))
                 .foregroundColor(Theme.onPrimary)
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .background(Theme.primary)
@@ -151,7 +151,7 @@ struct SecondaryButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(Theme.Type.body(.semibold))
+                .font(Theme.Typo.body(.semibold))
                 .foregroundColor(Theme.text1)
                 .frame(maxWidth: .infinity, minHeight: 52)
                 .background(Theme.surface2)
@@ -169,9 +169,9 @@ struct SettingRow: View {
         Button(action: { action?() }) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(title).font(Theme.Type.body(.medium)).foregroundColor(Theme.text1)
+                    Text(title).font(Theme.Typo.body(.medium)).foregroundColor(Theme.text1)
                     if let s = subtitle {
-                        Text(s).font(Theme.Type.caption()).foregroundColor(Theme.text3)
+                        Text(s).font(Theme.Typo.caption()).foregroundColor(Theme.text3)
                     }
                 }
                 Spacer()
@@ -179,7 +179,7 @@ struct SettingRow: View {
                 // 「同行箭头比上下行的箭头左右跳、垂直偏上」的对不齐问题
                 if chevron {
                     Text(Theme.sym("chevron.right"))
-                        .font(Theme.Type.caption(.medium)).foregroundColor(Theme.text3)
+                        .font(Theme.Typo.caption(.medium)).foregroundColor(Theme.text3)
                         .frame(width: 12, alignment: .trailing)
                 }
             }
@@ -201,7 +201,7 @@ struct Chip: View {
     var body: some View {
         Button(action: action) {
             Text(text)
-                .font(Theme.Type.caption(selected ? .semibold : .regular))
+                .font(Theme.Typo.caption(selected ? .semibold : .regular))
                 // 容器染色选中态：选中标签保持可读墨色文字，用强调色容器底标记（定稿 §2.2）
                 .foregroundColor(selected ? Theme.text1 : Theme.text3)
                 .padding(.horizontal, 16).padding(.vertical, 8)

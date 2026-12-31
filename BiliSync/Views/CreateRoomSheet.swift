@@ -25,7 +25,7 @@ struct CreateRoomSheet: View {
                 HStack {
                     Spacer()
                     Button { dismiss() } label: {
-                        Text("×").font(Theme.Type.body(.medium))
+                        Text("×").font(Theme.Typo.body(.medium))
                             .foregroundColor(Theme.text3)
                             .frame(width: 30, height: 30)
                             .background(Theme.surface2)
@@ -40,9 +40,9 @@ struct CreateRoomSheet: View {
                 VStack(alignment: .leading, spacing: 14) {
                     // Header
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("开个房间").font(Theme.Type.value(.bold)).foregroundColor(Theme.text1)
+                        Text("开个房间").font(Theme.Typo.value(.bold)).foregroundColor(Theme.text1)
                         Text("先选片从哪来，选好视频就能生成房间码")
-                            .font(Theme.Type.sub()).foregroundColor(Theme.text2)
+                            .font(Theme.Typo.sub()).foregroundColor(Theme.text2)
                     }
                     .padding(.horizontal, 6)
 
@@ -66,13 +66,13 @@ struct CreateRoomSheet: View {
                         } label: {
                             HStack(spacing: 10) {
                                 VStack(alignment: .leading, spacing: 3) {
-                                    Text("邀请链接填写").font(Theme.Type.body(.medium)).foregroundColor(Theme.text1)
+                                    Text("邀请链接填写").font(Theme.Typo.body(.medium)).foregroundColor(Theme.text1)
                                     Text("粘贴好友发来的邀请链接或 B 站链接")
-                                        .font(Theme.Type.caption()).foregroundColor(Theme.text3)
+                                        .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
                                 }
                                 Spacer()
                                 Text(inviteExpanded ? "⌄" : ">")
-                                    .font(Theme.Type.sub()).foregroundColor(Theme.text3)
+                                    .font(Theme.Typo.sub()).foregroundColor(Theme.text3)
                             }
                             .padding(.horizontal, 16).padding(.vertical, 14)
                         }
@@ -87,7 +87,7 @@ struct CreateRoomSheet: View {
                                     dismiss(); onInviteLink(raw)
                                 } label: {
                                     Text("填入并生成房间码")
-                                        .font(Theme.Type.sub(.semibold))
+                                        .font(Theme.Typo.sub(.semibold))
                                         .foregroundColor(Theme.onPrimary)
                                         .frame(maxWidth: .infinity).frame(height: 46)
                                         .background(Theme.primary).cornerRadius(14)
@@ -101,7 +101,7 @@ struct CreateRoomSheet: View {
 
                     // 体验片
                     Text("没想好看什么？先用体验片试试")
-                        .font(Theme.Type.caption()).foregroundColor(Theme.text3)
+                        .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
                         .padding(.horizontal, 16).padding(.top, 10)
 
                     VStack(spacing: 0) {
@@ -118,7 +118,7 @@ struct CreateRoomSheet: View {
                             Rectangle().fill(Color.black).cornerRadius(16)
                             VStack(alignment: .leading) {
                                 Text("B站解析 / 预览")
-                                    .font(Theme.Type.caption()).foregroundColor(.white.opacity(0.72))
+                                    .font(Theme.Typo.caption()).foregroundColor(.white.opacity(0.72))
                                     .padding(.horizontal, 10).padding(.vertical, 5)
                                     .background(Color.white.opacity(0.12)).cornerRadius(8)
                                 Spacer()
@@ -127,7 +127,7 @@ struct CreateRoomSheet: View {
                             .padding(12)
                             Circle().fill(Color.white.opacity(0.22))
                                 .frame(width: 56, height: 56)
-                                .overlay(Text("▶").font(Theme.Type.title()).foregroundColor(.white))
+                                .overlay(Text("▶").font(Theme.Typo.title()).foregroundColor(.white))
                         }
                     }
                     .aspectRatio(16 / 9, contentMode: .fit)
@@ -135,7 +135,7 @@ struct CreateRoomSheet: View {
 
                     // 选片帮助
                     Button { dismiss(); onHelp() } label: {
-                        Text("选片帮助").font(Theme.Type.sub(.medium))
+                        Text("选片帮助").font(Theme.Typo.sub(.medium))
                             .foregroundColor(.blue)
                             .frame(maxWidth: .infinity).padding(.vertical, 12)
                     }
@@ -150,11 +150,11 @@ struct CreateRoomSheet: View {
         Button(action: action) {
             HStack(spacing: 10) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(Theme.Type.body(.medium)).foregroundColor(Theme.text1)
-                    Text(sub).font(Theme.Type.caption()).foregroundColor(Theme.text3)
+                    Text(title).font(Theme.Typo.body(.medium)).foregroundColor(Theme.text1)
+                    Text(sub).font(Theme.Typo.caption()).foregroundColor(Theme.text3)
                 }
                 Spacer()
-                Text(">").font(Theme.Type.body()).foregroundColor(Theme.text3)
+                Text(">").font(Theme.Typo.body()).foregroundColor(Theme.text3)
             }
             .padding(.horizontal, 16).padding(.vertical, 14)
         }
@@ -163,15 +163,15 @@ struct CreateRoomSheet: View {
     private func demoRow(ch: String, title: String, sub: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Text(ch).font(Theme.Type.body(.medium))
+                Text(ch).font(Theme.Typo.body(.medium))
                     .foregroundColor(Theme.text3)
                     .frame(width: 38, height: 38).background(Theme.surface2).cornerRadius(10)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(Theme.Type.body(.medium)).foregroundColor(Theme.text1)
-                    Text(sub).font(Theme.Type.caption()).foregroundColor(Theme.text3)
+                    Text(title).font(Theme.Typo.body(.medium)).foregroundColor(Theme.text1)
+                    Text(sub).font(Theme.Typo.caption()).foregroundColor(Theme.text3)
                 }
                 Spacer()
-                Text("开房").font(Theme.Type.body(.medium)).foregroundColor(.blue)
+                Text("开房").font(Theme.Typo.body(.medium)).foregroundColor(.blue)
             }
             .padding(.horizontal, 16).padding(.vertical, 11)
         }
