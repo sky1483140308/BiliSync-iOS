@@ -872,12 +872,13 @@ struct PlayerView: View {
     /// 进度拖动 / ±10s：乐观更新 UI + 1.8s 保护窗口，避免 VLC seek 生效前被旧位置回调或房间状态拉回
     /// 成员（房间内非房主）：进度拖动权限禁用，进度条只跟随房主（SyncWe 式权限模型）
     private var memberReadOnly: Bool {
-        sync.state.syncEnabled && !sync.state.roomOwner.isEmpty && sync.state.roomOwner != sync.state.nickname
+        let st = AppState.shared
+        return st.syncEnabled && !st.roomOwner.isEmpty && st.roomOwner != st.nickname
     }
 
     private func seekTo(_ target: Double) {
         if memberReadOnly {
-            sync.state.toast("进度跟随房主，成员不能拖动")
+            state.toast("进度跟随房主，成员不能拖动")
             return
         }
         let t = max(0, min(target, progressCeiling))
