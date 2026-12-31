@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 /**
  * iPad 首页（定稿 §3）
@@ -339,16 +340,26 @@ struct HomePadView: View {
         let cover: String
     }
 
-    /// 房间封面：优先复用该房间/该片源的历史片源封面（B 站真实封面），没有则走生成式封面
+    /// 房间封面：真实封面优先 ——
+    /// 1) 夸克片源先查本地刮削封面缓存（quark_covers，路径以 / 开头）→ 2) B 站历史封面（// 补 https:）
+    /// → 3) 房间最近历史片源封面；都没有返回空串走生成式封面兜底。
     private func roomCoverURL(bvid: String, code: String) -> String {
-        var raw = ""
-        if !bvid.isEmpty, let h = history.first(where: { $0.bvid == bvid && !$0.cover.isEmpty }) {
-            raw = h.cover
-        } else if let h = history.first(where: { ($0.room ?? "") == code && !$0.cover.isEmpty }) {
-            raw = h.cover
+        func norm(_ s: String) -> String { s.hasPrefix("//") ? "https:" + s : s }
+        if !bvid.isEmpty {
+            if let local = LocalStore.shared.quarkCoverPath(bvid: bvid) { return local }
+            if let h = history.first(where: { $0.bvid == bvid && !$0.cover.isEmpty }) { return norm(h.cover) }
         }
-        if raw.hasPrefix("//") { raw = "https:" + raw }
-        return raw
+        if let h = history.first(where: { ($0.room ?? "") == code && !$0.cover.isEmpty }) { return norm(h.cover) }
+        // 房间历史是夸克片源（cover 字段为空）时，仍可命中本地夸克封面缓存
+        if let h = history.first(where: { ($0.room ?? "") == code && $0.bvid.hasPrefix("quark|") }),
+           let local = LocalStore.shared.quarkCoverPath(bvid: h.bvid) { return local }
+        return ""
+    }
+
+    /// 历史片源条目封面：夸克优先本地缓存图，其余 B 站封面
+    private func historyCover(_ h: LocalStore.HistoryEntry) -> String {
+        if let local = LocalStore.shared.quarkCoverPath(bvid: h.bvid) { return local }
+        return h.cover.hasPrefix("//") ? "https:" + h.cover : h.cover
     }
 
     private func mergeRoomShelves() -> [RoomShelfEntry] {
@@ -407,12 +418,20 @@ struct HomePadView: View {
                 .font(.system(size: 62, weight: .heavy))
                 .foregroundColor(.white.opacity(0.92))
                 .shadow(color: .black.opacity(0.28), radius: 8, y: 3)
-            if !e.cover.isEmpty, let url = URL(string: e.cover) {
-                AsyncImage(url: url) { phase in
-                    if let img = phase.image {
-                        img.resizable().aspectRatio(contentMode: .fill)
-                    } else {
-                        Color.clear   // 加载中/失败保留生成式封面
+            if !e.cover.isEmpty {
+                if e.cover.hasPrefix("/") {
+                    // 夸克本地缓存封面（Documents/quark_covers/<fid>.jpg）
+                    if let ui = UIImage(contentsOfFile: e.cover) {
+                        Image(uiImage: ui).resizable().aspectRatio(contentMode: .fill)
+                            .accessibilityHidden(true)
+                    }
+                } else if let url = URL(string: e.cover) {
+                    AsyncImage(url: url) { phase in
+                        if let img = phase.image {
+                            img.resizable().aspectRatio(contentMode: .fill).accessibilityHidden(true)
+                        } else {
+                            Color.clear   // 加载中/失败保留生成式封面
+                        }
                     }
                 }
             }
@@ -447,7 +466,9 @@ struct HomePadView: View {
             }
             .frame(width: shelfCardW, alignment: .leading)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
+        .accessibilityLabel("历史房间，\(e.title)，房码 \(e.code)" +
+            (state.currentRoom == e.code ? (state.connected ? "，放映中" : "，已加入") : ""))
     }
 
     private var newRoomCard: some View {
@@ -465,7 +486,8 @@ struct HomePadView: View {
             }
             .frame(width: shelfCardW, alignment: .leading)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
+        .accessibilityLabel("新建房间")
     }
 
     /// 继续观看：历史片源 16:9 横版封面墙（数据源 LocalStore.history()，点封面重播，行为同 iPhone 版）
@@ -481,8 +503,7 @@ struct HomePadView: View {
     }
 
     private func posterCard(_ h: LocalStore.HistoryEntry) -> some View {
-        var coverStr = h.cover
-        if coverStr.hasPrefix("//") { coverStr = "https:" + coverStr }
+        let coverStr = historyCover(h)
         return Button {
             focusedField = nil
             BiliSyncApp.dismissKeyboard()
@@ -491,17 +512,23 @@ struct HomePadView: View {
         } label: {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack(alignment: .bottom) {
-                    AsyncImage(url: URL(string: coverStr)) { phase in
-                        switch phase {
-                        case .success(let img):
-                            img.resizable().aspectRatio(contentMode: .fill)
-                        default:
-                            LinearGradient(colors: [Theme.surface2, Theme.surface],
-                                           startPoint: .topLeading, endPoint: .bottomTrailing)
+                    if coverStr.hasPrefix("/"), let ui = UIImage(contentsOfFile: coverStr) {
+                        Image(uiImage: ui).resizable().aspectRatio(contentMode: .fill)
+                            .frame(width: shelfCardW, height: shelfCardH)
+                            .clipped()
+                    } else {
+                        AsyncImage(url: URL(string: coverStr)) { phase in
+                            switch phase {
+                            case .success(let img):
+                                img.resizable().aspectRatio(contentMode: .fill)
+                            default:
+                                LinearGradient(colors: [Theme.surface2, Theme.surface],
+                                               startPoint: .topLeading, endPoint: .bottomTrailing)
+                            }
                         }
+                        .frame(width: shelfCardW, height: shelfCardH)
+                        .clipped()
                     }
-                    .frame(width: shelfCardW, height: shelfCardH)
-                    .clipped()
                     VStack(alignment: .leading, spacing: 3) {
                         Text(h.title)
                             .font(.system(size: 12, weight: .semibold)).foregroundColor(.white).lineLimit(1)
@@ -517,11 +544,12 @@ struct HomePadView: View {
                     .font(.system(size: 10.5)).foregroundColor(Theme.text3)
             }
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
+        .accessibilityLabel("历史片源，\(h.title)" + (h.owner.isEmpty ? "" : "，\(h.owner)"))
     }
 
     private var parseCard: some View {
-        Button { withAnimation(.easeInOut(duration: 0.15)) { tab = 1 } } label: {
+        Button { withAnimation(Theme.Motion.ui) { tab = 1 } } label: {
             VStack(alignment: .leading, spacing: 6) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 12)
@@ -536,7 +564,8 @@ struct HomePadView: View {
             }
             .frame(width: shelfCardW, alignment: .leading)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
+        .accessibilityLabel("解析新片源")
     }
 
     private var waitingBanner: some View {

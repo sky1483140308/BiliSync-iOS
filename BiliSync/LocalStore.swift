@@ -150,6 +150,40 @@ final class LocalStore {
         return try? JSONDecoder().decode(QuarkSeries.self, from: d)
     }
 
+    // MARK: - 夸克封面映射（videoFid → 同目录刮削图 fid）
+    // 夸克片源本身没有封面字段；选片时扫描同目录 post/folder/cover.jpg（及 NFO 指向的本地图），
+    // 图片缓存到 Documents/quark_covers/<imageFid>.jpg，历史房间/历史片源卡片据此显示真实封面。
+    /// 封面缓存目录（不存在则创建）
+    static let quarkCoverDir: URL = {
+        let fm = FileManager.default
+        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        let dir = docs.appendingPathComponent("quark_covers", isDirectory: true)
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    func setQuarkCover(videoFid: String, imageFid: String) {
+        guard !videoFid.isEmpty, !imageFid.isEmpty else { return }
+        var map = (defs.dictionary(forKey: "quark_covers") as? [String: String]) ?? [:]
+        map[videoFid] = imageFid
+        defs.set(map, forKey: "quark_covers")
+    }
+
+    func quarkCoverImageFid(videoFid: String) -> String? {
+        (defs.dictionary(forKey: "quark_covers") as? [String: String])?[videoFid]
+    }
+
+    /// 根据房间/历史里的 bvid（quark|<fid>）取本地已缓存封面路径；没有映射或文件不在返回 nil（走生成式兜底）
+    func quarkCoverPath(bvid: String) -> String? {
+        let prefix = "quark|"
+        guard bvid.hasPrefix(prefix) else { return nil }
+        let fid = String(bvid.dropFirst(prefix.count))
+        guard let imgFid = quarkCoverImageFid(videoFid: fid) else { return nil }
+        let p = LocalStore.quarkCoverDir.appendingPathComponent("\(imgFid).jpg").path
+        return FileManager.default.fileExists(atPath: p) ? p : nil
+    }
+
     // MARK: 房间片源与续播
     func roomSource(_ code: String) -> RoomEntry? {
         let k = "room_src_\(code.trimmingCharacters(in: .whitespaces).uppercased())"

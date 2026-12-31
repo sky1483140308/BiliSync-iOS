@@ -313,6 +313,16 @@ struct QuarkBrowserSheet: View {
         if sub == nil { sub = QuarkParser.matchSubtitles(videoName: f.name, files: files).first }
         let dirName = dirStack.count > 1 ? QuarkParser.seriesTitle(fromDir: dirStack.last!.name) : f.name
         let title = parts.isEmpty ? f.name : dirName
+        // 封面预解析（不阻塞起播）：扫描同目录刮削图 / NFO 本地图引用 → 记 videoFid→imageFid 映射并缓存到本地。
+        // 历史房间/继续观看卡片据此显示夸克片源真实封面；解析/下载失败则继续用生成式封面兜底。
+        let coverVideoFids: [String] = parts.isEmpty ? [f.fid] : parts.map { $0.fid }
+        let coverFiles = files
+        let coverVideoName: String? = parts.isEmpty ? f.name : nil
+        DispatchQueue.global(qos: .utility).async {
+            guard let imgFid = QuarkParser.resolveCoverFid(cookie: ck, videoName: coverVideoName, files: coverFiles) else { return }
+            for vid in coverVideoFids { LocalStore.shared.setQuarkCover(videoFid: vid, imageFid: imgFid) }
+            _ = QuarkParser.cachedCoverPath(cookie: ck, imageFid: imgFid)
+        }
         state.toast("正在获取会员播放流：\(part?.name ?? f.name)" + (sub != nil ? "（附带字幕）" : ""))
         DispatchQueue.global(qos: .utility).async {
             do {

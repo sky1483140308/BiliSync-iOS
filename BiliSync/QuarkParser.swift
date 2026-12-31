@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 /**
  * 夸克网盘「我的网盘」解析：登录态 Cookie 列目录 + 取会员 HLS 直链。
@@ -13,6 +14,8 @@ enum QuarkParser {
     private static let base = "https://drive-pc.quark.cn/1/clouddrive/file"
     private static let videoExts = Set(["mp4", "mkv", "avi", "mov", "flv", "webm", "m4v", "ts", "wmv", "rmvb", "mpg", "mpeg"])
     private static let subExts = Set(["srt", "ass", "ssa", "vtt"])
+    private static let imageExts = Set(["jpg", "jpeg", "png", "webp"])
+    private static let nfoExts = Set(["nfo"])
 
     struct QuarkFile {
         var fid: String
@@ -30,6 +33,122 @@ enum QuarkParser {
             if isDir { return false }
             return subExts.contains((name as NSString).pathExtension.lowercased())
         }
+        var isImage: Bool {
+            if isDir { return false }
+            return imageExts.contains((name as NSString).pathExtension.lowercased())
+        }
+        var isNfo: Bool {
+            if isDir { return false }
+            return nfoExts.contains((name as NSString).pathExtension.lowercased())
+        }
+    }
+
+    // MARK: - 封面解析（同目录刮削图 / NFO 线索，均为本地文件，不拉外网图床）
+
+    /// 目录里挑封面：逐集精准（{片名}-poster / {片名}.jpg）> 目录级 poster/folder/cover/thumb > fanart
+    static func coverFile(videoName: String?, files: [QuarkFile]) -> QuarkFile? {
+        let imgs = files.filter { $0.isImage }
+        guard !imgs.isEmpty else { return nil }
+        func base(_ n: String) -> String { ((n as NSString).deletingPathExtension).lowercased() }
+        let vBase = videoName.map { base($0) } ?? ""
+        func score(_ f: QuarkFile) -> Int {
+            let b = base(f.name)
+            // 忽略刮削附带的语言/尺寸后缀变体：poster.zh.jpg / poster-default.jpg
+            let stripped = b.replacingOccurrences(of: "-default", with: "")
+            if !vBase.isEmpty {
+                if b == vBase + "-poster" || b == vBase + "_poster" || b == vBase + ".poster" { return 100 }
+                if b == vBase { return 95 }
+                if b.hasPrefix(vBase + "-") || b.hasPrefix(vBase + "_") { return 80 }
+            }
+            switch stripped {
+            case "poster", "folder", "cover", "thumb", "show", "movie": return 70
+            case "fanart", "backdrop", "banner", "landscape": return 40
+            default: return stripped.contains("poster") ? 60 : 0
+            }
+        }
+        return imgs.map { ($0, score($0)) }.filter { $0.1 > 0 }.max { $0.1 < $1.1 }?.0
+    }
+
+    /// NFO（Kodi / Emby / Jellyfin 刮削）里的 <thumb>/<poster>/<fanart> 文本可能是
+    /// 同目录文件名，也可能是外网图床 URL。只认本目录里真实存在的图片文件，外网 URL 直接跳过
+    /// （国内常被墙 + 额外流量，宁缺毋滥交给生成式封面兜底）。
+    static func coverFileFromNfo(_ text: String, files: [QuarkFile]) -> QuarkFile? {
+        let imgs = files.filter { $0.isImage }
+        guard !text.isEmpty, !imgs.isEmpty else { return nil }
+        let ns = text as NSString
+        let full = NSRange(location: 0, length: ns.length)
+        var candidates: [String] = []
+        for tag in ["thumb", "poster", "fanart"] {
+            guard let re = try? NSRegularExpression(pattern: "<\(tag)[^>]*>([^<]+)</\(tag)>",
+                                                    options: [.caseInsensitive]) else { continue }
+            for m in re.matches(in: text, range: full) where m.numberOfRanges > 1 {
+                let v = ns.substring(with: m.range(at: 1)).trimmingCharacters(in: .whitespacesAndNewlines)
+                if !v.isEmpty { candidates.append(v) }
+            }
+        }
+        for raw in candidates {
+            let low = raw.lowercased()
+            if low.hasPrefix("http://") || low.hasPrefix("https://") { continue }
+            let name = (raw as NSString).lastPathComponent
+            if let hit = imgs.first(where: { $0.name.caseInsensitiveCompare(name) == .orderedSame }) { return hit }
+        }
+        return nil
+    }
+
+    /// 解析目录封面的完整入口：先本地刮削图；没有再读 NFO（最多 2 个）找本地图引用。返回图片文件 fid
+    static func resolveCoverFid(cookie: String, videoName: String?, files: [QuarkFile]) -> String? {
+        if let hit = coverFile(videoName: videoName, files: files) { return hit.fid }
+        let nfos = files.filter { $0.isNfo }.sorted { $0.name.lowercased() < $1.name.lowercased() }
+        for n in nfos.prefix(2) {
+            if let txt = try? fetchSubtitleText(cookie: cookie, fid: n.fid),
+               let hit = coverFileFromNfo(txt, files: files) { return hit.fid }
+        }
+        return nil
+    }
+
+    /// 下载并缓存封面图到 Documents/quark_covers/<imageFid>.jpg（缩到 448px 宽、JPEG 0.8）。
+    /// 返回本地路径；失败返回 nil（调用方走生成式封面兜底），下次选片会再试。
+    static func cachedCoverPath(cookie: String, imageFid: String) -> String? {
+        guard !imageFid.isEmpty else { return nil }
+        let path = LocalStore.quarkCoverDir.appendingPathComponent("\(imageFid).jpg").path
+        if FileManager.default.fileExists(atPath: path) { return path }
+        let ck = cleanCookie(cookie).isEmpty ? cleanCookie(LocalStore.shared.quarkCookie) : cleanCookie(cookie)
+        guard !ck.isEmpty else { return nil }
+        do {
+            let dl = try downloadRaw(ck, fid: imageFid)
+            let r = Net.request(dl.url, headers: baseHeaders(dl.cookie), timeout: 25)
+            guard r.ok, !r.data.isEmpty, let img = UIImage(data: r.data) else { return nil }
+            // 2x 目标宽：卡片 224pt → 448px，Retina 下也清晰
+            let targetW: CGFloat = 448
+            let w = min(targetW, max(1, img.size.width))
+            let h = w * img.size.height / max(1, img.size.width)
+            let fmt = UIGraphicsImageRendererFormat.default()
+            fmt.scale = 1
+            fmt.opaque = true
+            let out = UIGraphicsImageRenderer(size: CGSize(width: w, height: h), format: fmt).image { _ in
+                img.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+            guard let data = out.jpegData(compressionQuality: 0.8) else { return nil }
+            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            pruneCoverCache()
+            return path
+        } catch {
+            return nil
+        }
+    }
+
+    /// 缓存容量控制：超过 200 张删最旧的
+    private static func pruneCoverCache() {
+        let fm = FileManager.default
+        let dir = LocalStore.quarkCoverDir
+        guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: [.contentModificationDateKey]),
+              items.count > 200 else { return }
+        let sorted = items.sorted {
+            let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+            return a < b
+        }
+        for f in sorted.prefix(items.count - 200) { try? fm.removeItem(at: f) }
     }
 
     // MARK: - 同目录外挂字幕匹配
