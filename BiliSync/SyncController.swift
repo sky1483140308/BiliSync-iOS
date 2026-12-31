@@ -28,13 +28,6 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var lastCorrectAt: Date = Date.distantPast
     /// 纠偏倍速微调当前生效倍率（0 = 用户倍速，未在追赶）
     private var appliedChaseRate: Float = 0
-    /// P2 warmup 静默：seek/跳转后 1.5s 内不做位置纠偏与倍速微调（暂停/复播/房主拖动穿透）
-    private var correctQuietUntil = Date.distantPast
-    /// P2 追不上就停：30s 内缓冲 3 次 → 暂停自动同步 15s（SyncWe auto-sync paused）
-    private var bufferStormCount = 0
-    private var lastBufferStormAt = Date.distantPast
-    private var autoSyncPausedUntil = Date.distantPast
-    private var wasBufferingLast = false
 
     /// 对「房间占位暂停」回播态的节流时刻（F2）
     /// 新成员预览暂停中请求房主启播的节流时刻（SYNCREQPLAY|）
@@ -1356,7 +1349,6 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             PlayerEngine.shared.seekWhenReady(target)
             state.posSec = target
             lastCorrectAt = now
-            correctQuietUntil = now.addingTimeInterval(1.5)
             if paused != globalPaused {
                 PlayerEngine.shared.setPaused(paused)
                 state.paused = paused
@@ -1384,28 +1376,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             state.paused = false
             globalPaused = false
         }
-        // P2「追不上就停」：30s 内缓冲 3 次 → 暂停自动同步 15s（SyncWe auto-sync paused），
-        // 期间不再 seek/倍速打摆子，到期后一次对齐
-        let bufferingNow = PlayerEngine.shared.isBuffering
-        if bufferingNow && !wasBufferingLast {
-            if now.timeIntervalSince(lastBufferStormAt) > 30 { bufferStormCount = 0 }
-            lastBufferStormAt = now
-            bufferStormCount += 1
-            if bufferStormCount >= 3 {
-                bufferStormCount = 0
-                autoSyncPausedUntil = now.addingTimeInterval(15)
-                state.toast("网络跟不上房主，自动同步暂停 15 秒")
-                SyncplayClient.sdiag("auto-sync paused 15s (buffering storm)")
-            }
-        }
-        wasBufferingLast = bufferingNow
         // 本机缓冲/起播中：不做位置纠偏与倍速追赶（seek 会打断缓冲造成恶性循环）；
         // 暂停/复播命令已在上方穿透
         if PlayerEngine.shared.isBuffering { return }
-        // 追不上就停：自动同步暂停期只保留暂停/复播与房主拖动跟随
-        if now < autoSyncPausedUntil { return }
-        // warmup 静默：seek/跳转后 1.5s 内不做位置纠偏与倍速微调
-        if now < correctQuietUntil { return }
         // 用户刚按过播放键：0.6s 内不纠偏，避免点播放瞬间被拉扯
         if now.timeIntervalSince(lastLocalActionAt) < 0.6 { return }
 
@@ -1419,7 +1392,6 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             PlayerEngine.shared.seekWhenReady(target)
             state.posSec = target
             lastCorrectAt = now
-            correctQuietUntil = now.addingTimeInterval(1.5)
             SyncplayClient.sdiag("follow owner jump-back pos=\(String(format: "%.1f", target)) local=\(String(format: "%.1f", localPos))")
         } else if diff <= -8.0 {
             restoreChaseSpeed()
@@ -1427,7 +1399,6 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             PlayerEngine.shared.seekWhenReady(landAt)
             state.posSec = landAt
             lastCorrectAt = now
-            correctQuietUntil = now.addingTimeInterval(1.5)
             SyncplayClient.sdiag("follow owner jump-ahead pos=\(String(format: "%.1f", landAt)) local=\(String(format: "%.1f", localPos))")
         } else if diff <= -tol {
             setChaseRate(1.06)
