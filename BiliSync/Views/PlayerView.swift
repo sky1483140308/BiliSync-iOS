@@ -724,6 +724,7 @@ struct PlayerView: View {
                     if !dragging && Date() >= seekHoldUntil { seekValue = state.posSec }
                 }
                 .onAppear { seekValue = state.posSec }
+                .allowsHitTesting(!memberReadOnly)
                 .tint(.white)
                 Text(state.durationSec > 1.5 ? fmtTime(state.durationSec) : "--:--")
                     .font(.system(size: 12, weight: .medium))
@@ -744,13 +745,13 @@ struct PlayerView: View {
                         .foregroundColor(abs(state.userSpeed - 1.0) < 0.01 ? .white : Theme.accent)
                 }
                 barBtn { seekTo(state.posSec - 10) } label: {
-                    IconView(icon: .back10, size: 24)
+                    IconView(icon: .back10, size: 24).opacity(memberReadOnly ? 0.35 : 1)
                 }
                 barBtn { togglePause() } label: {
                     IconView(icon: state.paused ? .play : .pause, size: 28)
                 }
                 barBtn { seekTo(state.posSec + 10) } label: {
-                    IconView(icon: .fwd10, size: 24)
+                    IconView(icon: .fwd10, size: 24).opacity(memberReadOnly ? 0.35 : 1)
                 }
                 // 评论：紧挨进10s，竖屏聚焦下方聊天输入，横屏展开评论输入浮层
                 barBtn {
@@ -869,7 +870,16 @@ struct PlayerView: View {
     }
 
     /// 进度拖动 / ±10s：乐观更新 UI + 1.8s 保护窗口，避免 VLC seek 生效前被旧位置回调或房间状态拉回
+    /// 成员（房间内非房主）：进度拖动权限禁用，进度条只跟随房主（SyncWe 式权限模型）
+    private var memberReadOnly: Bool {
+        sync.state.syncEnabled && !sync.state.roomOwner.isEmpty && sync.state.roomOwner != sync.state.nickname
+    }
+
     private func seekTo(_ target: Double) {
+        if memberReadOnly {
+            sync.state.toast("进度跟随房主，成员不能拖动")
+            return
+        }
         let t = max(0, min(target, progressCeiling))
         seekHoldUntil = Date().addingTimeInterval(1.8)
         seekValue = t
