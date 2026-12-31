@@ -35,8 +35,6 @@ struct PlayerView: View {
     @State private var showQuark = false
     @State private var showInvite = false
     @State private var showDanmaku = false
-    // 双内核切换浮层（VLC 兜底 / AVPlayer 原生）
-    @State private var showEngine = false
     // 顶部右侧「选集 P」右侧半透明悬浮框（可上下滑动选 P）
     @State private var showParts = false
     @State private var showSubtitles = false
@@ -142,7 +140,6 @@ struct PlayerView: View {
         }
         .ignoresSafeArea(.keyboard)
         .sheet(isPresented: $showQuark) { QuarkBrowserSheet() }
-        .sheet(isPresented: $showEngine) { engineSheet }
         .sheet(isPresented: $showInvite) { RoomInviteSheet() }
         .sheet(isPresented: $showSwitchInput) { SwitchSourceSheet { input in
             handleSwitchSource(input)
@@ -678,8 +675,12 @@ struct PlayerView: View {
             Button { sync.syncProgressToRoom() } label: {
                 Text("同步").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
             }
-            // 双内核切换：VLC 兜底 / AVPlayer 原生（显示当前内核缩写）
-            Button { showEngine = true } label: {
+            // 双内核：单击徽标直接切换（VLC↔AVPlayer，从当前位置续播，选择持久化）
+            Button {
+                let next: PlayerEngine.EngineKind = PlayerEngine.shared.engineKind == .avplayer ? .vlc : .avplayer
+                PlayerEngine.shared.switchEngine(to: next)
+                state.toast(next == .avplayer ? "已切换 AVPlayer 原生内核，从当前位置继续" : "已切换 VLC 内核，从当前位置继续")
+            } label: {
                 Text(PlayerEngine.shared.engineKind == .avplayer ? "AV" : "VLC")
                     .font(.system(size: 11, weight: .bold)).foregroundColor(.white)
                     .padding(.horizontal, 8).padding(.vertical, 5)
@@ -693,43 +694,6 @@ struct PlayerView: View {
         .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 16)
         .background(LinearGradient(colors: [Color.black.opacity(0.78), Color.black.opacity(0)],
                                    startPoint: .top, endPoint: .bottom))
-    }
-
-    // MARK: - 双内核切换浮层（Clean 卡片风：分组卡、字阶引用、勾选态）
-    private var engineSheet: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("播放内核")
-                .font(.system(size: 18, weight: .bold)).foregroundColor(Theme.text1)
-            Text("AVPlayer 为系统原生（硬解快、省电）；VLC 为兼容兜底。切换后从当前位置继续播放。")
-                .font(.system(size: 12)).foregroundColor(Theme.text3).fixedSize(horizontal: false, vertical: true)
-            engineRow(.avplayer, title: "AVPlayer 原生内核",
-                      sub: "系统硬解 · seek 快 · B 站走 mp4 合流（画质上限约 1080P）")
-            engineRow(.vlc, title: "VLC 内核（兜底）",
-                      sub: "全格式兼容 · 支持内嵌字幕 · iDroid 现有表现")
-            Spacer()
-        }
-        .padding(18)
-    }
-
-    private func engineRow(_ kind: PlayerEngine.EngineKind, title: String, sub: String) -> some View {
-        Button {
-            PlayerEngine.shared.switchEngine(to: kind)
-            showEngine = false
-        } label: {
-            HStack {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
-                    Text(sub).font(.system(size: 11)).foregroundColor(Theme.text3)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Spacer()
-                if PlayerEngine.shared.engineKind == kind {
-                    Image(systemName: "checkmark.circle.fill").foregroundColor(Theme.primary)
-                }
-            }
-            .padding(14)
-            .background(Theme.surface).cornerRadius(14)
-        }
     }
 
     // MARK: - 底栏（对齐 Android clean43：进度条行 + 9 格等宽纯白无圆底按钮行）
