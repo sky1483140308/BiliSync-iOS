@@ -33,7 +33,11 @@ struct HomeView: View {
     var body: some View {
         GeometryReader { g in
             let safeTop = max(g.safeAreaInsets.top, 12)
-            let safeBottom = g.safeAreaInsets.bottom
+            // 关键修复（白屏真因）：iDroid 兼容层把「键盘高度」折进了 safeAreaInsets.bottom，
+            // 键盘一弹这根透明垫条就被撑到 ~380px，把内容区压成标题栏下的一条缝，
+            // 垫条区域露出背景色 = 用户看到的「输入时下半页白屏」。
+            // 真机 iOS bottom inset 最大 ~34pt（Home 指示条），50pt 封顶对真机无感知。
+            let safeBottom = min(g.safeAreaInsets.bottom, 50)
             ZStack {
                 Theme.bg.ignoresSafeArea()
                 VStack(spacing: 0) {
@@ -61,6 +65,9 @@ struct HomeView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
+        // 键盘不参与避让（对 GeometryReader 生效，使 g.safeAreaInsets 不含键盘高度）：
+        // 本页所有输入框都在顶部标题栏正下方，键盘永远盖不到，无需避让。
+        .ignoresSafeArea(.keyboard, edges: .bottom)
         .sheet(isPresented: $showCreate) { CreateRoomSheet(
             onPickLink: { tab = 1 },
             onQuark: { showQuark = true },
