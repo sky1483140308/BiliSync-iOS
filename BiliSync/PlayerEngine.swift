@@ -70,6 +70,9 @@ final class PlayerEngine: NSObject {
     private var loadingSince: Date?
     private var lastAdvanceAt = Date.distantPast
     private var lastAdvancePos: Double = -1
+    /// 最后一次确认在推进的播放位置：VLC 报错挂掉后 position 会读出 0，
+    /// 重建续播时用这个兜底——否则「网络错误 → 内核重建 → 从 0 起播」＝播放中归零
+    private var lastGoodPos: Double = 0
     private var rebuildCount = 0
     private var lastRebuildAt = Date.distantPast
     private var ignoreStaleUntil = Date.distantPast
@@ -466,11 +469,12 @@ final class PlayerEngine: NSObject {
             self.diag("watchdog stalled state=\(st.rawValue) fresh#\(gen) retry=\(retry) -> rebuild", force: true)
             if retry < 2 {
                 var next = spec
-                // 优先沿用待定 seek 目标；没有时若当前已有播放进度（复播卡死场景）则从当前位置续播
+                // 优先沿用待定 seek 目标；没有时若当前已有播放进度（复播卡死场景）则从当前位置续播，
+                // 播放器位置读不出（报错挂掉常为 0）时用最后稳定推进位置兜底，避免从 0 重建
                 if let ps = self.pendingSeek {
                     next.startSec = ps
                 } else if next.startSec <= 0.5 {
-                    let cur = self.position
+                    let cur = max(self.position, self.lastGoodPos)
                     if cur > 0.5 { next.startSec = cur }
                 }
                 self.startFresh(spec: next, retry: retry + 1)
@@ -515,6 +519,7 @@ final class PlayerEngine: NSObject {
             let pos = position
             if lastAdvancePos < 0 || abs(pos - lastAdvancePos) > 0.3 {
                 lastAdvancePos = pos
+                if pos > 0.5 { lastGoodPos = pos }
                 lastAdvanceAt = now
                 // 稳定播放 20s 后清空重建计数，允许应对后续新的卡顿/错误
                 if rebuildCount > 0, now.timeIntervalSince(lastRebuildAt) > 20 { rebuildCount = 0 }
@@ -562,8 +567,16 @@ final class PlayerEngine: NSObject {
         lastRebuildAt = Date()
         var next = spec
         next.paused = false
-        next.startSec = pos > 0.5 ? pos : (pendingSeek ?? 0)
-        diag("monitor recover(\(reason)) rebuild#\(rebuildCount) pos=\(next.startSec)", force: true)
+        // 位置兜底顺序：显式目标 > 播放器当前位置 > 最后稳定推进位置。
+        // VLC 报错/结束后 position 常读出 0，若不用 lastGoodPos 兜底就会从 0 重建＝播放中归零
+        if pos > 0.5 {
+            next.startSec = pos
+        } else if let ps = pendingSeek, ps > 0.5 {
+            next.startSec = ps
+        } else {
+            next.startSec = lastGoodPos > 0.5 ? lastGoodPos : 0
+        }
+        diag("monitor recover(\(reason)) rebuild#\(rebuildCount) pos=\(next.startSec) lastGood=\(lastGoodPos)", force: true)
         startFresh(spec: next, retry: rebuildCount)
     }
 
