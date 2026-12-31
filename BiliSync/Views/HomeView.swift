@@ -170,10 +170,10 @@ struct HomeView: View {
                         }
                     }
                     VStack(alignment: .leading, spacing: 6) {
-                        Text("开房间").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
-                        Text("分享房间码，和好友一起看").font(.system(size: 12)).foregroundColor(Theme.text2)
+                        Text("开房间").font(Theme.Type.title(.bold)).foregroundColor(Theme.text1)
+                        Text("分享房间码，和好友一起看").font(Theme.Type.caption()).foregroundColor(Theme.text2)
                         Button { showCreate = true } label: {
-                            Text("＋ 开房间").font(.system(size: 13, weight: .semibold))
+                            Text("＋ 开房间").font(Theme.Type.caption(.semibold))
                                 .foregroundColor(Theme.onPrimary)
                                 .padding(.horizontal, 20).padding(.vertical, 10)
                                 .background(Theme.primary).cornerRadius(20)
@@ -187,19 +187,19 @@ struct HomeView: View {
 
                 // 房间码输入（对齐截图5：# 房码 · 扫码图标 · 加入）
                 HStack(spacing: 8) {
-                    Text(Theme.sym("number")).font(.system(size: 16)).foregroundColor(Theme.text3)
+                    Text(Theme.sym("number")).font(Theme.Type.body()).foregroundColor(Theme.text3)
                     TextField("输入房间码", text: $roomCode)
-                        .foregroundColor(Theme.text1).font(.system(size: 14))
+                        .foregroundColor(Theme.text1).font(Theme.Type.sub())
                         .focused($focusedField, equals: .roomCode)
                         .disableAutocorrection(true)
                         .autocapitalization(.allCharacters)
                         .onSubmit { focusedField = nil; applyInviteText(roomCode) }
                     Button { focusedField = nil; showInviteLink = true } label: {
-                        Text("⌗").font(.system(size: 18)).foregroundColor(Theme.text3)
+                        Text("⌗").font(Theme.Type.title()).foregroundColor(Theme.text3)
                             .frame(width: 30, height: 30)
                     }
                     Button("加入") { focusedField = nil; applyInviteText(roomCode) }
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(Theme.Type.caption(.semibold))
                         .foregroundColor(roomCode.isEmpty ? Theme.text3 : Theme.text1)
                         .padding(.horizontal, 16).padding(.vertical, 10)
                         .background(Theme.surface3.opacity(0.65)).cornerRadius(20)
@@ -214,7 +214,7 @@ struct HomeView: View {
                 if !state.currentRoom.isEmpty {
                     HStack {
                         Circle().fill(state.connected ? Color.green : Color.orange).frame(width: 8, height: 8)
-                        Text("房间 \(state.currentRoom) · \(state.syncStatus)").font(.system(size: 11)).foregroundColor(Theme.text2)
+                        Text("房间 \(state.currentRoom) · \(state.syncStatus)").font(Theme.Type.caption()).foregroundColor(Theme.text2)
                         Spacer()
                         Button(sync.isOwner ? "解散房间" : "退出") {
                             if sync.isOwner && state.ownerExitConfirm {
@@ -223,7 +223,7 @@ struct HomeView: View {
                                 doLeaveRoom()
                             }
                         }
-                            .font(.system(size: 12)).foregroundColor(.red)
+                            .font(Theme.Type.caption()).foregroundColor(.red)
                     }
                     .padding(10).background(Theme.surface).cornerRadius(12)
                 }
@@ -233,9 +233,9 @@ struct HomeView: View {
                         ProgressView().tint(Theme.accent)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("已加入房间 \(state.currentRoom)，等待房主发布片源…")
-                                .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text1)
+                                .font(Theme.Type.caption(.medium)).foregroundColor(Theme.text1)
                             Text("房主在「＋开房间」或播放页「换源」选片后，本机会自动打开播放器")
-                                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                                .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                         }
                         Spacer()
                     }
@@ -243,26 +243,26 @@ struct HomeView: View {
                 }
 
                 // 我的房间（对齐截图5：房码 + 标题 + 邀请胶囊 + >，整行点击进入）
-                Text("我的房间").font(.system(size: 14, weight: .bold)).foregroundColor(Theme.text1)
+                Text("我的房间").font(Theme.Type.sub(.bold)).foregroundColor(Theme.text1)
                 if rooms.isEmpty {
-                    Text("还没有房间，点上方「＋ 开房间」开始").font(.system(size: 13)).foregroundColor(Theme.text3)
+                    Text("还没有房间，点上方「＋ 开房间」开始").font(Theme.Type.caption()).foregroundColor(Theme.text3)
                         .frame(maxWidth: .infinity).padding(.vertical, 18)
                 } else {
                     ForEach(rooms, id: \.code) { r in
                         HStack(spacing: 10) {
-                            Text(Theme.sym("number")).font(.system(size: 16)).foregroundColor(Theme.text3)
+                            Text(Theme.sym("number")).font(Theme.Type.body()).foregroundColor(Theme.text3)
                                 .frame(width: 28, height: 28).background(Theme.surface2).cornerRadius(8)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(r.code).font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text1)
+                                Text(r.code).font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text1)
                                 Text(r.title.isEmpty ? "房间 \(r.code)" : r.title)
-                                    .font(.system(size: 11)).foregroundColor(Theme.text3).lineLimit(1)
+                                    .font(Theme.Type.caption()).foregroundColor(Theme.text3).lineLimit(1)
                             }
                             Spacer()
                             Button("邀请") { showInviteLink = true }
-                                .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text2)
+                                .font(Theme.Type.caption(.medium)).foregroundColor(Theme.text2)
                                 .padding(.horizontal, 14).padding(.vertical, 7)
                                 .background(Theme.surface3.opacity(0.65)).cornerRadius(16)
-                            Text(">").font(.system(size: 14)).foregroundColor(Theme.text3)
+                            Text(">").font(Theme.Type.sub()).foregroundColor(Theme.text3)
                         }
                         .padding(.horizontal, 14).padding(.vertical, 12)
                         .background(Theme.surface).cornerRadius(18)
@@ -272,21 +272,21 @@ struct HomeView: View {
                 }
 
                 // 历史加入过的房间（别人开的房 / 自己加入过的房）
-                Text("历史加入房间").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.text1)
+                Text("历史加入房间").font(Theme.Type.body(.bold)).foregroundColor(Theme.text1)
                 if joined.isEmpty {
-                    Text("还没有加入过房间，输入房间码加入后会记录在这里").font(.system(size: 13)).foregroundColor(Theme.text3)
+                    Text("还没有加入过房间，输入房间码加入后会记录在这里").font(Theme.Type.caption()).foregroundColor(Theme.text3)
                         .frame(maxWidth: .infinity).padding(.vertical, 18)
                 } else {
                     ForEach(joined, id: \.code) { j in
                         HStack {
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(j.title.isEmpty ? "房间 \(j.code)" : j.title)
-                                    .font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1).lineLimit(1)
-                                Text("房间码 \(j.code)").font(.system(size: 11)).foregroundColor(Theme.text3)
+                                    .font(Theme.Type.sub(.medium)).foregroundColor(Theme.text1).lineLimit(1)
+                                Text("房间码 \(j.code)").font(Theme.Type.caption()).foregroundColor(Theme.text3)
                             }
                             Spacer()
                             Button("重进") { focusedField = nil; joinByCode(code: j.code) }
-                                .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.onPrimary)
+                                .font(Theme.Type.caption(.semibold)).foregroundColor(Theme.onPrimary)
                                 .padding(.horizontal, 16).padding(.vertical, 8)
                                 .background(Theme.primary).cornerRadius(14)
                             Button { LocalStore.shared.removeJoinedRoom(j.code); joined = LocalStore.shared.joinedRooms() } label: {
@@ -317,13 +317,13 @@ struct HomeView: View {
                 if sourcesChip == 0 {
                     // 解析输入行
                     HStack(spacing: 8) {
-                        Text(Theme.sym("link")).font(.system(size: 15)).foregroundColor(Theme.text3)
+                        Text(Theme.sym("link")).font(Theme.Type.sub()).foregroundColor(Theme.text3)
                         TextField("粘贴 B 站链接 / BV 号 / 分享文案", text: $urlText)
-                            .foregroundColor(Theme.text1).font(.system(size: 14)).disableAutocorrection(true)
+                            .foregroundColor(Theme.text1).font(Theme.Type.sub()).disableAutocorrection(true)
                             .focused($focusedField, equals: .urlText)
                         Button(parsing ? "解析中…" : "解析") { parseAndPlay() }
                             .disabled(parsing || urlText.isEmpty)
-                            .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.onPrimary)
+                            .font(Theme.Type.sub(.semibold)).foregroundColor(Theme.onPrimary)
                             .padding(.horizontal, 18).padding(.vertical, 10)
                             .background(Theme.primary).cornerRadius(20)
                     }
@@ -333,42 +333,42 @@ struct HomeView: View {
 
                     // 账号卡
                     HStack(spacing: 12) {
-                        Text(Theme.sym("person.crop.circle")).font(.system(size: 18)).foregroundColor(Theme.primary)
+                        Text(Theme.sym("person.crop.circle")).font(Theme.Type.title()).foregroundColor(Theme.primary)
                             .frame(width: 34, height: 34).background(Theme.surface2).cornerRadius(10)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(state.isLoggedIn ? state.uname : "未登录")
-                                .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text1)
+                                .font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text1)
                             Text(state.isLoggedIn ? (state.vipLabel.isEmpty ? "已登录" : "\(state.vipLabel) · 已解锁 1080P+/4K") : "扫码登录可解锁 1080P")
-                                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                                .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                         }
                         Spacer()
                         Button(state.isLoggedIn ? "退出登录" : "扫码登录") { showLogin = true }
-                            .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
+                            .font(Theme.Type.caption(.semibold)).foregroundColor(Theme.text1)
                     }
                     .padding(12).background(Theme.surface).cornerRadius(18)
 
                     // 夸克网盘入口
                     HStack(spacing: 12) {
-                        Text(Theme.sym("link")).font(.system(size: 18)).foregroundColor(Theme.text2)
+                        Text(Theme.sym("link")).font(Theme.Type.title()).foregroundColor(Theme.text2)
                             .frame(width: 34, height: 34).background(Theme.surface2).cornerRadius(10)
                         VStack(alignment: .leading, spacing: 2) {
                             Text("夸克网盘 · 我的网盘")
-                                .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text1)
+                                .font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text1)
                             Text(state.quarkCookie.isEmpty ? "填 Cookie 浏览我的网盘 · 会员满速" : "已填 Cookie · 会员满速取直链")
-                                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                                .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                         }
                         Spacer()
                         Button("打开") { showQuark = true }
-                            .font(.system(size: 13, weight: .semibold)).foregroundColor(.blue)
+                            .font(Theme.Type.caption(.semibold)).foregroundColor(.blue)
                     }
                     .padding(12).background(Theme.surface).cornerRadius(18)
 
                     // 最近播放（横版卡片）
-                    Text("最近播放").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.text1)
+                    Text("最近播放").font(Theme.Type.body(.bold)).foregroundColor(Theme.text1)
                         .padding(.top, 6)
                     historyCards
                 } else {
-                    Text("播放历史").font(.system(size: 16, weight: .bold)).foregroundColor(Theme.text1)
+                    Text("播放历史").font(Theme.Type.body(.bold)).foregroundColor(Theme.text1)
                     historyCards
                 }
             }
@@ -380,7 +380,7 @@ struct HomeView: View {
     private var historyCards: some View {
         Group {
             if history.isEmpty {
-                Text("暂无历史").font(.system(size: 13)).foregroundColor(Theme.text3)
+                Text("暂无历史").font(Theme.Type.caption()).foregroundColor(Theme.text3)
             } else {
                 ForEach(history, id: \.bvid) { h in
                     Button { urlText = h.bvid; parseAndPlay() } label: {
@@ -393,15 +393,15 @@ struct HomeView: View {
                                 .frame(width: 112, height: 63).cornerRadius(12).clipped()
                                 if h.durationSec > 0 {
                                     Text(fmtTime(Double(h.durationSec)))
-                                        .font(.system(size: 10, weight: .medium)).foregroundColor(.white)
+                                        .font(Theme.Type.caption(.medium)).foregroundColor(.white)
                                         .padding(.horizontal, 5).padding(.vertical, 2)
                                         .background(Color.black.opacity(0.7)).cornerRadius(5)
                                         .padding(4)
                                 }
                             }
                             VStack(alignment: .leading, spacing: 3) {
-                                Text(h.title).font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text1).lineLimit(2)
-                                Text("时长 \(fmtTime(Double(h.durationSec)))").font(.system(size: 11)).foregroundColor(Theme.text3)
+                                Text(h.title).font(Theme.Type.caption(.medium)).foregroundColor(Theme.text1).lineLimit(2)
+                                Text("时长 \(fmtTime(Double(h.durationSec)))").font(Theme.Type.caption()).foregroundColor(Theme.text3)
                             }
                             Spacer()
                         }
@@ -417,7 +417,7 @@ struct HomeView: View {
         ScrollView(.vertical, showsIndicators: true) {
             VStack(alignment: .leading, spacing: 14) {
                 // 外观三档
-                Text("外观").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
+                Text("外观").font(Theme.Type.caption()).foregroundColor(Theme.text3).padding(.leading, 14)
                 HStack(spacing: 0) {
                     ForEach(0..<3, id: \.self) { idx in
                         Button {
@@ -425,7 +425,7 @@ struct HomeView: View {
                                            systemDark: UITraitCollection.current.userInterfaceStyle == .dark)
                         } label: {
                             Text(["跟随系统", "深色", "浅色"][idx])
-                                .font(.system(size: 13, weight: LocalStore.shared.themeMode == idx ? .semibold : .regular))
+                                .font(Theme.Type.caption(LocalStore.shared.themeMode == idx ? .semibold : .regular))
                                 .foregroundColor(LocalStore.shared.themeMode == idx ? Theme.onPrimary : Theme.text2)
                                 .frame(maxWidth: .infinity).padding(.vertical, 11)
                                 .background(LocalStore.shared.themeMode == idx ? Theme.primary : Color.clear)
@@ -436,7 +436,7 @@ struct HomeView: View {
                 .padding(6).background(Theme.surface).cornerRadius(18)
 
                 // 视频播放（从播放器设置迁入，对齐安卓「我的」页）
-                Text("视频播放").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
+                Text("视频播放").font(Theme.Type.caption()).foregroundColor(Theme.text3).padding(.leading, 14)
                 meCard {
                     meToggleRow(title: "视频解码（软解 / 硬解）", sub: "花屏 / 黑屏 / 卡顿可切软解，下次打开视频生效",
                                 on: state.hwdecSoftOnly) {
@@ -447,7 +447,7 @@ struct HomeView: View {
                 }
 
                 // 弹幕
-                Text("弹幕").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
+                Text("弹幕").font(Theme.Type.caption()).foregroundColor(Theme.text3).padding(.leading, 14)
                 meCard {
                     let blockWords = LocalStore.shared.danmakuBlockWords.trimmingCharacters(in: .whitespacesAndNewlines)
                     let blockSummary = BiliDanmaku.parseBlockWords(blockWords).isEmpty ? "未设置" : "\(BiliDanmaku.parseBlockWords(blockWords).count) 个关键词"
@@ -460,13 +460,13 @@ struct HomeView: View {
                 }
 
                 // 个人
-                Text("个人").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
+                Text("个人").font(Theme.Type.caption()).foregroundColor(Theme.text3).padding(.leading, 14)
                 meCard {
                     SettingRow(title: "昵称", subtitle: nil) { showNickname = true }
                 }
 
                 // 同步与房间
-                Text("同步与房间").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
+                Text("同步与房间").font(Theme.Type.caption()).foregroundColor(Theme.text3).padding(.leading, 14)
                 meCard {
                     SettingRow(title: "同步服务器", subtitle: nil) { showServer = true }
                     Divider().background(Theme.surface3).padding(.leading, 14)
@@ -496,37 +496,37 @@ struct HomeView: View {
                         sync.setSyncEnabled(!state.syncEnabled)
                     }
                     Text("房主离开时房间会解散并通知所有成员一起退出")
-                        .font(.system(size: 11)).foregroundColor(Theme.text3)
+                        .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                         .padding(.leading, 14).padding(.trailing, 12).padding(.bottom, 11)
                 }
 
                 // 账号
-                Text("账号").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
+                Text("账号").font(Theme.Type.caption()).foregroundColor(Theme.text3).padding(.leading, 14)
                 meCard {
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(state.isLoggedIn ? state.uname : "B 站账号")
-                                .font(.system(size: 14, weight: .medium))
+                                .font(Theme.Type.sub(.medium))
                                 .foregroundColor(state.isLoggedIn ? .red : .blue)
                             Text(state.isLoggedIn ? (state.vipLabel.isEmpty ? "普通账号 · 最高 1080P" : "\(state.vipLabel) · 可观看 1080P+ / 4K") : "未登录 · 最高 720P")
-                                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                                .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                         }
                         Spacer()
                         Button(state.isLoggedIn ? "退出登录" : "扫码登录") { showLogin = true }
-                            .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text2)
+                            .font(Theme.Type.caption(.medium)).foregroundColor(Theme.text2)
                     }
                     .padding(.vertical, 11).padding(.leading, 14).padding(.trailing, 12)
                     Divider().background(Theme.surface3).padding(.leading, 14)
                     HStack(spacing: 10) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("夸克网盘").font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
+                            Text("夸克网盘").font(Theme.Type.sub(.medium)).foregroundColor(Theme.text1)
                             Text(state.quarkCookie.isEmpty ? "未配置 Cookie · 配置后可播网盘片源" : "Cookie 已配置 · 可播放网盘片源")
-                                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                                .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                         }
                         Spacer()
                         Button("打开") { showQuark = true }
-                            .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text2)
-                        Text(">").font(.system(size: 12, weight: .medium)).foregroundColor(Theme.text3)
+                            .font(Theme.Type.caption(.medium)).foregroundColor(Theme.text2)
+                        Text(">").font(Theme.Type.caption(.medium)).foregroundColor(Theme.text3)
                             .frame(width: 12, alignment: .trailing)
                     }
                     .padding(.vertical, 11).padding(.leading, 14).padding(.trailing, 12)
@@ -535,7 +535,7 @@ struct HomeView: View {
                 }
 
                 // 反馈与更新
-                Text("反馈与更新").font(.system(size: 12)).foregroundColor(Theme.text3).padding(.leading, 14)
+                Text("反馈与更新").font(Theme.Type.caption()).foregroundColor(Theme.text3).padding(.leading, 14)
                 meCard {
                     SettingRow(title: "日志反馈码", subtitle: "报 Bug 时一键复制，自动隐藏 Cookie 等敏感信息") {
                         showFeedback = true
@@ -550,7 +550,7 @@ struct HomeView: View {
                     }
                 }
 
-                Text("放映厅 Clean · v\(FeedbackHelper.appVersion)").font(.system(size: 11)).foregroundColor(Theme.text3)
+                Text("放映厅 Clean · v\(FeedbackHelper.appVersion)").font(Theme.Type.caption()).foregroundColor(Theme.text3)
                     .frame(maxWidth: .infinity, alignment: .center)
                     .padding(.top, 10)
             }
@@ -568,8 +568,8 @@ struct HomeView: View {
     private func meToggleRow(title: String, sub: String, on: Bool, action: @escaping () -> Void) -> some View {
         HStack(spacing: 10) {
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
-                Text(sub).font(.system(size: 11)).foregroundColor(Theme.text3)
+                Text(title).font(Theme.Type.sub(.medium)).foregroundColor(Theme.text1)
+                Text(sub).font(Theme.Type.caption()).foregroundColor(Theme.text3)
             }
             Spacer()
             Button(action: action) {
@@ -582,7 +582,7 @@ struct HomeView: View {
                             .offset(x: on ? 9 : -9)
                     )
             }
-            .buttonStyle(.plain)
+            .buttonStyle(.pressable)
         }
         .padding(.vertical, 11).padding(.leading, 14).padding(.trailing, 12)
     }
@@ -596,16 +596,16 @@ struct HomeView: View {
             HStack(spacing: 4) {
                 ForEach(0..<3, id: \.self) { idx in
                     Button {
-                        withAnimation(.easeInOut(duration: 0.15)) { tab = idx }
+                        withAnimation(Theme.Motion.ui) { tab = idx }
                     } label: {
                         Text(["放映", "片源库", "我的"][idx])
-                            .font(.system(size: 14, weight: tab == idx ? .semibold : .regular))
+                            .font(Theme.Type.sub(tab == idx ? .semibold : .regular))
                             .foregroundColor(tab == idx ? Theme.text1 : Theme.text3)
                             .frame(maxWidth: .infinity).padding(.vertical, 9)
                             .background(tab == idx ? Theme.accent.opacity(0.24) : Color.clear)
                             .cornerRadius(16)
                     }
-                    .buttonStyle(.plain)
+                    .buttonStyle(.pressable)
                 }
             }
             .padding(.horizontal, 12).padding(.bottom, 8)
@@ -616,7 +616,7 @@ struct HomeView: View {
 
     func navIcon(_ name: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Text(Theme.sym(name)).font(.system(size: 19)).foregroundColor(Theme.text1)
+            Text(Theme.sym(name)).font(Theme.Type.title()).foregroundColor(Theme.text1)
                 .frame(width: 34, height: 34).background(Theme.surface).cornerRadius(10)
         }
     }

@@ -138,14 +138,14 @@ struct FeedbackSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("日志反馈码").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+                Text("日志反馈码").font(Theme.Type.title(.bold)).foregroundColor(Theme.text1)
                 Spacer()
-                Button("关闭") { dismiss() }.font(.system(size: 14)).foregroundColor(Theme.text3)
+                Button("关闭") { dismiss() }.font(Theme.Type.sub()).foregroundColor(Theme.text3)
             }
             Text("报 Bug 时复制这段码发给开发者，已自动隐藏登录凭据与直链。")
-                .font(.system(size: 12)).foregroundColor(Theme.text3)
+                .font(Theme.Type.caption()).foregroundColor(Theme.text3)
             ScrollView {
-                Text(code).font(.system(size: 10, design: .monospaced))
+                Text(code).font(Theme.Type.mono())
                     .foregroundColor(Theme.text1).frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12).background(Theme.surface2).cornerRadius(12)
             }
@@ -158,7 +158,7 @@ struct FeedbackSheet: View {
                 SecondaryButton(title: "分享…") { share = true }
             }
             Text("反馈码只包含设备信息与最近日志片段，不含播放链接、Cookie 或密码。")
-                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                .font(Theme.Type.caption()).foregroundColor(Theme.text3)
         }
         .padding(20).background(Theme.bg)
         .sheet(isPresented: $share) { ActivityShareSheet(items: [code]) }
@@ -176,11 +176,11 @@ struct UpdateSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
-                Text("检查更新").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+                Text("检查更新").font(Theme.Type.title(.bold)).foregroundColor(Theme.text1)
                 Spacer()
-                Button("关闭") { dismiss() }.font(.system(size: 14)).foregroundColor(Theme.text3)
+                Button("关闭") { dismiss() }.font(Theme.Type.sub()).foregroundColor(Theme.text3)
             }
-            Text("当前版本 v\(FeedbackHelper.appVersion)").font(.system(size: 12)).foregroundColor(Theme.text3)
+            Text("当前版本 v\(FeedbackHelper.appVersion)").font(Theme.Type.caption()).foregroundColor(Theme.text3)
             meUpdateCard(title: "当前版本", value: "v\(FeedbackHelper.appVersion)")
             meUpdateCard(title: "最新版本", value: checking ? "检查中…" : (tag.isEmpty ? "暂无发布" : tag))
             PrimaryButton(title: "前往 GitHub 发布页") {
@@ -197,7 +197,7 @@ struct UpdateSheet: View {
                 }
             }
             Text("发布页可查看历史版本与更新说明。")
-                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                .font(Theme.Type.caption()).foregroundColor(Theme.text3)
         }
         .padding(20).background(Theme.bg)
         .onAppear {
@@ -207,9 +207,9 @@ struct UpdateSheet: View {
 
     private func meUpdateCard(title: String, value: String) -> some View {
         HStack {
-            Text(title).font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text2)
+            Text(title).font(Theme.Type.sub(.medium)).foregroundColor(Theme.text2)
             Spacer()
-            Text(value).font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
+            Text(value).font(Theme.Type.sub(.medium)).foregroundColor(Theme.text1)
         }
         .padding(.vertical, 11).padding(.horizontal, 14)
         .background(Theme.surface).cornerRadius(14)

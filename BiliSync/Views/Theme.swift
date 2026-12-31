@@ -82,9 +82,52 @@ enum Theme {
         onPrimary = Color.white
         text1 = Color(red: 0.114, green: 0.114, blue: 0.122)
         text2 = Color(red: 0.369, green: 0.369, blue: 0.388)     // #5E5E64
-        text3 = Color(red: 0.522, green: 0.522, blue: 0.549)     // #85858C
+        // 浅色次要文字 #6E6E73：于白底/分组底对比度 ≥4.6:1（原 #85858C 仅 3.7:1，不达 AA）
+        text3 = Color(red: 110.0 / 255.0, green: 110.0 / 255.0, blue: 115.0 / 255.0)   // #6E6E73
         accent = Color(red: 0.510, green: 0.510, blue: 0.510)    // #828282
     }
+}
+
+/// 语义字阶（Apple HIG + Clean 约定：5 档，禁止散填裸字号，字重作为可选参数）
+extension Theme {
+    enum Type {
+        /// 浮层/页面大标题：20pt（强调时显式传 .bold / .semibold）
+        static func title(_ weight: Font.Weight = .regular) -> Font { .system(size: 20, weight: weight) }
+        /// 行主标题 / 正文：16pt
+        static func body(_ weight: Font.Weight = .regular) -> Font { .system(size: 16, weight: weight) }
+        /// 副标题 / 右侧值 / 按钮：14pt
+        static func sub(_ weight: Font.Weight = .regular) -> Font { .system(size: 14, weight: weight) }
+        /// 分组标题 / 脚注 / 辅助说明：12pt
+        static func caption(_ weight: Font.Weight = .regular) -> Font { .system(size: 12, weight: weight) }
+        /// 关键值（口令 / 房间码）：26pt Bold
+        static func value(_ weight: Font.Weight = .bold) -> Font { .system(size: 26, weight: weight) }
+        /// 等宽代码（反馈码等）
+        static func mono(_ weight: Font.Weight = .medium) -> Font { .system(size: 12, weight: weight, design: .monospaced) }
+    }
+}
+
+/// 流体动效参数（Apple Fluid Interfaces：默认临界弹簧，可打断，从当前值起播）
+extension Theme {
+    enum Motion {
+        /// 控件显隐 / 面板切换：默认弹簧（bounce 0，response 0.35s）
+        static let ui = Animation.spring(response: 0.35, dampingFraction: 1.0)
+        /// 浮层 / 抽屉：略带动量（response 0.30s，damping 0.85）
+        static let sheet = Animation.spring(response: 0.30, dampingFraction: 0.85)
+    }
+}
+
+/// 按下即反馈（不等松手）：0.97 缩放 + 轻微压暗，替代 .plain 抹掉系统高亮的零反馈
+struct PressableButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed ? 0.97 : 1.0)
+            .opacity(configuration.isPressed ? 0.86 : 1.0)
+            .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+    }
+}
+
+extension ButtonStyle where Self == PressableButtonStyle {
+    static var pressable: PressableButtonStyle { PressableButtonStyle() }
 }
 
 struct PrimaryButton: View {
@@ -93,9 +136,9 @@ struct PrimaryButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 15, weight: .semibold))
+                .font(Theme.Type.body(.semibold))
                 .foregroundColor(Theme.onPrimary)
-                .frame(maxWidth: .infinity, minHeight: 46)
+                .frame(maxWidth: .infinity, minHeight: 52)
                 .background(Theme.primary)
                 .cornerRadius(16)
         }
@@ -108,9 +151,9 @@ struct SecondaryButton: View {
     var body: some View {
         Button(action: action) {
             Text(title)
-                .font(.system(size: 15, weight: .semibold))
+                .font(Theme.Type.body(.semibold))
                 .foregroundColor(Theme.text1)
-                .frame(maxWidth: .infinity, minHeight: 46)
+                .frame(maxWidth: .infinity, minHeight: 52)
                 .background(Theme.surface2)
                 .cornerRadius(16)
         }
@@ -125,10 +168,10 @@ struct SettingRow: View {
     var body: some View {
         Button(action: { action?() }) {
             HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 14, weight: .medium)).foregroundColor(Theme.text1)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(title).font(Theme.Type.body(.medium)).foregroundColor(Theme.text1)
                     if let s = subtitle {
-                        Text(s).font(.system(size: 11)).foregroundColor(Theme.text3)
+                        Text(s).font(Theme.Type.caption()).foregroundColor(Theme.text3)
                     }
                 }
                 Spacer()
@@ -136,14 +179,16 @@ struct SettingRow: View {
                 // 「同行箭头比上下行的箭头左右跳、垂直偏上」的对不齐问题
                 if chevron {
                     Text(Theme.sym("chevron.right"))
-                        .font(.system(size: 12, weight: .medium)).foregroundColor(Theme.text3)
+                        .font(Theme.Type.caption(.medium)).foregroundColor(Theme.text3)
                         .frame(width: 12, alignment: .trailing)
                 }
             }
-            // 卡片内统一基线：左 14 / 右 12 / 上下 11（与 meToggleRow、分组标题共用同一条竖线）
-            .padding(.vertical, 11)
-            .padding(.leading, 14)
-            .padding(.trailing, 12)
+            // 8pt 网格：左右 16 / 垂直 8，行高 52（HIG 44pt 热区之上留足呼吸）
+            .padding(.vertical, 8)
+            .padding(.leading, 16)
+            .padding(.trailing, 16)
+            .frame(minHeight: 52)
+            .contentShape(Rectangle())
         }
         .disabled(action == nil)
     }
@@ -156,12 +201,15 @@ struct Chip: View {
     var body: some View {
         Button(action: action) {
             Text(text)
-                .font(.system(size: 13, weight: selected ? .semibold : .regular))
+                .font(Theme.Type.caption(selected ? .semibold : .regular))
                 // 容器染色选中态：选中标签保持可读墨色文字，用强调色容器底标记（定稿 §2.2）
                 .foregroundColor(selected ? Theme.text1 : Theme.text3)
-                .padding(.horizontal, 14).padding(.vertical, 8)
+                .padding(.horizontal, 16).padding(.vertical, 8)
                 .background(selected ? Theme.accent.opacity(0.28) : Theme.surface)
                 .cornerRadius(16)
+                // 胶囊视觉不变，热区补到 44pt（原 ~32pt 低于 HIG 下限）
+                .frame(minHeight: 44)
+                .contentShape(Rectangle())
         }
     }
 }

@@ -83,7 +83,7 @@ struct PlayerView: View {
                 if state.ownerOffline {
                     VStack(spacing: 0) {
                         Text("房主离线，已暂停播放，等 TA 回来自动继续")
-                            .font(.system(size: 12, weight: .medium))
+                            .font(Theme.Type.caption(.medium))
                             .foregroundColor(.white)
                             .padding(.horizontal, 14).padding(.vertical, 8)
                             .background(Color.black.opacity(0.7))
@@ -103,7 +103,7 @@ struct PlayerView: View {
                             ("从夸克网盘选片 · 会员满速", { if guardOwnerSwitch() { showQuark = true } }),
                             ("粘贴 B 站链接换源", { if guardOwnerSwitch() { showSwitchInput = true } })
                         ],
-                        cancel: { withAnimation(.easeInOut(duration: 0.18)) { showSwitch = false } }
+                        cancel: { withAnimation(Theme.Motion.ui) { showSwitch = false } }
                     )
                 }
                 if showSubtitles {
@@ -121,7 +121,7 @@ struct PlayerView: View {
                         return CGRect(x: 0, y: safeTop, width: vw, height: vh)
                     }()
                     DanmakuPanel(size: geo.size, safeTop: safeTop, anchor: dmAnchor) {
-                        withAnimation(.easeInOut(duration: 0.18)) { showDanmaku = false }
+                        withAnimation(Theme.Motion.ui) { showDanmaku = false }
                     }
                 }
             }
@@ -279,7 +279,7 @@ struct PlayerView: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Spacer(minLength: 0)
                     Text(h.title)
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(Theme.Type.caption(.semibold))
                         .foregroundColor(.white)
                         .lineLimit(2)
                         .multilineTextAlignment(.leading)
@@ -288,7 +288,7 @@ struct PlayerView: View {
                 .frame(width: 158, height: 92, alignment: .bottomLeading)
                 // 左上角时长徽标（类似截图的集数角标）
                 Text(histDur(h.durationSec))
-                    .font(.system(size: 10, weight: .bold))
+                    .font(Theme.Type.caption(.bold))
                     .foregroundColor(.white)
                     .padding(.horizontal, 6).padding(.vertical, 3)
                     .background(Color.black.opacity(0.62))
@@ -301,7 +301,7 @@ struct PlayerView: View {
             .overlay(RoundedRectangle(cornerRadius: 12)
                 .stroke(state.result?.bvid == h.bvid ? Theme.accent : Color.white.opacity(0.08), lineWidth: 1.2))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     private func histDur(_ sec: Int) -> String {
@@ -432,7 +432,7 @@ struct PlayerView: View {
     private func padChatFloating(size: CGSize) -> some View {
         RoomChatDock(compact: true,
                      onClose: {
-                         withAnimation(.easeInOut(duration: 0.18)) { showChatOverlay = false }
+                         withAnimation(Theme.Motion.ui) { showChatOverlay = false }
                          BiliSyncApp.dismissKeyboard()
                      },
                      onPickParts: { withAnimation { showParts.toggle() } },
@@ -451,15 +451,15 @@ struct PlayerView: View {
     private func padHistoryColumn(width: CGFloat, height: CGFloat) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text("历史片源").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
-                Text("\(historyItems.count) 部").font(.system(size: 11)).foregroundColor(Theme.text3)
+                Text("历史片源").font(Theme.Type.caption(.semibold)).foregroundColor(Theme.text1)
+                Text("\(historyItems.count) 部").font(Theme.Type.caption()).foregroundColor(Theme.text3)
                 Spacer()
-                Text("点卡片切到该片（仅房主）").font(.system(size: 10)).foregroundColor(Theme.text3)
+                Text("点卡片切到该片（仅房主）").font(Theme.Type.caption()).foregroundColor(Theme.text3)
             }
             .padding(.horizontal, 10)
             if historyItems.isEmpty {
                 Text("暂无历史 · 解析一部片之后显示在这里")
-                    .font(.system(size: 12)).foregroundColor(Theme.text3)
+                    .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                     .frame(maxWidth: .infinity, alignment: .center).padding(.top, 20)
             } else {
                 // 只做两件事：① 不再截断成 30 条（LocalStore 侧本来就有 24/房间、120 总量上限），
@@ -505,20 +505,20 @@ struct PlayerView: View {
                     .frame(width: coverW, height: coverW * 9 / 16).clipped().cornerRadius(8)
                     if h.durationSec > 0 {
                         Text(fmtTime(Double(h.durationSec)))
-                            .font(.system(size: 10, weight: .medium)).foregroundColor(.white)
+                            .font(Theme.Type.caption(.medium)).foregroundColor(.white)
                             .padding(.horizontal, 5).padding(.vertical, 2)
                             .background(Color.black.opacity(0.7)).cornerRadius(5).padding(3)
                     }
                 }
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(h.title).font(.system(size: 13, weight: cur ? .semibold : .regular))
+                    Text(h.title).font(Theme.Type.caption(cur ? .semibold : .regular))
                         .foregroundColor(Theme.text1).lineLimit(2)
                     Text(h.owner.isEmpty ? h.bvid : h.owner)
-                        .font(.system(size: 11)).foregroundColor(Theme.text3).lineLimit(1)
+                        .font(Theme.Type.caption()).foregroundColor(Theme.text3).lineLimit(1)
                 }
                 Spacer(minLength: 0)
                 if cur {
-                    Text("✓").font(.system(size: 12, weight: .bold)).foregroundColor(Theme.accent)
+                    Text("✓").font(Theme.Type.caption(.bold)).foregroundColor(Theme.accent)
                 }
             }
             .padding(8)
@@ -526,7 +526,7 @@ struct PlayerView: View {
             .cornerRadius(10)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .overlay(RoundedRectangle(cornerRadius: 10)
             .stroke(cur ? Theme.accent.opacity(0.6) : Color.clear, lineWidth: 1))
     }
@@ -541,7 +541,7 @@ struct PlayerView: View {
                 HStack {
                     Spacer()
                     RoomChatDock(compact: true, onClose: {
-                        withAnimation(.easeInOut(duration: 0.18)) { showChatOverlay = false }
+                        withAnimation(Theme.Motion.ui) { showChatOverlay = false }
                         BiliSyncApp.dismissKeyboard()
                     }, onPickParts: { withAnimation { showParts.toggle() } }, onInvite: { showInvite = true }, onSwitchSource: { showSwitch = true })
                         .frame(width: min(330, size.width * 0.42))
@@ -599,8 +599,8 @@ struct PlayerView: View {
             if state.waitingForSource {
                 VStack(spacing: 10) {
                     ProgressView().tint(Theme.accent)
-                    Text("等待房主下发夸克播放链接…").font(.system(size: 14)).foregroundColor(Theme.text1)
-                    Text("需房主在线且片源已开始播放").font(.system(size: 12)).foregroundColor(Theme.text3)
+                    Text("等待房主下发夸克播放链接…").font(Theme.Type.sub()).foregroundColor(Theme.text1)
+                    Text("需房主在线且片源已开始播放").font(Theme.Type.caption()).foregroundColor(Theme.text3)
                 }
             }
 
@@ -624,7 +624,7 @@ struct PlayerView: View {
                         VStack(spacing: 4) {
                             IconView(icon: .lock, size: 20)
                             Text("解锁")
-                                .font(.system(size: 10, weight: .semibold))
+                                .font(Theme.Type.caption(.semibold))
                                 .foregroundColor(.white)
                         }
                     }
@@ -632,7 +632,7 @@ struct PlayerView: View {
                     .frame(width: 96, height: 96)
                     .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(.pressable)
                 .transition(.opacity)
                 .zIndex(30)
             }
@@ -669,24 +669,25 @@ struct PlayerView: View {
             } label: {
                 IconView(icon: .back, size: 22)
             }
+            .accessibilityLabel("返回")
             // 标题两行：主标题 + 副标题（分P / 房间状态）
             VStack(alignment: .leading, spacing: 2) {
                 Text(res?.title ?? "BiliSync")
-                    .font(.system(size: 15, weight: .semibold)).foregroundColor(.white).lineLimit(1)
+                    .font(Theme.Type.sub(.semibold)).foregroundColor(.white).lineLimit(1)
                 Text(sub)
-                    .font(.system(size: 11)).foregroundColor(.white.opacity(0.8)).lineLimit(1)
+                    .font(Theme.Type.caption()).foregroundColor(.white.opacity(0.8)).lineLimit(1)
             }
             Spacer(minLength: 2)
             // 房间观众：纯线性图标 + 人数（无胶囊背景，对齐安卓 roomPill）
             if !state.currentRoom.isEmpty {
                 HStack(spacing: 3) {
                     IconView(icon: .users, size: 18)
-                    Text("\(max(1, state.users.count))").font(.system(size: 12, weight: .semibold)).foregroundColor(.white)
+                    Text("\(max(1, state.users.count))").font(Theme.Type.caption(.semibold)).foregroundColor(.white)
                 }
             }
             // 进度同步：纯白文字（对齐安卓 btnResync，把本机进度对齐到房间当前进度）
             Button { sync.syncProgressToRoom() } label: {
-                Text("同步").font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                Text("同步").font(Theme.Type.caption(.semibold)).foregroundColor(.white)
             }
             // 双内核：单击徽标直接切换（VLC↔AVPlayer，从当前位置续播，选择持久化）
             Button {
@@ -695,18 +696,26 @@ struct PlayerView: View {
                 state.toast(next == .avplayer ? "已切换 AVPlayer 原生内核，从当前位置继续" : "已切换 VLC 内核，从当前位置继续")
             } label: {
                 Text(PlayerEngine.shared.engineKind == .avplayer ? "AV" : "VLC")
-                    .font(.system(size: 11, weight: .bold)).foregroundColor(.white)
+                    .font(Theme.Type.caption(.bold)).foregroundColor(.white)
                     .padding(.horizontal, 8).padding(.vertical, 5)
                     .background(Color.white.opacity(0.18)).cornerRadius(8)
             }
+            .accessibilityLabel(PlayerEngine.shared.engineKind == .avplayer ? "切换播放内核，当前 AVPlayer 原生" : "切换播放内核，当前 VLC")
             // 弹幕设置：纯白线性图标（无圆底）
             Button { showDanmaku = true } label: {
                 IconView(icon: .danmaku, size: 21)
             }
+            .accessibilityLabel("弹幕设置")
         }
-        .padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 16)
-        .background(LinearGradient(colors: [Color.black.opacity(0.78), Color.black.opacity(0)],
-                                   startPoint: .top, endPoint: .bottom))
+        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 16)
+        // HIG：富媒体上方的控件层用材质（暗色薄材质 + 渐变 scrim 保可读性）
+        .background {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial).environment(\.colorScheme, .dark)
+                LinearGradient(colors: [Color.black.opacity(0.55), Color.black.opacity(0)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+        }
     }
 
     // MARK: - 底栏（对齐 Android clean43：进度条行 + 9 格等宽纯白无圆底按钮行）
@@ -724,7 +733,7 @@ struct PlayerView: View {
         return VStack(spacing: 4) {
             // 进度条行：当前时间 · 进度条 · 总时间
             HStack(spacing: 8) {
-                Text(fmtTime(state.posSec)).font(.system(size: 12, weight: .medium))
+                Text(fmtTime(state.posSec)).font(Theme.Type.caption(.medium))
                     .foregroundColor(.white).frame(width: 46)
                 Slider(value: $seekValue, in: 0...progressCeiling, onEditingChanged: { editing in
                     dragging = editing
@@ -751,36 +760,42 @@ struct PlayerView: View {
                 .allowsHitTesting(!memberReadOnly)
                 .tint(.white)
                 Text(state.durationSec > 1.5 ? fmtTime(state.durationSec) : "--:--")
-                    .font(.system(size: 12, weight: .medium))
+                    .font(Theme.Type.caption(.medium))
                     .foregroundColor(.white.opacity(0.8)).frame(width: 46)
             }
             // 按钮行：等宽均分（与安卓 LinearLayout weight=1 完全一致），纯白线性无圆底
             HStack(spacing: 0) {
                 barBtn { showQuality = true } label: {
-                    Text(qualityText).font(.system(size: 13, weight: .semibold)).foregroundColor(.white)
+                    Text(qualityText).font(Theme.Type.caption(.semibold)).foregroundColor(.white)
                 }
+                .accessibilityLabel("画质，当前 \(qualityText)")
                 barBtn { showSubtitles = true } label: {
                     Text(subtitles.selectedLan.isEmpty ? "字幕" : "字幕·开")
-                        .font(.system(size: 13, weight: .semibold))
+                        .font(Theme.Type.caption(.semibold))
                         .foregroundColor(subtitles.selectedLan.isEmpty ? .white : Theme.accent)
                 }
+                .accessibilityLabel(subtitles.selectedLan.isEmpty ? "字幕" : "字幕已开启")
                 barBtn { cycleSpeed() } label: {
-                    Text("\(fmtSpeed(state.userSpeed))x").font(.system(size: 13, weight: .semibold))
+                    Text("\(fmtSpeed(state.userSpeed))x").font(Theme.Type.caption(.semibold))
                         .foregroundColor(abs(state.userSpeed - 1.0) < 0.01 ? .white : Theme.accent)
                 }
+                .accessibilityLabel("倍速，当前 \(fmtSpeed(state.userSpeed)) 倍")
                 barBtn { seekTo(state.posSec - 10) } label: {
                     IconView(icon: .back10, size: 24).opacity(memberReadOnly ? 0.35 : 1)
                 }
+                .accessibilityLabel("后退 10 秒")
                 barBtn { togglePause() } label: {
                     IconView(icon: state.paused ? .play : .pause, size: 28)
                 }
+                .accessibilityLabel(state.paused ? "播放" : "暂停")
                 barBtn { seekTo(state.posSec + 10) } label: {
                     IconView(icon: .fwd10, size: 24).opacity(memberReadOnly ? 0.35 : 1)
                 }
+                .accessibilityLabel("前进 10 秒")
                 // 评论：紧挨进10s，竖屏聚焦下方聊天输入，横屏展开评论输入浮层
                 barBtn {
                     if landscape {
-                        withAnimation(.easeInOut(duration: 0.18)) { showChatOverlay.toggle() }
+                        withAnimation(Theme.Motion.ui) { showChatOverlay.toggle() }
                         if !showChatOverlay { BiliSyncApp.dismissKeyboard() }
                     } else {
                         NotificationCenter.default.post(name: .bilisyncFocusChatInput, object: nil)
@@ -788,13 +803,15 @@ struct PlayerView: View {
                 } label: {
                     IconView(icon: .comment, size: 22)
                 }
+                .accessibilityLabel("评论")
                 barBtn { lockScreen() } label: {
                     IconView(icon: .lock, size: 22)
                 }
+                .accessibilityLabel("锁定屏幕")
                 // 全屏 / 竖屏：iPhone 切换方向；iPad 已是版式自适应，改为切换社交栏（沉浸切换）
                 barBtn {
                     if padRegular {
-                        withAnimation(.easeInOut(duration: 0.18)) { padChatCollapsed.toggle() }
+                        withAnimation(Theme.Motion.ui) { padChatCollapsed.toggle() }
                         if !padChatCollapsed { showChatOverlay = false }
                     } else {
                         requestOrientation(landscape: !landscape)
@@ -803,12 +820,18 @@ struct PlayerView: View {
                 } label: {
                     IconView(icon: (landscape && !padRegular) ? .portrait : .fullscreen, size: 23)
                 }
+                .accessibilityLabel((landscape && !padRegular) ? "退出全屏" : "全屏")
             }
             .frame(height: 46)
         }
-        .padding(.horizontal, 12).padding(.bottom, 8).padding(.top, 14)
-        .background(LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.85)],
-                                   startPoint: .top, endPoint: .bottom))
+        .padding(.horizontal, 16).padding(.bottom, 8).padding(.top, 16)
+        .background {
+            ZStack {
+                Rectangle().fill(.ultraThinMaterial).environment(\.colorScheme, .dark)
+                LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.62)],
+                               startPoint: .top, endPoint: .bottom)
+            }
+        }
     }
 
     /// 按钮行单格：等宽均分、无背景圆形（对齐安卓纯图标按钮，风格改用 iOS 轻触高亮）
@@ -825,9 +848,9 @@ struct PlayerView: View {
     /// 锁定态下点一下屏幕才短暂显示中央解锁按钮，3 秒后自动隐藏，避免常亮挡画面
     private func peekUnlock() {
         unlockHideWork?.cancel()
-        withAnimation(.easeInOut(duration: 0.18)) { unlockVisible = true }
+        withAnimation(Theme.Motion.ui) { unlockVisible = true }
         let w = DispatchWorkItem {
-            withAnimation(.easeInOut(duration: 0.18)) { self.unlockVisible = false }
+            withAnimation(Theme.Motion.ui) { self.unlockVisible = false }
         }
         unlockHideWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 3.0, execute: w)
@@ -839,7 +862,7 @@ struct PlayerView: View {
             peekUnlock()
             return
         }
-        withAnimation(.easeInOut(duration: 0.18)) { controlsVisible.toggle() }
+        withAnimation(Theme.Motion.ui) { controlsVisible.toggle() }
         if controlsVisible { scheduleAutoHide() }
     }
 
@@ -848,7 +871,7 @@ struct PlayerView: View {
         hideWork?.cancel()
         unlockHideWork?.cancel()
         releaseDragGuard(resumeAutoHide: false)   // 控件整块被卸载，抬手回调同样收不到
-        withAnimation(.easeInOut(duration: 0.18)) {
+        withAnimation(Theme.Motion.ui) {
             locked = true
             unlockVisible = false
             controlsVisible = false
@@ -858,7 +881,7 @@ struct PlayerView: View {
 
     private func unlockScreen() {
         unlockHideWork?.cancel()
-        withAnimation(.easeInOut(duration: 0.18)) {
+        withAnimation(Theme.Motion.ui) {
             locked = false
             unlockVisible = false
             controlsVisible = true
@@ -871,7 +894,7 @@ struct PlayerView: View {
         hideWork?.cancel()
         guard !state.paused, !locked else { return }
         let w = DispatchWorkItem {
-            withAnimation(.easeInOut(duration: 0.18)) { self.controlsVisible = false }
+            withAnimation(Theme.Motion.ui) { self.controlsVisible = false }
         }
         hideWork = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 4.5, execute: w)
@@ -1016,10 +1039,10 @@ struct PlayerView: View {
             Color.black.opacity(0.35).ignoresSafeArea()
                 .onTapGesture { cancel() }
             VStack(spacing: 0) {
-                Text(title).font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text2)
+                Text(title).font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text2)
                     .frame(maxWidth: .infinity).padding(.top, 14).padding(.bottom, 4)
                 if let sub = subtitle {
-                    Text(sub).font(.system(size: 12)).foregroundColor(Theme.text3)
+                    Text(sub).font(Theme.Type.caption()).foregroundColor(Theme.text3)
                         .frame(maxWidth: .infinity).padding(.bottom, 8)
                 }
                 Divider().background(Theme.surface2)
@@ -1028,18 +1051,18 @@ struct PlayerView: View {
                         cancel()
                         it.1()
                     } label: {
-                        Text(it.0).font(.system(size: 15)).foregroundColor(Theme.text1)
+                        Text(it.0).font(Theme.Type.sub()).foregroundColor(Theme.text1)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .padding(.horizontal, 18).padding(.vertical, 14)
                     }
                     Divider().background(Theme.surface2).padding(.leading, 18)
                 }
                 Button { cancel() } label: {
-                    Text("取消").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.accent)
+                    Text("取消").font(Theme.Type.sub(.semibold)).foregroundColor(Theme.accent)
                         .frame(maxWidth: .infinity).padding(.vertical, 14)
                 }
             }
-            .background(Theme.surface)
+            .background(.regularMaterial)
             .cornerRadius(18)
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
@@ -1056,10 +1079,10 @@ struct PlayerView: View {
                 .onTapGesture { closeSubtitles() }
             VStack(spacing: 0) {
                 HStack {
-                    Text("字幕").font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
+                    Text("字幕").font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text1)
                     Spacer()
                     Text(subtitles.loading ? "加载中…" : (entries.isEmpty ? "暂无字幕" : "\(entries.count) 条"))
-                        .font(.system(size: 12)).foregroundColor(Theme.text3)
+                        .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                 }
                 .padding(.horizontal, 18).padding(.vertical, 13)
                 Divider().background(Theme.surface2)
@@ -1079,14 +1102,14 @@ struct PlayerView: View {
                         }
                         if !subtitles.loading, entries.isEmpty {
                             Text("该视频没有可用字幕（B 站 CC / 网盘同目录外挂 / 视频内嵌字幕）")
-                                .font(.system(size: 12)).foregroundColor(Theme.text3)
+                                .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                                 .frame(maxWidth: .infinity).padding(.vertical, 18)
                         }
                     }
                 }
                 .frame(maxHeight: maxH)
             }
-            .background(Theme.surface)
+            .background(.regularMaterial)
             .cornerRadius(18)
             .padding(.horizontal, 10)
             .padding(.bottom, 10)
@@ -1099,11 +1122,11 @@ struct PlayerView: View {
         let isEmbedded = subtitles.selectedLan.hasPrefix("emb:")
         return VStack(spacing: 6) {
             HStack(spacing: 8) {
-                Text("字号").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text2)
+                Text("字号").font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text2)
                 Button {
                     subtitles.setFontSize(subtitles.fontSize - 2)
                 } label: {
-                    Text("A−").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
+                    Text("A−").font(Theme.Type.caption(.semibold)).foregroundColor(Theme.text1)
                         .frame(width: 32, height: 28).background(Theme.surface2).cornerRadius(7)
                 }
                 Slider(value: Binding(
@@ -1113,15 +1136,15 @@ struct PlayerView: View {
                 Button {
                     subtitles.setFontSize(subtitles.fontSize + 2)
                 } label: {
-                    Text("A+").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text1)
+                    Text("A+").font(Theme.Type.caption(.semibold)).foregroundColor(Theme.text1)
                         .frame(width: 32, height: 28).background(Theme.surface2).cornerRadius(7)
                 }
-                Text("\(subtitles.fontSize)pt").font(.system(size: 13, weight: .semibold))
+                Text("\(subtitles.fontSize)pt").font(Theme.Type.caption(.semibold))
                     .foregroundColor(Theme.accent).frame(width: 42, alignment: .trailing)
             }
             if isEmbedded {
                 Text("内嵌字幕字号受当前环境限制，建议使用网盘外挂字幕")
-                    .font(.system(size: 11)).foregroundColor(Theme.text3)
+                    .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -1131,22 +1154,22 @@ struct PlayerView: View {
     private func subtitleRow(title: String, selected: Bool, sub: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 8) {
-                Text(title).font(.system(size: 14, weight: selected ? .semibold : .regular))
+                Text(title).font(Theme.Type.sub(selected ? .semibold : .regular))
                     .foregroundColor(selected ? Theme.accent : Theme.text1)
                 if !sub.isEmpty, sub != title {
-                    Text(sub).font(.system(size: 11)).foregroundColor(Theme.text3)
+                    Text(sub).font(Theme.Type.caption()).foregroundColor(Theme.text3)
                 }
                 Spacer()
-                if selected { Text("✓").font(.system(size: 14, weight: .bold)).foregroundColor(Theme.accent) }
+                if selected { Text("✓").font(Theme.Type.sub(.bold)).foregroundColor(Theme.accent) }
             }
             .padding(.horizontal, 18).padding(.vertical, 13)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     private func closeSubtitles() {
-        withAnimation(.easeInOut(duration: 0.18)) { showSubtitles = false }
+        withAnimation(Theme.Motion.ui) { showSubtitles = false }
         scheduleAutoHide()
     }
 
@@ -1178,14 +1201,14 @@ struct PlayerView: View {
                     .frame(maxWidth: .infinity)
                 HStack(spacing: 8) {
                     Text(panelTitle)
-                        .font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text1)
+                        .font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text1)
                         .lineLimit(1)
                     Text(panelSubtitle)
-                        .font(.system(size: 11)).foregroundColor(Theme.text3)
+                        .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                         .lineLimit(1)
                     Spacer()
                     Button { closePartsPanel() } label: {
-                        Text("关闭").font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.text2)
+                        Text("关闭").font(Theme.Type.caption(.semibold)).foregroundColor(Theme.text2)
                     }
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
@@ -1216,11 +1239,11 @@ struct PlayerView: View {
             .frame(maxHeight: panelH, alignment: .top)
             .background(
                 RoundedRectangle(cornerRadius: 22)
-                    .fill(Theme.surface)
+                    .fill(.regularMaterial)
             )
             .clipShape(RoundedRectangle(cornerRadius: 22))
-            .padding(.horizontal, 14)
-            .padding(.bottom, 14)
+            .padding(.horizontal, 16)
+            .padding(.bottom, 16)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
@@ -1241,20 +1264,20 @@ struct PlayerView: View {
         } label: {
             HStack(spacing: 8) {
                 Text("P\(p.page)")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(Theme.Type.caption(.bold))
                     .foregroundColor(on ? Theme.accent : Theme.text2)
                     .frame(minWidth: 26, alignment: .leading)
                 Text(p.part.isEmpty ? "第 \(p.page) P" : p.part)
-                    .font(.system(size: 13, weight: on ? .semibold : .regular))
+                    .font(Theme.Type.caption(on ? .semibold : .regular))
                     .foregroundColor(on ? Theme.accent : Theme.text1)
                     .lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 4)
                 if p.duration > 0 {
                     Text(partsDur(p.duration))
-                        .font(.system(size: 10)).foregroundColor(Theme.text3)
+                        .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                 }
                 if on {
-                    Text("播放中").font(.system(size: 10, weight: .semibold))
+                    Text("播放中").font(Theme.Type.caption(.semibold))
                         .foregroundColor(Theme.accent)
                 }
             }
@@ -1263,7 +1286,7 @@ struct PlayerView: View {
             .background(on ? Theme.accent.opacity(0.18) : Color.clear)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     /// 合集（ugc_season）单集行：当前集按 bvid 命中高亮（与安卓 showPartsPanel 合集分支一致）
@@ -1275,20 +1298,20 @@ struct PlayerView: View {
         } label: {
             HStack(spacing: 8) {
                 Text("\(ep.index)")
-                    .font(.system(size: 12, weight: .bold))
+                    .font(Theme.Type.caption(.bold))
                     .foregroundColor(on ? Theme.accent : Theme.text2)
                     .frame(minWidth: 26, alignment: .leading)
                 Text(ep.title.isEmpty ? (ep.part.isEmpty ? "第 \(ep.index) 集" : ep.part) : ep.title)
-                    .font(.system(size: 13, weight: on ? .semibold : .regular))
+                    .font(Theme.Type.caption(on ? .semibold : .regular))
                     .foregroundColor(on ? Theme.accent : Theme.text1)
                     .lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 4)
                 if ep.duration > 0 {
                     Text(partsDur(ep.duration))
-                        .font(.system(size: 10)).foregroundColor(Theme.text3)
+                        .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                 }
                 if on {
-                    Text("播放中").font(.system(size: 10, weight: .semibold))
+                    Text("播放中").font(Theme.Type.caption(.semibold))
                         .foregroundColor(Theme.accent)
                 }
             }
@@ -1297,7 +1320,7 @@ struct PlayerView: View {
             .background(on ? Theme.accent.opacity(0.18) : Color.clear)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
     }
 
     private func partsDur(_ sec: Int) -> String {
@@ -1307,7 +1330,7 @@ struct PlayerView: View {
     }
 
     private func closePartsPanel() {
-        withAnimation(.easeInOut(duration: 0.18)) { showParts = false }
+        withAnimation(Theme.Motion.ui) { showParts = false }
         scheduleAutoHide()
     }
 
@@ -1425,19 +1448,19 @@ struct RoomChatDock: View {
                     .frame(width: 148, height: 84).clipped().cornerRadius(8)
                     if h.durationSec > 0 {
                         Text(fmtTime(Double(h.durationSec)))
-                            .font(.system(size: 10, weight: .medium)).foregroundColor(.white)
+                            .font(Theme.Type.caption(.medium)).foregroundColor(.white)
                             .padding(.horizontal, 5).padding(.vertical, 2)
                             .background(Color.black.opacity(0.7)).cornerRadius(5).padding(3)
                     }
                     if cur {
-                        Text("在播").font(.system(size: 10, weight: .bold)).foregroundColor(Theme.onPrimary)
+                        Text("在播").font(Theme.Type.caption(.bold)).foregroundColor(Theme.onPrimary)
                             .padding(.horizontal, 6).padding(.vertical, 2)
                             .background(Theme.accent).cornerRadius(5)
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                             .padding(3)
                     }
                 }
-                Text(h.title).font(.system(size: 11, weight: cur ? .semibold : .regular))
+                Text(h.title).font(Theme.Type.caption(cur ? .semibold : .regular))
                     .foregroundColor(Theme.text1).lineLimit(2)
                     .frame(width: 148, alignment: .leading)
             }
@@ -1447,7 +1470,7 @@ struct RoomChatDock: View {
             .cornerRadius(10)
             .contentShape(Rectangle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(.pressable)
         .overlay(RoundedRectangle(cornerRadius: 10)
             .stroke(cur ? Theme.accent.opacity(0.6) : Color.clear, lineWidth: 1))
     }
@@ -1456,7 +1479,7 @@ struct RoomChatDock: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 Text(state.currentRoom.isEmpty ? "房间聊天" : "房码 \(state.currentRoom)")
-                    .font(.system(size: 12, weight: .semibold)).foregroundColor(Theme.text1)
+                    .font(Theme.Type.caption(.semibold)).foregroundColor(Theme.text1)
                     .padding(.horizontal, 10).padding(.vertical, 5)
                     .background(Theme.surface2).cornerRadius(14)
                     .onTapGesture {
@@ -1466,10 +1489,10 @@ struct RoomChatDock: View {
                             state.toast("进房口令已复制：\(pass)")
                         }
                     }
-                Text("· \(state.users.count) 人").font(.system(size: 12)).foregroundColor(Theme.text3)
+                Text("· \(state.users.count) 人").font(Theme.Type.caption()).foregroundColor(Theme.text3)
                 Spacer()
                 if !state.syncStatus.isEmpty {
-                    Text(state.syncStatus).font(.system(size: 10)).foregroundColor(Theme.text3).lineLimit(1)
+                    Text(state.syncStatus).font(Theme.Type.caption()).foregroundColor(Theme.text3).lineLimit(1)
                 }
                 if let onClose = onClose {
                     Button { onClose() } label: {
@@ -1486,9 +1509,9 @@ struct RoomChatDock: View {
                     HStack(spacing: 6) {
                         ForEach(state.users, id: \.self) { u in
                             HStack(spacing: 4) {
-                                Text(u).font(.system(size: 11)).foregroundColor(Theme.text2)
+                                Text(u).font(Theme.Type.caption()).foregroundColor(Theme.text2)
                                 if !state.roomOwner.isEmpty && u == state.roomOwner {
-                                    Text("房主").font(.system(size: 9, weight: .semibold))
+                                    Text("房主").font(Theme.Type.caption(.semibold))
                                         .foregroundColor(Theme.onPrimary).padding(.horizontal, 4).padding(.vertical, 1)
                                         .background(Theme.accent).cornerRadius(4)
                                 }
@@ -1516,14 +1539,14 @@ struct RoomChatDock: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 8) {
                         if state.chat.isEmpty {
-                            Text("还没有聊天消息，打个招呼吧").font(.system(size: 12))
+                            Text("还没有聊天消息，打个招呼吧").font(Theme.Type.caption())
                                 .foregroundColor(Theme.text3).frame(maxWidth: .infinity).padding(.top, 18)
                         }
                         ForEach(state.chat) { m in
                             HStack(alignment: .top) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(m.user).font(.system(size: 10)).foregroundColor(m.mine ? Theme.onPrimary.opacity(0.72) : Theme.text3)
-                                    Text(m.text).font(.system(size: 13)).foregroundColor(m.mine ? Theme.onPrimary : Theme.text1)
+                                    Text(m.user).font(Theme.Type.caption()).foregroundColor(m.mine ? Theme.onPrimary.opacity(0.72) : Theme.text3)
+                                    Text(m.text).font(Theme.Type.caption()).foregroundColor(m.mine ? Theme.onPrimary : Theme.text1)
                                     .fixedSize(horizontal: false, vertical: true)
                                 }
                                 Spacer()
@@ -1545,11 +1568,11 @@ struct RoomChatDock: View {
             if onPickHistory != nil && !historyList.isEmpty {
                 Divider().background(Theme.surface2)
                 HStack(spacing: 6) {
-                    Text("播放列表").font(.system(size: 11, weight: .semibold)).foregroundColor(Theme.text2)
-                    Text("\(historyList.count) 部").font(.system(size: 11)).foregroundColor(Theme.text3)
+                    Text("播放列表").font(Theme.Type.caption(.semibold)).foregroundColor(Theme.text2)
+                    Text("\(historyList.count) 部").font(Theme.Type.caption()).foregroundColor(Theme.text3)
                     Spacer()
                     if !sync.isOwner {
-                        Text("仅房主可切换").font(.system(size: 10)).foregroundColor(Theme.text3)
+                        Text("仅房主可切换").font(Theme.Type.caption()).foregroundColor(Theme.text3)
                     }
                 }
                 .padding(.horizontal, 12).padding(.top, 8)
@@ -1565,14 +1588,14 @@ struct RoomChatDock: View {
 
             HStack(spacing: 8) {
                 TextField("发消息（房间内同步）", text: $input)
-                    .foregroundColor(Theme.text1).font(.system(size: 13))
+                    .foregroundColor(Theme.text1).font(Theme.Type.caption())
                     .padding(10).background(Theme.surface2).cornerRadius(12)
                     .focused($inputFocused)
                     .id(inputResetID)
                     .submitLabel(.send)
                     .onSubmit { send() }
                 Button("发送") { send() }
-                    .font(.system(size: 13, weight: .semibold)).foregroundColor(Theme.onPrimary)
+                    .font(Theme.Type.caption(.semibold)).foregroundColor(Theme.onPrimary)
                     .padding(.horizontal, 14).padding(.vertical, 10)
                     .background(Theme.primary).cornerRadius(12)
                     .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -1590,7 +1613,7 @@ struct RoomChatDock: View {
             action?()
         } label: {
             Text(title)
-                .font(.system(size: 13, weight: .medium)).foregroundColor(Theme.text1)
+                .font(Theme.Type.caption(.medium)).foregroundColor(Theme.text1)
                 .frame(maxWidth: .infinity, minHeight: 40)
                 .background(Theme.surface2).cornerRadius(16)
         }
@@ -1621,8 +1644,8 @@ struct SwitchSourceSheet: View {
     var body: some View {
         NavigationView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("粘贴 B 站视频链接 / BV 号").font(.system(size: 18, weight: .bold)).foregroundColor(Theme.text1)
-                TextEditor(text: $input).foregroundColor(Theme.text1).font(.system(size: 13))
+                Text("粘贴 B 站视频链接 / BV 号").font(Theme.Type.title(.bold)).foregroundColor(Theme.text1)
+                TextEditor(text: $input).foregroundColor(Theme.text1).font(Theme.Type.caption())
                     .frame(minHeight: 90).padding(8).background(Theme.surface2).cornerRadius(12)
                 PrimaryButton(title: "解析并切换") {
                     dismiss()
@@ -1733,15 +1756,15 @@ struct QualityPanel: View {
             sync.switchQuarkQuality(opt.prefer)
         } label: {
             HStack {
-                Text(opt.label).font(.system(size: 15, weight: current ? .bold : .regular))
+                Text(opt.label).font(Theme.Type.sub(current ? .bold : .regular))
                     .foregroundColor(canPick ? (current ? Theme.accent : Theme.text1) : Theme.text3)
                 if opt.prefer == "raw" {
-                    Text("源码流").font(.system(size: 10)).foregroundColor(Theme.text3)
+                    Text("源码流").font(Theme.Type.caption()).foregroundColor(Theme.text3)
                         .padding(.horizontal, 6).padding(.vertical, 2)
                         .background(Theme.surface2).cornerRadius(4)
                 }
                 Spacer()
-                if current { Text("✓").foregroundColor(Theme.accent).font(.system(size: 15, weight: .bold)) }
+                if current { Text("✓").foregroundColor(Theme.accent).font(Theme.Type.sub(.bold)) }
             }
             .padding(.horizontal, 14).padding(.vertical, 12)
             .background(current ? Theme.surface2 : Theme.surface).cornerRadius(10)
@@ -1764,10 +1787,10 @@ struct QualityPanel: View {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(isQuarkSource ? "夸克画质档位" : "选择画质")
-                        .font(.system(size: 18, weight: .bold)).foregroundColor(Theme.text1)
+                        .font(Theme.Type.title(.bold)).foregroundColor(Theme.text1)
                     if isQuarkSource {
                         Text("只列夸克已转码就绪的档；源码流即原文件直链；换档后从当前位置续播")
-                            .font(.system(size: 11)).foregroundColor(Theme.text3)
+                            .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                     }
                 }
                 Spacer()
@@ -1780,7 +1803,7 @@ struct QualityPanel: View {
                         if quarkOpts.isEmpty {
                             Text(quarkLoaded ? "没读到夸克可用档位（可能还没转码），可用源码流播放"
                                              : "正在读取夸克可用档位…")
-                                .font(.system(size: 12)).foregroundColor(Theme.text3)
+                                .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                                 .frame(maxWidth: .infinity).padding(.vertical, 12)
                         } else {
                             ForEach(quarkOpts, id: \.prefer) { opt in quarkRow(opt) }
@@ -1798,16 +1821,16 @@ struct QualityPanel: View {
                             }
                         } label: {
                             HStack {
-                                Text(label).font(.system(size: 15, weight: current ? .bold : .regular))
+                                Text(label).font(Theme.Type.sub(current ? .bold : .regular))
                                     .foregroundColor(allowed ? (current ? Theme.accent : Theme.text1) : Theme.text3)
                                 if !need.isEmpty {
-                                    Text(need).font(.system(size: 10)).foregroundColor(Theme.text3)
+                                    Text(need).font(Theme.Type.caption()).foregroundColor(Theme.text3)
                                         .padding(.horizontal, 6).padding(.vertical, 2)
                                         .background(Theme.surface2).cornerRadius(4)
                                 }
                                 Spacer()
-                                if current { Text("✓").foregroundColor(Theme.accent).font(.system(size: 15, weight: .bold)) }
-                                else if !allowed { Text("锁定").font(.system(size: 11)).foregroundColor(Theme.text3) }
+                                if current { Text("✓").foregroundColor(Theme.accent).font(Theme.Type.sub(.bold)) }
+                                else if !allowed { Text("锁定").font(Theme.Type.caption()).foregroundColor(Theme.text3) }
                             }
                             .padding(.horizontal, 14).padding(.vertical, 12)
                             .background(current ? Theme.surface2 : Theme.surface).cornerRadius(10)
@@ -1847,8 +1870,8 @@ struct RoomInviteSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("分享房间").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
-                Text("好友点开链接即可加入并同步播放").font(.system(size: 13)).foregroundColor(Theme.text3)
+                Text("分享房间").font(Theme.Type.title(.bold)).foregroundColor(Theme.text1)
+                Text("好友点开链接即可加入并同步播放").font(Theme.Type.caption()).foregroundColor(Theme.text3)
             }
 
             // 口令 + 二维码合并为一张分组卡，间距/字体层级统一，整块口令可点击复制
@@ -1859,9 +1882,9 @@ struct RoomInviteSheet: View {
                 } label: {
                     VStack(spacing: 6) {
                         Text(hasPin ? "进房口令（点击复制）" : "房间码（点击复制）")
-                            .font(.system(size: 12.5)).foregroundColor(Theme.text3)
+                            .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                         Text(passcode)
-                            .font(.system(size: 26, weight: .bold))
+                            .font(Theme.Type.value(.bold))
                             .foregroundColor(Theme.text1)
                             .kerning(1.5)
                     }
@@ -1877,7 +1900,7 @@ struct RoomInviteSheet: View {
                         .frame(maxWidth: .infinity)
                 }
             }
-            .background(Theme.surface).cornerRadius(18)
+            .background(.regularMaterial).cornerRadius(18)
 
             VStack(spacing: 8) {
                 PrimaryButton(title: "复制邀请链接") {
@@ -1888,7 +1911,7 @@ struct RoomInviteSheet: View {
             }
             Text(hasPin ? "手动输入时填上面的进房口令即可，无需分开输两个码。"
                         : "好友点链接一键进入，或在首页输入房间码 \(state.currentRoom) 加入。")
-                .font(.system(size: 11)).foregroundColor(Theme.text3)
+                .font(Theme.Type.caption()).foregroundColor(Theme.text3)
         }
         .padding(20)
         .background(Theme.bg)
@@ -1916,10 +1939,10 @@ struct SheetMenu: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(title).font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.text2)
+            Text(title).font(Theme.Type.sub(.semibold)).foregroundColor(Theme.text2)
                 .frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.vertical, 12)
             if let sub = subtitle {
-                Text(sub).font(.system(size: 12)).foregroundColor(Theme.text3)
+                Text(sub).font(Theme.Type.caption()).foregroundColor(Theme.text3)
                     .frame(maxWidth: .infinity).padding(.horizontal, 16).padding(.bottom, 8)
             }
             Divider().background(Theme.surface2)
@@ -1930,7 +1953,7 @@ struct SheetMenu: View {
                             dismiss()
                             items[i].action()
                         } label: {
-                            Text(items[i].title).font(.system(size: 15)).foregroundColor(Theme.text1)
+                            Text(items[i].title).font(Theme.Type.sub()).foregroundColor(Theme.text1)
                                 .frame(maxWidth: .infinity, alignment: .leading)
                                 .padding(.horizontal, 18).padding(.vertical, 13)
                         }
@@ -1942,11 +1965,11 @@ struct SheetMenu: View {
                 dismiss()
                 cancelAction()
             } label: {
-                Text(cancelTitle).font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.accent)
+                Text(cancelTitle).font(Theme.Type.sub(.semibold)).foregroundColor(Theme.accent)
                     .frame(maxWidth: .infinity).padding(.vertical, 14)
             }
         }
-        .background(Theme.surface)
+        .background(.regularMaterial)
         .cornerRadius(18)
         .padding(.horizontal, 10)
         .padding(.bottom, 10)

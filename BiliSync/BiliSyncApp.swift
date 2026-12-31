@@ -76,7 +76,7 @@ struct BiliSyncApp: App {
                         VStack {
                             Spacer()
                             Text(state.toastText)
-                                .font(.system(size: 13)).foregroundColor(.white)
+                                .font(Theme.Type.caption()).foregroundColor(.white)
                                 .padding(.horizontal, 16).padding(.vertical, 10)
                                 .background(Theme.surface2.opacity(0.95)).cornerRadius(12)
                                 .padding(.bottom, 100)

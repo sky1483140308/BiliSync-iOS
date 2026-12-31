@@ -19,9 +19,9 @@ struct ChatSheet: View {
                         HStack {
                             ForEach(state.users, id: \.self) { u in
                                 HStack(spacing: 4) {
-                                    Text(u).font(.system(size: 12)).foregroundColor(Theme.text1)
+                                    Text(u).font(Theme.Type.caption()).foregroundColor(Theme.text1)
                                     if !state.roomOwner.isEmpty && u == state.roomOwner {
-                                        Text("房主").font(.system(size: 9, weight: .semibold))
+                                        Text("房主").font(Theme.Type.caption(.semibold))
                                             .foregroundColor(Theme.onPrimary).padding(.horizontal, 4).padding(.vertical, 1)
                                             .background(Theme.accent).cornerRadius(4)
                                     }
@@ -38,8 +38,8 @@ struct ChatSheet: View {
                             ForEach(state.chat) { m in
                                 HStack {
                                     VStack(alignment: .leading, spacing: 2) {
-                                        Text(m.user).font(.system(size: 11)).foregroundColor(m.mine ? Theme.onPrimary.opacity(0.72) : Theme.text3)
-                                        Text(m.text).font(.system(size: 14)).foregroundColor(m.mine ? Theme.onPrimary : Theme.text1)
+                                        Text(m.user).font(Theme.Type.caption()).foregroundColor(m.mine ? Theme.onPrimary.opacity(0.72) : Theme.text3)
+                                        Text(m.text).font(Theme.Type.sub()).foregroundColor(m.mine ? Theme.onPrimary : Theme.text1)
                                         .fixedSize(horizontal: false, vertical: true)
                                     }
                                     Spacer()
@@ -60,7 +60,7 @@ struct ChatSheet: View {
                         .focused($inputFocused).id(inputResetID)
                         .submitLabel(.send).onSubmit { send() }
                     Button("发送") { send() }
-                        .font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.onPrimary)
+                        .font(Theme.Type.sub(.semibold)).foregroundColor(Theme.onPrimary)
                         .padding(.horizontal, 16).padding(.vertical, 12)
                         .background(Theme.primary).cornerRadius(14)
                         .disabled(input.trimmingCharacters(in: .whitespaces).isEmpty)
@@ -101,7 +101,7 @@ struct LoginSheet: View {
     var body: some View {
         NavigationView {
             VStack(spacing: 16) {
-                Text("B 站扫码登录").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+                Text("B 站扫码登录").font(Theme.Type.title(.bold)).foregroundColor(Theme.text1)
                 if state.isLoggedIn {
                     Text("已登录：\(state.uname) \(state.vipLabel)").foregroundColor(Theme.text1)
                     SecondaryButton(title: "退出登录") {
@@ -112,7 +112,7 @@ struct LoginSheet: View {
                         Image(uiImage: img).resizable().interpolation(.none).frame(width: 220, height: 220)
                             .background(Color.white).cornerRadius(12)
                     }
-                    Text(message).font(.system(size: 13)).foregroundColor(Theme.text2)
+                    Text(message).font(Theme.Type.caption()).foregroundColor(Theme.text2)
                     PrimaryButton(title: polling ? "等待扫码…" : "扫码登录") { startLogin() }
                         .disabled(polling)
                 }
@@ -156,9 +156,9 @@ struct ServerSheet: View {
     var body: some View {
         NavigationView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("同步服务器").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
+                Text("同步服务器").font(Theme.Type.title(.bold)).foregroundColor(Theme.text1)
                 Text("手机和电脑必须连同一台 Syncplay 服务器才能进同一房间。公共服 syncplay.pl（默认）；局域网自建可填电脑 IP（电脑上运行 syncplayServer.exe，端口 8995）。")
-                    .font(.system(size: 12)).foregroundColor(Theme.text3)
+                    .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                 TextField("syncplay.pl 或 电脑局域网 IP", text: $host)
                     .foregroundColor(Theme.text1).padding(12).background(Theme.surface2).cornerRadius(12)
                     .disableAutocorrection(true)
@@ -187,8 +187,8 @@ struct NicknameSheet: View {
     var body: some View {
         NavigationView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("房间昵称").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
-                Text("房间内显示的名字（≤16 字），修改后自动以新名字重连").font(.system(size: 12)).foregroundColor(Theme.text3)
+                Text("房间昵称").font(Theme.Type.title(.bold)).foregroundColor(Theme.text1)
+                Text("房间内显示的名字（≤16 字），修改后自动以新名字重连").font(Theme.Type.caption()).foregroundColor(Theme.text3)
                 TextField("输入昵称", text: $nick).foregroundColor(Theme.text1)
                     .padding(12).background(Theme.surface2).cornerRadius(12)
                 PrimaryButton(title: "保存") {
@@ -221,11 +221,11 @@ struct InviteLinkSheet: View {
     var body: some View {
         NavigationView {
             VStack(alignment: .leading, spacing: 14) {
-                Text("粘贴邀请链接 / 房间码").font(.system(size: 20, weight: .bold)).foregroundColor(Theme.text1)
-                TextEditor(text: $text).foregroundColor(Theme.text1).font(.system(size: 13))
+                Text("粘贴邀请链接 / 房间码").font(Theme.Type.title(.bold)).foregroundColor(Theme.text1)
+                TextEditor(text: $text).foregroundColor(Theme.text1).font(Theme.Type.caption())
                     .frame(minHeight: 100).padding(8).background(Theme.surface2).cornerRadius(12)
                 if !errorMsg.isEmpty {
-                    Text(errorMsg).font(.system(size: 12)).foregroundColor(.red)
+                    Text(errorMsg).font(Theme.Type.caption()).foregroundColor(.red)
                 }
                 PrimaryButton(title: "加入房间") {
                     if let q = parseInvite(text) {

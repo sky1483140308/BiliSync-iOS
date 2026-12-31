@@ -19,13 +19,20 @@ struct IconView: View {
     var size: CGFloat = 20
     var color: Color = .white
     var lineWidth: CGFloat = 2.0
+    /// 无障碍语义名；纯装饰图标传 nil 时对 VoiceOver 隐藏，避免误读
+    var label: String? = nil
 
     var body: some View {
         // PlayerSymbol 为 24×24 坐标系，按 size 等比缩放
-        (PlayerSymbol(rawValue: icon.rawValue) ?? .play).path
+        let glyph = (PlayerSymbol(rawValue: icon.rawValue) ?? .play).path
             .fill(color)
             .frame(width: 24, height: 24)
             .scaleEffect(size / 24)
             .frame(width: size, height: size)
+        if let label {
+            glyph.accessibilityLabel(Text(label))
+        } else {
+            glyph.accessibilityHidden(true)
+        }
     }
 }

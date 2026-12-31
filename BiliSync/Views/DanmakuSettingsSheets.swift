@@ -52,7 +52,7 @@ struct DanmakuSourcesSheet: View {
                         .background(Theme.surface).cornerRadius(16)
 
                         Text("内置兜底源（爱奇艺 / 腾讯视频 / 人人）默认启用，仅当 B站与自建源都没有匹配结果时才会启用，无需配置。自建源填御坂 / 弹弹play 兼容地址（到 /api/v1/<Token> 这一层）。")
-                            .font(.system(size: 12)).foregroundColor(Theme.text3)
+                            .font(Theme.Type.caption()).foregroundColor(Theme.text3)
                             .padding(.horizontal, 16)
                     }
                     .padding(16)
@@ -70,8 +70,8 @@ struct DanmakuSourcesSheet: View {
         HStack(spacing: 0) {
             Text("").frame(width: 24)
             VStack(alignment: .leading, spacing: 2) {
-                Text(title).font(.system(size: 16)).foregroundColor(Theme.text1).lineLimit(1)
-                Text(sub).font(.system(size: 12)).foregroundColor(Theme.text3).lineLimit(1)
+                Text(title).font(Theme.Type.body()).foregroundColor(Theme.text1).lineLimit(1)
+                Text(sub).font(Theme.Type.caption()).foregroundColor(Theme.text3).lineLimit(1)
                     .truncationMode(.tail)
             }
             .contentShape(Rectangle())
@@ -83,7 +83,7 @@ struct DanmakuSourcesSheet: View {
                     .frame(width: 46, height: 28)
                     .overlay(Circle().fill(on ? Theme.onPrimary : .white).frame(width: 22, height: 22)
                         .offset(x: on ? 9 : -9))
-            }.buttonStyle(.plain)
+            }.buttonStyle(.pressable)
         }
         .padding(.horizontal, 16).frame(minHeight: 60)
     }
@@ -92,12 +92,12 @@ struct DanmakuSourcesSheet: View {
         Button(action: action) {
             HStack(spacing: 0) {
                 Text("").frame(width: 24)
-                Text(title).font(.system(size: 16)).foregroundColor(Theme.accent)
+                Text(title).font(Theme.Type.body()).foregroundColor(Theme.accent)
                 Spacer()
-                Text(">").font(.system(size: 14)).foregroundColor(Theme.text3).frame(width: 16)
+                Text(">").font(Theme.Type.sub()).foregroundColor(Theme.text3).frame(width: 16)
             }
             .padding(.horizontal, 16).frame(minHeight: 52).contentShape(Rectangle())
-        }.buttonStyle(.plain)
+        }.buttonStyle(.pressable)
     }
 }
 
@@ -113,23 +113,23 @@ struct DanmakuSourceEditView: View {
         VStack(alignment: .leading, spacing: 16) {
             VStack(spacing: 0) {
                 HStack {
-                    Text("名称").font(.system(size: 16)).foregroundColor(Theme.text1).frame(width: 56)
+                    Text("名称").font(Theme.Type.body()).foregroundColor(Theme.text1).frame(width: 56)
                     TextField("例如：御坂弹幕", text: $name)
-                        .font(.system(size: 16)).foregroundColor(Theme.text1)
+                        .font(Theme.Type.body()).foregroundColor(Theme.text1)
                 }
                 .padding(.horizontal, 16).frame(minHeight: 52)
                 Divider().background(Theme.surface3).padding(.leading, 16)
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("接口地址").font(.system(size: 12)).foregroundColor(Theme.text2)
+                    Text("接口地址").font(Theme.Type.caption()).foregroundColor(Theme.text2)
                     TextField("http://192.168.5.10:7768/api/v1/<Token>", text: $url)
-                        .font(.system(size: 14)).foregroundColor(Theme.text1)
+                        .font(Theme.Type.sub()).foregroundColor(Theme.text1)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                 }
                 .padding(.horizontal, 16).padding(.vertical, 12)
             }
             .background(Theme.surface).cornerRadius(16)
             Text("填到 /api/v1/<Token> 这一层，App 会拼接 /search/anime、/search/episodes、/comment/{episodeId}。地址仅保存在本机，不随房间传给他人。")
-                .font(.system(size: 12)).foregroundColor(Theme.text3).padding(.horizontal, 16)
+                .font(Theme.Type.caption()).foregroundColor(Theme.text3).padding(.horizontal, 16)
             Spacer()
             Button("保存") {
                 let s = source == nil
@@ -143,7 +143,7 @@ struct DanmakuSourceEditView: View {
                 }
                 onSave(s)
             }
-            .font(.system(size: 15, weight: .semibold)).foregroundColor(Theme.onPrimary)
+            .font(Theme.Type.sub(.semibold)).foregroundColor(Theme.onPrimary)
             .frame(maxWidth: .infinity, minHeight: 46).background(Theme.primary).cornerRadius(16)
             .disabled(url.trimmingCharacters(in: .whitespaces).isEmpty)
         }
@@ -162,9 +162,9 @@ struct DanmakuBlockWordsSheet: View {
         NavigationView {
             VStack(alignment: .leading, spacing: 12) {
                 Text("逗号、换行或分号分隔；命中即不显示该条弹幕。")
-                    .font(.system(size: 12)).foregroundColor(Theme.text2)
+                    .font(Theme.Type.caption()).foregroundColor(Theme.text2)
                 TextEditor(text: $text)
-                    .font(.system(size: 15)).foregroundColor(Theme.text1)
+                    .font(Theme.Type.sub()).foregroundColor(Theme.text1)
                     .frame(minHeight: 180)
                     .padding(8).background(Theme.surface).cornerRadius(14)
                 Spacer()
@@ -196,12 +196,12 @@ struct DanmakuConvertPicker: View {
                         LocalStore.shared.danmakuConvertMode = m
                     } label: {
                         HStack {
-                            Text(label).font(.system(size: 16)).foregroundColor(Theme.text1)
+                            Text(label).font(Theme.Type.body()).foregroundColor(Theme.text1)
                             Spacer()
-                            if mode == m { Text("√").font(.system(size: 16, weight: .semibold)).foregroundColor(Theme.accent) }
+                            if mode == m { Text("√").font(Theme.Type.body(.semibold)).foregroundColor(Theme.accent) }
                         }
                         .padding(.horizontal, 16).frame(minHeight: 52).contentShape(Rectangle())
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.pressable)
                     if m != 2 { Divider().background(Theme.surface3).padding(.leading, 16) }
                 }
                 Spacer()
