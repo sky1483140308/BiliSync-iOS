@@ -767,8 +767,9 @@ final class PlayerEngine: NSObject {
                     // 暂停期间收到的倍速同步（currentRate 已记录但未写入）在此生效
                     if player.rate != currentRate { player.rate = currentRate }
                 }
-                // 从 paused 恢复若 2.5s 无反应（iDroid 上同类实例复用可能「罢工」）则重建全新实例续播
-                if let spec = lastSpec {
+                // 从 paused 恢复若 2.5s 无反应（iDroid 上同类实例复用可能「罢工」）则重建全新实例续播。
+                // 仅 VLC 引擎：AV 模式下 VLC 实例恒 stopped(0) 会误判卡死 → 每 2.5s 重建死循环
+                if loadedEngine == .vlc, let spec = lastSpec {
                     let gen = playGeneration
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
                         guard let self = self, self.playGeneration == gen, !self.suspended, !self.intendedPaused else { return }

@@ -188,9 +188,11 @@ final class AVPlayerCore: NSObject {
 
     func setRate(_ r: Float) {
         rateIntent = r
-        if let p = player, p.timeControlStatus != .paused {
-            p.rate = r
-        }
+        guard let p = player, p.timeControlStatus != .paused else { return }
+        // 幂等守卫：已在该倍速不再写——写 rate 会同步触发 timeControlStatus KVO，
+        // 回调里若再次 setRate 会造成无限递归（栈溢出闪退）
+        if abs(p.rate - r) < 0.01 { return }
+        p.rate = r
     }
 
     func teardown() {
