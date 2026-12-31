@@ -26,6 +26,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var followWork: DispatchWorkItem?
     private var lastWaitToastRoom: String = ""
     private var lastCorrectAt: Date = Date.distantPast
+    // 自动连播下一集：房主自然播完后倒计时 4s 自动切下一 P / 下一集 / 夸克下一 P；
+    // 期间任何本地操作、切集、换源、断开都取消（autoNextToken 作废）
+    private var autoNextWork: DispatchWorkItem?
+    private var autoNextToken = 0
     /// 纠偏倍速微调当前生效倍率（0 = 用户倍速，未在追赶）
     private var appliedChaseRate: Float = 0
 
@@ -107,6 +111,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     /// 本地播放/暂停/拖动/±10s 操作后调用：短时间内忽略远端状态覆盖（对齐安卓 lastLocalActionAt）
     func noteLocalAction() {
+        cancelAutoNext()
         lastLocalActionAt = Date()
         // 预览暂停中用户主动点播放：解除预览暂停，先把位置对齐到房间最长进度，再恢复正常同步上报
         if previewPaused && !state.paused {
@@ -336,6 +341,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     func leaveAsOwner() {
         let code = state.currentRoom
         guard !code.isEmpty else { return }
+        cancelAutoNext()
         cancelOwnerGoneChecks()
         cancelJoinVerify()
         client?.sendRoomDestroy()
@@ -365,6 +371,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     }
 
     func disconnect() {
+        cancelAutoNext()
         cancelOwnerGoneChecks()
         cancelJoinVerify()
         // 房主与成员全部退出（房间里只剩自己/已无人）→ 5 分钟后销毁；还有人在线则取消销毁
@@ -527,6 +534,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     /// （apply(autoPlay:true, startPos:0) → publish → Set.file + 房主代取直链下发），
     /// 因此房间协议零改动，安卓/iOS 成员按「房主换片源」跟随，进度与暂停沿用已修好的链路。
     func switchQuarkPart(_ page: Int) {
+        cancelAutoNext()
         guard isOwner else { state.toast("只有房主可以切换分P"); return }
         guard let res = state.result, res.isQuark else { return }
         guard let series = LocalStore.shared.quarkSeries(videoFid: res.sourceFid) else {
@@ -672,6 +680,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     /// B 站切 P（对齐安卓 switchPage）：复用已有 pages 元数据只请求 playurl，避免重复请求 view 被风控。
     /// 带 20s 看门狗 + 代际令牌：长时间播放后解析卡住时自动解锁并按目标 P 重解析，不再永久「切不动」。
     func switchBiliPage(_ target: Int, isRetry: Bool = false) {
+        cancelAutoNext()
         guard isOwner else { state.toast("只有房主可以切换分P"); return }
         guard let res = state.result, !res.isQuark else { return }
         if target < 1 || target > res.pages.count {
@@ -725,6 +734,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     /// B 站视频合集（ugc_season）切集（对齐安卓 switchSeasonEpisode）：每集独立 BV 号，须完整 parse。
     func switchSeasonEpisode(_ target: Int, isRetry: Bool = false) {
+        cancelAutoNext()
         guard isOwner else { state.toast("只有房主可以切换剧集"); return }
         guard let res = state.result else { return }
         guard let ep = res.seasonEpisodes.first(where: { $0.index == target }) else { return }
@@ -760,6 +770,62 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 }
             }
         }
+    }
+
+    // MARK: 自动连播下一集（只房主/独立播放生效；成员跟随房主 Set.file）
+
+    /// 播放自然结束回调（AV/VLC ended，由 PlayerView 的 onEnd 转发）：
+    /// 只房主触发，4 秒倒计时后切下一集，倒计时期间任何操作都会取消。
+    func onPlaybackEnded() {
+        // 结束回调可能来自非主线程（播放器通知）：统一切主线程（会碰 @Published 状态与定时器）
+        if !Thread.isMainThread {
+            DispatchQueue.main.async { [weak self] in self?.onPlaybackEnded() }
+            return
+        }
+        guard isOwner else { return }           // 成员不切集：跟房主的 Set.file 走
+        guard !PlayerEngine.shared.pauseIntended else { return }
+        if autoNextWork != nil { return }        // 已排程（防 VLC ended 重复回调）
+        guard let plan = nextEpisodePlan() else { return }
+        cancelAutoNext()
+        autoNextToken &+= 1
+        let token = autoNextToken
+        state.toast("4 秒后自动播放：\(plan.label)（暂停/拖动可取消）")
+        let w = DispatchWorkItem { [weak self] in
+            guard let self = self, self.autoNextToken == token else { return }
+            self.autoNextWork = nil
+            guard !PlayerEngine.shared.pauseIntended else { return }
+            SyncplayClient.sdiag("auto-next -> \(plan.label)")
+            plan.run()
+        }
+        autoNextWork = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 4.0, execute: w)
+    }
+
+    /// 取消已排程的自动连播（切集/换源/本地操作/断开/房主收到暂停命令时调用）
+    private func cancelAutoNext() {
+        autoNextToken &+= 1
+        autoNextWork?.cancel()
+        autoNextWork = nil
+    }
+
+    /// 当前片源是否有下一集（B 站分 P / 合集 / 夸克整季分 P）
+    private func nextEpisodePlan() -> (label: String, run: () -> Void)? {
+        guard let res = state.result else { return nil }
+        if res.isQuark {
+            guard let series = LocalStore.shared.quarkSeries(videoFid: res.sourceFid),
+                  res.currentP >= 1, res.currentP < series.parts.count else { return nil }
+            let next = res.currentP + 1
+            return ("第 \(next) P：\(series.parts[next - 1].name)", { [weak self] in self?.switchQuarkPart(next) })
+        }
+        if !res.seasonEpisodes.isEmpty, res.seasonIndex > 0, res.seasonIndex < res.seasonEpisodes.count {
+            let ep = res.seasonEpisodes[res.seasonIndex]
+            return ("第 \(ep.index) 集：\(ep.title)", { [weak self] in self?.switchSeasonEpisode(ep.index) })
+        }
+        if res.pages.count > 1, res.currentP >= 1, res.currentP < res.pages.count {
+            let next = res.currentP + 1
+            return ("P\(next)：\(res.pages[next - 1].part)", { [weak self] in self?.switchBiliPage(next) })
+        }
+        return nil
     }
 
     private func clearBiliPartBusy() {
@@ -1279,6 +1345,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         //    成员 A 暂停 → 房主暂停；成员 A 复播 → 房主复播。
         if state.roomOwner == state.nickname, let sb = setBy, sb != state.nickname {
             if paused != globalPaused, position > 0.5 {
+                cancelAutoNext()
                 PlayerEngine.shared.setPaused(paused)
                 state.paused = paused
                 globalPaused = paused
@@ -1750,6 +1817,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     /// 应用到播放器（VLC）
     func apply(_ res: BiliResult, autoPlay: Bool, startPos: Double = 0, previewPause: Bool = false) {
+        cancelAutoNext()
         // AVPlayer 内核：B 站 DASH 是视频/音频分离双流，AVPlayer 无法合流（VLC 用 input-slave）。
         // 改请求 mp4 合流（durl）直链（画质上限约 1080P）；解析失败维持原样交给 VLC 兜底。
         var res = res
@@ -1906,6 +1974,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     } else {
                         DanmakuStore.shared.items = mapped
                         DanmakuStore.shared.matchLabel = "B站弹幕"
+                        DanmakuStore.shared.matchWarn = ""
                     }
                 }
             }
@@ -1925,6 +1994,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 DispatchQueue.main.async {
                     if self?.state.result?.fileIdentity == identity {
                         DanmakuStore.shared.matchLabel = "未匹配到弹幕"
+                        DanmakuStore.shared.matchWarn = ""
                     }
                 }
                 return
@@ -1934,10 +2004,15 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                                                 blockWords: LocalStore.shared.danmakuBlockWords,
                                                 convertMode: LocalStore.shared.danmakuConvertMode)
             let mapped = items.map { DanmakuCanvas.DItem(timeMs: $0.timeMs, mode: $0.mode, color: $0.color, fontSize: $0.fontSize, text: $0.text) }
+            // 自动匹配集数提示（用户上次手动选定的缓存不提醒；只在能可靠解析出集号且明确不相等时提示）
+            let warn: String? = r.fromCache ? nil : DanmakuMatch.episodeMismatch(
+                pageIndex: pageIndex, pagePart: pagePart, title: title, episodeTitle: r.state.episodeTitle)
             DispatchQueue.main.async {
                 if self?.state.result?.fileIdentity == identity {
                     DanmakuStore.shared.items = mapped
                     DanmakuStore.shared.matchLabel = r.sourceName
+                    DanmakuStore.shared.matchWarn = warn ?? ""
+                    if let w = warn { self?.state.toast(w) }
                 }
             }
         }
@@ -1964,6 +2039,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 if state.result?.fileIdentity == identity {
                     DanmakuStore.shared.items = mapped
                     DanmakuStore.shared.matchLabel = "\(source.name) · \(ep.title)"
+                    DanmakuStore.shared.matchWarn = ""
                     state.toast("已匹配 \(items.count) 条弹幕 · \(source.name) · \(ep.title)")
                 }
             }
@@ -2001,8 +2077,11 @@ final class DanmakuStore: ObservableObject {
     @Published var items: [DanmakuCanvas.DItem] = []
     /// 当前弹幕来源标签（自动匹配 / 手动选集结果，供弹幕设置页展示）
     @Published var matchLabel: String = ""
+    /// 自动匹配到的弹幕集数可能对不上当前集时的提示（空 = 无提示）
+    @Published var matchWarn: String = ""
     func clear() {
         items = []
         matchLabel = ""
+        matchWarn = ""
     }
 }

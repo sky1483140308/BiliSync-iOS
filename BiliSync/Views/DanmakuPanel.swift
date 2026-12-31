@@ -163,6 +163,14 @@ struct DanmakuPanel: View {
                         }
                         .padding(.horizontal, 16).frame(minHeight: 44)
                     }
+                    if !danmaku.matchWarn.isEmpty {
+                        Divider().background(Theme.surface3).padding(.leading, 16)
+                        Text(danmaku.matchWarn)
+                            .font(.system(size: 13)).foregroundColor(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.horizontal, 16).padding(.vertical, 10)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                     Divider().background(Theme.surface3).padding(.leading, 16)
                     navRow("搜索弹幕", sub: danmaku.matchLabel.isEmpty ? "按片名搜索 / 自动匹配" : "换作品或换集") {
                         sources = DanmakuMatch.enabledSources()

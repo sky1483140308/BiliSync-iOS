@@ -951,6 +951,9 @@ final class PlayerEngine: NSObject {
         case .ended:
             avEndedFlag = true
             onStateChange?(false, dur, dur)
+            // 与 VLC 路径对齐：播完通知上层（自动连播下一集用）。AV 路径原先漏了这句，
+            // 表现为 AV 内核下自动连播永远不触发。
+            if Date() >= ignoreStaleUntil { onEnd?() }
         case .error:
             avFailedFlag = true
         }

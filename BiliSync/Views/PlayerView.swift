@@ -145,6 +145,12 @@ struct PlayerView: View {
             handleSwitchSource(input)
         } }
         .sheet(isPresented: $showQuality) { QualityPanel { qn in
+            // 画质只有房主能切：此前缺这道门禁，成员点 B 站档位会先本地换档再被 publish 弹
+            // 「只有房主可以更换视频」——半生效的误导行为
+            guard sync.isOwner || state.currentRoom.isEmpty else {
+                state.toast("只有房主可以切换画质")
+                return
+            }
             state.currentQn = qn
             reloadQuality()
         } }
@@ -168,7 +174,8 @@ struct PlayerView: View {
                 if !dragging { state.posSec = pos }
                 if dur > 0 { state.durationSec = dur }
             }
-            PlayerEngine.shared.onEnd = { /* 播放结束 */ }
+            // 播放结束 → 交由 SyncController 决定是否自动连播下一集（只房主生效，4s 倒计时可取消）
+            PlayerEngine.shared.onEnd = { SyncController.shared.onPlaybackEnded() }
             // 换源/加载重试预算耗尽（夸克长加载 120s / 普通 22s，多次重建仍失败）→ 明确提示用户
             PlayerEngine.shared.onLoadTimeout = { msg in state.toast(msg) }
             controlsVisible = true
@@ -559,6 +566,12 @@ struct PlayerView: View {
             if state.danmakuOn {
                 DanmakuView(items: danmaku.items, coverage: CGFloat(state.danmakuCoverage),
                             bottomReserve: state.danmakuBottomReserve, fontScale: CGFloat(state.danmakuFontScale),
+                            opacity: CGFloat(state.danmakuOpacity),
+                            scrollDuration: CGFloat(state.danmakuScrollDuration),
+                            stroke: CGFloat(state.danmakuStroke),
+                            hideScroll: state.danmakuHideScroll,
+                            hideTop: state.danmakuHideTop,
+                            hideBottom: state.danmakuHideBottom,
                             positionMs: Int64(state.posSec * 1000), playing: !state.paused)
                     .allowsHitTesting(false)
             }

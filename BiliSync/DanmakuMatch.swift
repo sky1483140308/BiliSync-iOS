@@ -52,6 +52,8 @@ enum DanmakuMatch {
         var sourceName: String
         /// 片名相似度，用于二级择优
         var sim: Double = 0.0
+        /// 来自用户上次手动选定的缓存（不再做「集数不匹配」提醒，尊重用户选择）
+        var fromCache: Bool = false
     }
 
     // MARK: - 常量
@@ -739,7 +741,7 @@ enum DanmakuMatch {
             let items = applyOffset(comments(src, hit: hit, ep: EpisodeHit(episodeId: cached.episodeId, title: cached.episodeTitle)),
                                     offsetSec: cached.offsetSec)
             if !items.isEmpty {
-                return AutoResult(items: items, state: cached, sourceName: "\(src.name) · \(cached.episodeTitle)")
+                return AutoResult(items: items, state: cached, sourceName: "\(src.name) · \(cached.episodeTitle)", fromCache: true)
             }
         }
 
@@ -850,6 +852,17 @@ enum DanmakuMatch {
             ?? firstGroup("第\\s*(\\d+)\\s*[集话回期]")
             ?? firstGroup("(?i)\\bEP?\\s*(\\d{1,3})\\b")
             ?? firstGroup("[._\\-\\s](\\d{2,3})[._\\-\\s]*(?:\\.[A-Za-z0-9]{2,4}|$)")
+    }
+
+    /// 自动匹配到的弹幕集数与当前视频可能不是同一集时给出提示（保守：只在双方都能可靠解析出
+    /// 集号且明确不相等时才提示，拿不准返回 nil——避免「第1话 / 01 / 第一集」这类写法差异误报）
+    static func episodeMismatch(pageIndex: Int, pagePart: String, title: String, episodeTitle: String) -> String? {
+        let want = extractEpisodeNo(pagePart) ?? extractEpisodeNo(title) ?? pageIndex
+        guard let got = extractEpisodeNo(episodeTitle) else { return nil }
+        if got != want {
+            return "匹配到的弹幕是「\(episodeTitle)」，可能不是当前这一集，可在弹幕面板手动选集"
+        }
+        return nil
     }
 
     private static func regexFirst(_ pattern: String, _ text: String) -> [String]? {

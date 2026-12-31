@@ -276,6 +276,19 @@ final class LocalStore {
     func setDanmakuBottomReserve(_ v: Bool) { defs.set(v, forKey: "danmaku_bottom_reserve") }
     var danmakuFontScale: Float { defs.object(forKey: "danmaku_font_scale") as? Float ?? 1.0 }
     func setDanmakuFontScale(_ v: Float) { defs.set(v, forKey: "danmaku_font_scale") }
+    // 弹幕外观（SyncWe 式）：不透明度 / 滚动时长（秒，默认 7）/ 描边粗细倍率（1=标准）/ 按类型隐藏
+    var danmakuOpacity: Float { defs.object(forKey: "danmaku_opacity") as? Float ?? 1.0 }
+    func setDanmakuOpacity(_ v: Float) { defs.set(v, forKey: "danmaku_opacity") }
+    var danmakuScrollDuration: Float { defs.object(forKey: "danmaku_scroll_duration") as? Float ?? 7.0 }
+    func setDanmakuScrollDuration(_ v: Float) { defs.set(v, forKey: "danmaku_scroll_duration") }
+    var danmakuStroke: Float { defs.object(forKey: "danmaku_stroke") as? Float ?? 1.0 }
+    func setDanmakuStroke(_ v: Float) { defs.set(v, forKey: "danmaku_stroke") }
+    var danmakuHideScroll: Bool { defs.bool(forKey: "danmaku_hide_scroll") }
+    func setDanmakuHideScroll(_ v: Bool) { defs.set(v, forKey: "danmaku_hide_scroll") }
+    var danmakuHideTop: Bool { defs.bool(forKey: "danmaku_hide_top") }
+    func setDanmakuHideTop(_ v: Bool) { defs.set(v, forKey: "danmaku_hide_top") }
+    var danmakuHideBottom: Bool { defs.bool(forKey: "danmaku_hide_bottom") }
+    func setDanmakuHideBottom(_ v: Bool) { defs.set(v, forKey: "danmaku_hide_bottom") }
 
     // MARK: 弹幕源（端侧能力，仅本机保存，不随 Syncplay 房间传）
 

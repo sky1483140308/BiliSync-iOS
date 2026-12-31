@@ -23,6 +23,13 @@ final class DanmakuCanvas: UIView {
     var coverage: CGFloat = 1.0
     var bottomReserve: Bool = true
     var fontScale: CGFloat = 1.0
+    // 弹幕外观（SyncWe 式）：不透明度 / 滚动时长（秒）/ 描边粗细（0=无）/ 按类型隐藏
+    var opacity: CGFloat = 1.0
+    var scrollDuration: CGFloat = 7.0
+    var stroke: CGFloat = 1.0
+    var hideScroll: Bool = false
+    var hideTop: Bool = false
+    var hideBottom: Bool = false
     var positionMs: Int64 = 0
     var playing: Bool = false
 
@@ -56,8 +63,17 @@ final class DanmakuCanvas: UIView {
     func setItems(_ list: [DItem]) {
         items = list.sorted { $0.timeMs < $1.timeMs }
         active = []
-        cursor = 0
-        lastPosMs = -1
+        // 直接定位到当前播放位置：自动匹配弹幕常在起播几秒后才返回，若 cursor 归 0，
+        // 下一帧会把「从 0 到当前位置」的全部弹幕一次性发射（满屏爆弹 + 车道瞬间占满）
+        cursor = lowerBound(positionMs)
+        lastPosMs = positionMs
+    }
+
+    /// 按类型隐藏：4=底部固定 5=顶部固定 其余=滚动（含 6 逆向）
+    private func isHidden(_ mode: Int) -> Bool {
+        if mode == 4 { return hideBottom }
+        if mode == 5 { return hideTop }
+        return hideScroll
     }
 
     /// 第一个 timeMs >= ms 的下标（seek 重定位用）
@@ -95,9 +111,10 @@ final class DanmakuCanvas: UIView {
         // 发射到点的弹幕
         while cursor < items.count && items[cursor].timeMs <= positionMs + 120 {
             let item = items[cursor]
+            if isHidden(item.mode) { cursor += 1; continue }
             let size = (item.text as NSString).size(withAttributes: [.font: font])
             let w = size.width * fontScale + 12
-            let speed: CGFloat = (bounds.width + w) / 7.0
+            let speed: CGFloat = (bounds.width + w) / max(3.0, scrollDuration)
             if item.mode == 4 || item.mode == 5 {
                 // 顶部/底部固定弹幕：独占槽位错层（3 槽），槽满留到下一帧再试——不叠也不丢
                 let baseY: CGFloat = item.mode == 4 ? bounds.height - bottomInsetOffset() - 32 : 12
@@ -148,13 +165,15 @@ final class DanmakuCanvas: UIView {
         for a in active {
             let color = UIColor(red: CGFloat((a.item.color >> 16) & 0xFF) / 255,
                                 green: CGFloat((a.item.color >> 8) & 0xFF) / 255,
-                                blue: CGFloat(a.item.color & 0xFF) / 255, alpha: 0.95)
-            let attrs: [NSAttributedString.Key: Any] = [
+                                blue: CGFloat(a.item.color & 0xFF) / 255, alpha: 0.95 * opacity)
+            var attrs: [NSAttributedString.Key: Any] = [
                 .font: font.withSize(font.withSize(17).pointSize * fontScale),
-                .foregroundColor: color,
-                .strokeColor: UIColor.black.withAlphaComponent(0.6),
-                .strokeWidth: -2.0
+                .foregroundColor: color
             ]
+            if stroke > 0.01 {
+                attrs[.strokeColor] = UIColor.black.withAlphaComponent(0.6 * opacity)
+                attrs[.strokeWidth] = -2.0 * stroke
+            }
             (a.item.text as NSString).draw(at: CGPoint(x: a.x, y: a.y), withAttributes: attrs)
         }
     }
@@ -171,6 +190,7 @@ struct DanmakuSettingsPanel: View {
 
     private let coverageOpts: [(Float, String)] = [(0.2, "20%"), (0.5, "50%"), (1.0, "全屏")]
     private let fontOpts: [(Float, String)] = [(0.8, "小"), (1.0, "标准"), (1.3, "大"), (1.55, "特大")]
+    private let strokeOpts: [(Float, String)] = [(0, "无"), (0.6, "细"), (1.0, "标准"), (1.5, "粗")]
 
     var body: some View {
         ZStack {
@@ -249,7 +269,62 @@ struct DanmakuSettingsPanel: View {
                                 Text("大").font(.system(size: 11)).foregroundColor(Theme.text2)
                             }
                         }
-                        Text("覆盖区域 20% 只占画面顶部一条；全屏会铺满整个播放器。字体大小按 17sp 为「标准」基准。")
+                        // 不透明度
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("不透明度").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text2)
+                                Spacer()
+                                Text("\(Int((state.danmakuOpacity * 100).rounded()))%").font(.system(size: 12)).foregroundColor(Theme.text2)
+                            }
+                            Slider(value: Binding(
+                                get: { Double(state.danmakuOpacity) },
+                                set: { v in setOpacity(Float((v * 20).rounded() / 20)) }
+                            ), in: 0.3...1.0, step: 0.05)
+                            .accentColor(Theme.accent)
+                        }
+                        // 滚动速度（滚动时长）
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text("滚动速度").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text2)
+                                Spacer()
+                                Text(String(format: "%.1f 秒", state.danmakuScrollDuration)).font(.system(size: 12)).foregroundColor(Theme.text2)
+                            }
+                            Slider(value: Binding(
+                                get: { Double(state.danmakuScrollDuration) },
+                                set: { v in setScrollDuration(Float((v * 2).rounded() / 2)) }
+                            ), in: 4...12, step: 0.5)
+                            .accentColor(Theme.accent)
+                            HStack {
+                                Text("快").font(.system(size: 11)).foregroundColor(Theme.text2)
+                                Spacer()
+                                Text("慢").font(.system(size: 11)).foregroundColor(Theme.text2)
+                            }
+                        }
+                        // 描边
+                        VStack(alignment: .leading, spacing: 10) {
+                            Text("描边").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text2)
+                            HStack(spacing: 10) {
+                                ForEach(strokeOpts.indices, id: \.self) { i in
+                                    chip(strokeOpts[i].1, selected: abs(state.danmakuStroke - strokeOpts[i].0) < 0.05) {
+                                        setStroke(strokeOpts[i].0)
+                                    }
+                                }
+                            }
+                        }
+                        // 隐藏某类弹幕
+                        VStack(alignment: .leading, spacing: 0) {
+                            Text("隐藏弹幕").font(.system(size: 14, weight: .semibold)).foregroundColor(Theme.text2).padding(.bottom, 2)
+                            hideToggle("滚动弹幕", on: Binding(
+                                get: { state.danmakuHideScroll },
+                                set: { v in state.danmakuHideScroll = v; LocalStore.shared.setDanmakuHideScroll(v) }))
+                            hideToggle("顶部弹幕", on: Binding(
+                                get: { state.danmakuHideTop },
+                                set: { v in state.danmakuHideTop = v; LocalStore.shared.setDanmakuHideTop(v) }))
+                            hideToggle("底部弹幕", on: Binding(
+                                get: { state.danmakuHideBottom },
+                                set: { v in state.danmakuHideBottom = v; LocalStore.shared.setDanmakuHideBottom(v) }))
+                        }
+                        Text("覆盖区域 20% 只占画面顶部一条；全屏会铺满整个播放器。字体大小按 17sp 为「标准」基准。滚动时长越大弹幕飘得越慢、同屏越多。")
                             .font(.system(size: 12)).foregroundColor(Theme.text2)
                     }
                     .padding(.horizontal, 18).padding(.vertical, 16)
@@ -281,6 +356,29 @@ struct DanmakuSettingsPanel: View {
         state.danmakuOn = true
         LocalStore.shared.setDanmakuFontScale(v)
     }
+    private func setOpacity(_ v: Float) {
+        state.danmakuOpacity = v
+        state.danmakuOn = true
+        LocalStore.shared.setDanmakuOpacity(v)
+    }
+    private func setScrollDuration(_ v: Float) {
+        state.danmakuScrollDuration = v
+        state.danmakuOn = true
+        LocalStore.shared.setDanmakuScrollDuration(v)
+    }
+    private func setStroke(_ v: Float) {
+        state.danmakuStroke = v
+        state.danmakuOn = true
+        LocalStore.shared.setDanmakuStroke(v)
+    }
+    private func hideToggle(_ title: String, on: Binding<Bool>) -> some View {
+        HStack {
+            Text(title).font(.system(size: 15)).foregroundColor(Theme.text1)
+            Spacer()
+            Toggle("", isOn: on).labelsHidden()
+        }
+        .frame(minHeight: 44)
+    }
 
     private func chip(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -300,6 +398,12 @@ struct DanmakuView: UIViewRepresentable {
     let coverage: CGFloat
     let bottomReserve: Bool
     let fontScale: CGFloat
+    let opacity: CGFloat
+    let scrollDuration: CGFloat
+    let stroke: CGFloat
+    let hideScroll: Bool
+    let hideTop: Bool
+    let hideBottom: Bool
     let positionMs: Int64
     let playing: Bool
 
@@ -312,6 +416,12 @@ struct DanmakuView: UIViewRepresentable {
         v.coverage = coverage
         v.bottomReserve = bottomReserve
         v.fontScale = fontScale
+        v.opacity = opacity
+        v.scrollDuration = scrollDuration
+        v.stroke = stroke
+        v.hideScroll = hideScroll
+        v.hideTop = hideTop
+        v.hideBottom = hideBottom
         v.positionMs = positionMs
         v.playing = playing
         if v.items.count != items.count { v.setItems(items) }

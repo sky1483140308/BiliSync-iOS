@@ -270,6 +270,13 @@ final class AppState: ObservableObject {
     @Published var danmakuCoverage: Float = 1.0
     @Published var danmakuBottomReserve: Bool = true
     @Published var danmakuFontScale: Float = 1.0
+    /// 弹幕外观（SyncWe 式）：不透明度 / 滚动时长（秒）/ 描边粗细（0=无 1=标准）/ 按类型隐藏
+    @Published var danmakuOpacity: Float = 1.0
+    @Published var danmakuScrollDuration: Float = 7.0
+    @Published var danmakuStroke: Float = 1.0
+    @Published var danmakuHideScroll: Bool = false
+    @Published var danmakuHideTop: Bool = false
+    @Published var danmakuHideBottom: Bool = false
     @Published var hwdecSoftOnly: Bool = true
     @Published var posSec: Double = 0
     @Published var durationSec: Double = 0
@@ -326,6 +333,12 @@ final class AppState: ObservableObject {
         danmakuCoverage = LocalStore.shared.danmakuCoverage
         danmakuBottomReserve = LocalStore.shared.danmakuBottomReserve
         danmakuFontScale = LocalStore.shared.danmakuFontScale
+        danmakuOpacity = LocalStore.shared.danmakuOpacity
+        danmakuScrollDuration = LocalStore.shared.danmakuScrollDuration
+        danmakuStroke = LocalStore.shared.danmakuStroke
+        danmakuHideScroll = LocalStore.shared.danmakuHideScroll
+        danmakuHideTop = LocalStore.shared.danmakuHideTop
+        danmakuHideBottom = LocalStore.shared.danmakuHideBottom
         hwdecSoftOnly = LocalStore.shared.hwdecSoftOnly
     }
 
