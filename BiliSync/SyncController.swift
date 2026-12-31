@@ -1292,15 +1292,15 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             bufferingStreak = 0
         }
 
-        // 切 P / 换源窗口保护（与安卓同款）：切换后 8s 内，其他成员/服务端可能还停在旧集位置
-        //（如上一 P 播到 5 分钟），跟随它们会把新 P 的进度条直接拽到那个位置。窗口内只认房主
-        // 状态、自己的回显、带 setBy 的真实暂停、以及与自己接近（±3s）的状态；房主显式拖动
-        //（remoteSeek 分支在其后）与暂停/复播命令不受影响。
-        if now.timeIntervalSince(sourceSwitchAt) < 8.0 && !state.roomOwner.isEmpty {
-            let fromOwner = setBy == state.roomOwner
+        // 切 P / 换源窗口保护（与安卓同款）：切换后 8s 内，其他成员/服务端/房主旧集状态都可能
+        // 还停在旧集位置（如上一 P 播到 5 分钟），跟随它们会把新 P 的进度条直接拽到那个位置。
+        // 窗口内只放行：与自己接近（±3s）的状态、带 setBy 的真实暂停、房主显式拖动（doSeek，
+        // 由后面的 remoteSeek 分支处理）；其余一律丢弃，等窗口结束后按房主新集进度对齐。
+        // （本机回显已在函数入口过滤，不会走到这里。）
+        if now.timeIntervalSince(sourceSwitchAt) < 8.0 && !(doSeek && setBy != nil && setBy != state.nickname) {
             let realPause = paused && setBy != nil
             let near = abs(localPos - target) <= 3.0
-            if !fromOwner && !near && !realPause && setBy != state.nickname {
+            if !near && !realPause {
                 SyncplayClient.sdiag("drop stale-old-P state in switch window setBy=\(setBy ?? "nil") target=\(String(format: "%.1f", target)) my=\(String(format: "%.1f", localPos))")
                 return
             }
