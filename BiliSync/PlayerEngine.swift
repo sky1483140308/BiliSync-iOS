@@ -185,9 +185,11 @@ final class PlayerEngine: NSObject {
         tickTimer = nil
         let tick = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
             guard let self = self, self.corePlaying else { return }
-            // 拖动 seek 生效前：VLC 仍会短时间返回旧位置，跳过回调避免进度条被拉回
+            // 拖动 seek 生效前：播放器仍会短时间返回旧位置，跳过回调避免进度条被拉回。
+            // 必须用引擎无关的 self.position：AV 模式下 self.player 是已退役的 VLC 实例，
+            // player.time 恒 0 → abs(0-tgt)>1.5 永远不满足，每次 seek 后进度条都会冻 1.8s。
             if let tgt = self.seekTargetPos {
-                let cur = Double(self.player.time.intValue) / 1000.0
+                let cur = self.position
                 let elapsed = Date().timeIntervalSince(self.seekStartedAt)
                 if abs(cur - tgt) <= 1.5 || elapsed > 1.8 {
                     self.seekTargetPos = nil
@@ -901,6 +903,12 @@ final class PlayerEngine: NSObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 9.0) { [weak self] in
             guard let self = self, self.playGeneration == gen, !self.suspended,
                   self.loadedEngine == .avplayer, let s = self.lastSpec else { return }
+            // 暂停（房主/用户暂停）不是卡死：AVPlayer 暂停时恰好既非 playing 也非 buffering，
+            // 原判断把暂停当成「起播停滞」→ 用 paused=false 重载强行开播（进度甩开房间）→
+            // 9s 后再误报「视频加载超时」。player_i 日志实锤：18:09:56 房主暂停 @2.5，
+            // 18:10:00 av watchdog stalled -> retry load from 2.52（paused=false），18:10:09 give up。
+            // 与 tickMonitor 的 intendedPaused 守卫对齐：暂停中直接跳过。
+            if self.intendedPaused { return }
             if self.av.playingNow || self.av.isBufferingNow { return }
             if retry < 1 {
                 let from = max(self.lastGoodPos, s.startSec)
