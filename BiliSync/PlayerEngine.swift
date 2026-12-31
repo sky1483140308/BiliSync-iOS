@@ -70,6 +70,9 @@ final class PlayerEngine: NSObject {
     private var loadingSince: Date?
     private var lastAdvanceAt = Date.distantPast
     private var lastAdvancePos: Double = -1
+    /// 播放器应处于的倍速：暂停中收到倍速同步时先记录，恢复播放时应用（VLC 对 paused player 设置 rate>0 会直接开播）
+    private(set) var currentRate: Float = 1.0
+
     /// 最后一次确认在推进的播放位置：VLC 报错挂掉后 position 会读出 0，
     /// 重建续播时用这个兜底——否则「网络错误 → 内核重建 → 从 0 起播」＝播放中归零
     private var lastGoodPos: Double = 0
@@ -311,7 +314,8 @@ final class PlayerEngine: NSObject {
             if player.drawable == nil {
                 attach(VlcDrawableHolder.shared.surface)
             }
-            player.rate = speed
+            currentRate = speed
+            player.rate = currentRate
             let gen = playGeneration + 1
             playGeneration = gen
             if player.state != .playing && player.state != .opening && player.state != .buffering {
@@ -437,7 +441,8 @@ final class PlayerEngine: NSObject {
         // 暂停起播（新成员预览暂停）：spec.paused 时保持暂停态加载，等第一个 playing 事件立即暂停。
         // 预览暂停期间映射状态以保证「新用户进房即暂停」，不会出现没来得及暂停就出声/走秒。
         np.media = media
-        np.rate = spec.speed
+        currentRate = spec.speed
+        np.rate = currentRate
         np.play()
         diag("play invoked (fresh#\(gen) retry=\(retry)) opts=\(opts.joined(separator: " | "))", force: true)
         probe(spec.url, cookie: spec.cookie, referrer: effReferrer, userAgent: effUA)
@@ -484,6 +489,7 @@ final class PlayerEngine: NSObject {
             } else {
                 self.diag("watchdog give up after \(retry) retries, last try play()", force: true)
                 self.player.play()
+                self.player.rate = self.currentRate
             }
         }
         watchdog = w
@@ -676,6 +682,8 @@ final class PlayerEngine: NSObject {
                 lastAdvancePos = -1
                 startMonitor()
                 player.play()
+                // 暂停期间收到的倍速同步（currentRate 已记录但未写入）在此生效
+                if player.rate != currentRate { player.rate = currentRate }
                 // 从 paused 恢复若 2.5s 无反应（iDroid 上同类实例复用可能「罢工」）则重建全新实例续播
                 if let spec = lastSpec {
                     let gen = playGeneration
@@ -695,7 +703,14 @@ final class PlayerEngine: NSObject {
         }
     }
 
-    func setSpeed(_ speed: Float) { player.rate = speed }
+    /// 倍速设置：VLC 对暂停中的 player 设置 rate>0 会直接开始播放——
+    /// 暂停态（房主已暂停）收到成员倍速同步时只记录，恢复播放时再应用。
+    func setSpeed(_ speed: Float) {
+        currentRate = speed
+        if !intendedPaused {
+            player.rate = speed
+        }
+    }
 
     // MARK: - 内嵌字幕轨（VLC 原生渲染，选中时 SubtitleStore 隐藏本地叠加层）
 
