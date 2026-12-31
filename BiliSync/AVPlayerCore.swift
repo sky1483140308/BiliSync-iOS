@@ -28,9 +28,15 @@ final class AVPlayerCore: NSObject {
     private(set) var lastDur: Double = 0
 
     var position: Double {
-        guard let p = player, let item = p.currentItem else { return lastPos }
-        let t = item.currentTime().seconds
-        return t.isFinite && t >= 0 ? t : lastPos
+        // 必须用 AVPlayer.currentTime()：AVPlayerItem.currentTime() 读不出真实播放时间（恒 0）——
+        // 曾导致同步层与 applyPendingSeek 把本机当成 0 秒，反复把播放拽回 2 分钟前的旧 pendingSeek。
+        guard let p = player else { return lastPos }
+        let t = p.currentTime().seconds
+        if t.isFinite && t >= 0 {
+            lastPos = t
+            return t
+        }
+        return lastPos
     }
     var duration: Double {
         if let item = player?.currentItem {
