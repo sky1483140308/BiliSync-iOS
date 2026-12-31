@@ -1415,7 +1415,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     /// 纠偏倍速微调：只在倍率变化时写播放器；恢复时回到用户设定的倍速。
     /// appliedChaseRate == 0 表示当前处于用户倍速（未在追赶）。
     private func setChaseRate(_ factor: Double) {
-        let r = Float(state.userSpeed * factor)
+        let r = state.userSpeed * Float(factor)
         if abs(appliedChaseRate - r) > 0.001 {
             appliedChaseRate = r
             PlayerEngine.shared.setSpeed(r)

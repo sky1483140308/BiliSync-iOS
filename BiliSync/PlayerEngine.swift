@@ -131,7 +131,7 @@ final class PlayerEngine: NSObject {
             if av.playingNow { return .playing }
             if av.isBufferingNow { return .buffering }
             // 加载窗内未预期 paused 按 buffering 处理（交给监控超时自愈，避免误判起播失败）
-            return pausedIntent ? .paused : .buffering
+            return intendedPaused ? .paused : .buffering
         }
         switch player.state {
         case .playing: return .playing
