@@ -127,7 +127,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 PlayerEngine.shared.seekWhenReady(t)
             }
         }
-        client?.reportState(true)
+        reportLocalState(true)
+    }
+
+    /// 成员永不广播 doSeek=true（SyncWe 式权限模型）：房间基准由房主单方维护，
+    /// 成员的播放/暂停/拖动只影响自己。成员广播 doSeek=true 会把房主拽到成员位置，
+    /// 房主再被拽回去——「反复归零/来回跳」的根源。
+    private func reportLocalState(_ doSeek: Bool) {
+        client?.reportState(doSeek && isOwner)
     }
 
     // MARK: 连接
@@ -474,7 +481,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     func setSyncEnabled(_ on: Bool) {
         state.syncEnabled = on
         client?.stateEnabled = on
-        if on { firstGlobalApplied = false; client?.reportState(true) }
+        if on { firstGlobalApplied = false; reportLocalState(true) }
     }
 
     func sendChat(_ text: String) {
@@ -1197,7 +1204,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 return
             }
         }
-        followRemoteFile(fileId, fromList: fromList, joinPreview: true)
+        // joinPreview 只用于「进房首次跟随」（尚无片源）：中途的 Set/List 跟随不该重入预览态——
+        // 否则每次房主重发直链都会把老成员重新摁进预览→对齐→autoplay，位置被反复重置
+        let fresh = state.result == nil || state.waitingForSource
+        followRemoteFile(fileId, fromList: fromList, joinPreview: fresh)
     }
 
     func onRoomListWithoutFile() {
@@ -1420,7 +1430,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             } else {
                 // 房间初始 paused@0 但本机已在自动起播：保留起播并上报，避免开局被掐停
                 globalPaused = false
-                if !state.paused { client?.reportState(true) }
+                if !state.paused { reportLocalState(true) }
             }
             return
         }
@@ -1997,7 +2007,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             loadDanmaku(res)
         }
         // 起播即主动上报一次播放态，让房间全局状态从 paused@0 切到「播放中」，避免成员被拉停
-        if autoPlay { client?.reportState(true) }
+        if autoPlay { reportLocalState(true) }
     }
 
     /// B站片源：按 cid 拉弹幕，再做屏蔽词 + 繁简转换后处理
@@ -2077,12 +2087,28 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         }
     }
 
-    /// 手动进度同步（播放页「同步」按钮）
+    /// 手动进度同步（播放页「同步」按钮）：
+    /// 房主 = 把自己的进度广播给房间（doSeek=true）；成员 = 拉取房主进度对齐自己（不广播）。
+    /// 之前成员也走 reportState(true)，归零后按同步会把 0 推给房间、把房主拽下来。
     func syncProgressToRoom() {
         previewPaused = false
         joinPreviewPending = false
-        client?.reportState(true)
-        state.toast("已将当前进度同步给房间")
+        if isOwner {
+            reportLocalState(true)
+            state.toast("已将当前进度同步给房间")
+            return
+        }
+        let target = max(expectedOwnerPos(), state.pendingRoomPos)
+        if target > 0.5 {
+            state.posSec = target
+            PlayerEngine.shared.seekWhenReady(target)
+            lastCorrectAt = Date()
+            enterSyncHold(2.0, "manual-align")
+            state.toast("已同步到房主进度（\(Int(target))s）")
+            SyncplayClient.sdiag("member manual-align to owner pos=\(String(format: "%.1f", target))")
+        } else {
+            state.toast("房主暂无进度可同步，请稍后再试")
+        }
     }
 }
 
