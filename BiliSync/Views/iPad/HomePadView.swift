@@ -26,6 +26,9 @@ struct HomePadView: View {
     @State private var showBlockWords = false
     @State private var showConvertPicker = false
     @State private var showOwnerExitConfirm = false
+    @State private var showFeedback = false
+    @State private var showUpdate = false
+    @State private var updateBadge = FeedbackHelper.badgeText()
     @State private var requirePin = LocalStore.shared.requirePin
     @State private var parsing = false
     @State private var rooms: [LocalStore.RoomEntry] = LocalStore.shared.rooms()
@@ -66,6 +69,8 @@ struct HomePadView: View {
         .sheet(isPresented: $showDanmakuSources) { DanmakuSourcesSheet() }
         .sheet(isPresented: $showBlockWords) { DanmakuBlockWordsSheet() }
         .sheet(isPresented: $showConvertPicker) { DanmakuConvertPicker() }
+        .sheet(isPresented: $showFeedback) { FeedbackSheet() }
+        .sheet(isPresented: $showUpdate) { UpdateSheet() }
         .alert("解散房间？", isPresented: $showOwnerExitConfirm) {
             Button("取消", role: .cancel) {}
             Button("解散房间", role: .destructive) { doLeaveRoom() }
@@ -77,6 +82,11 @@ struct HomePadView: View {
             state.reloadAccount()
             sync.resumePendingDestroyTimers()
             reloadLocal()
+            // 自动检测更新（FeedbackHelper 内部 6 小时节流），发现新版本轻提示，与 iPhone 端一致
+            FeedbackHelper.checkForUpdates(manual: false) { _, hasNew in
+                updateBadge = FeedbackHelper.badgeText()
+                if hasNew { state.toast("发现新版本 \(FeedbackHelper.latestTag)，到「我的 → 检查更新」查看") }
+            }
         }
         .onChange(of: state.showingPlayer) { showing in
             if showing { focusedField = nil; BiliSyncApp.dismissKeyboard() }
@@ -748,6 +758,25 @@ struct HomePadView: View {
                     padMeDivider()
                     SettingRow(title: "房间聊天", subtitle: state.currentRoom.isEmpty ? "进房后可在此聊天" : "房间 \(state.currentRoom)") { showChat = true }
                 }
+
+                // 反馈与更新（与 iPhone「我的」页同一组入口、同一个 FeedbackHelper）
+                padMeTitle("反馈与更新")
+                padMeCard {
+                    SettingRow(title: "日志反馈码", subtitle: "报 Bug 时一键复制，自动隐藏 Cookie 等敏感信息") { showFeedback = true }
+                    padMeDivider()
+                    SettingRow(title: "检查更新",
+                               subtitle: FeedbackHelper.hasNewVersion ? "\(updateBadge) · 前往发布页下载" : "前往 GitHub 发布页查看最新版本") {
+                        showUpdate = true
+                        FeedbackHelper.checkForUpdates(manual: true) { _, _ in
+                            updateBadge = FeedbackHelper.badgeText()
+                        }
+                    }
+                }
+
+                Text("放映厅 Clean · v\(FeedbackHelper.appVersion)")
+                    .font(.system(size: 11)).foregroundColor(Theme.text3)
+                    .frame(maxWidth: .infinity, alignment: .center)
+                    .padding(.top, 4)
             }
             .padding(.horizontal, 24).padding(.vertical, 18)
             .frame(maxWidth: 820, alignment: .leading)

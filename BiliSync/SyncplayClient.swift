@@ -135,7 +135,13 @@ final class SyncplayClient {
         SyncplayClient.sdiag("setFile file=\(fileId) dur=\(durationSec) logged=\(logged)")
         guard logged else { return }
         sendFileMsg()
-        requestList()
+        // F15：List 请求延后再发。Set 之后立刻 requestList 的话，服务端往往还没把这次 Set 应用进
+        // 房间列表，回的还是旧片源 / 旧 cid，房主端刚发起的起播随即被这次回灌打断（切 P 无反应、
+        // 反复缓冲）。等 1.2s 让 Set 在服务端生效再请求；List 的周期刷新仍由原有链路负责。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
+            guard let self = self, self.logged, self.running.value else { return }
+            self.requestList()
+        }
     }
 
     /// 仅在本地记录的片源与服务端不一致时才发送 Set.file（避免重复广播触发 List 风暴）
