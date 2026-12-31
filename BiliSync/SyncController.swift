@@ -34,7 +34,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var lastBufferingMarkAt = Date.distantPast
     private var autoSyncPausedUntil = Date.distantPast
 
-    private func enterSyncHold(_ seconds: Double, reason: String) {
+    private func enterSyncHold(_ seconds: Double, _ reason: String) {
         let until = Date().addingTimeInterval(seconds)
         if until > syncHoldUntil {
             syncHoldUntil = until
