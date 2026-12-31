@@ -51,6 +51,11 @@ struct HomeView: View {
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    // 键盘弹出时不压缩/顶起页面布局（修「输入房间码/解析链接时下半页变白屏」）：
+                    // 本页所有输入框都在顶部标题栏正下方，键盘永远盖不到，布局保持原样即可。
+                    // iDroid 上键盘高度上报偏大，默认避让会把内容挤进标题栏下的一条缝里，
+                    // 其余区域只剩背景色（看起来像白屏）。
+                    .ignoresSafeArea(.keyboard, edges: .bottom)
                     Color.clear.frame(height: safeBottom)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
