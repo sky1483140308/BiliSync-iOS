@@ -1758,7 +1758,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                                                   res.quality, res.httpCookie, res.cover,
                                                   res.owner, res.durationSec) {
             SyncplayClient.sdiag("AV engine: DASH -> muxed durl mp4 q=\(muxed.quality)")
-            res = muxed
+            var fixed = muxed
+            // 回填分 P 元数据：parseMuxed 新建的结果 currentP 回默认 1，不补会让分P/弹幕档案错位
+            fixed.currentP = res.currentP
+            fixed.pages = res.pages
+            res = fixed
         }
         let url = res.isDash ? (res.videoUrl ?? res.playUrl) : res.playUrl
         // 幂等保护：多路径短时间内对同一片源的重复 apply 不再重建 VLC、不重置进度。
@@ -1881,7 +1885,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     /// B站片源：按 cid 拉弹幕，再做屏蔽词 + 繁简转换后处理
     func loadDanmaku(_ res: BiliResult) {
-        guard res.cid > 0 else { return }
+        // cid 缺失（成员跟随 DirectLink 构造的片源常见）→ 回退按片名自动匹配，不再静默无弹幕
+        guard res.cid > 0 else {
+            autoMatchDanmaku(res)
+            return
+        }
         let identity = res.fileIdentity
         DispatchQueue.global(qos: .utility).async { [weak self] in
             let raw = BiliDanmaku.fetch(res.cid, cookie: self?.state.biliCookie ?? "")
@@ -1891,8 +1899,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             let mapped = items.map { DanmakuCanvas.DItem(timeMs: $0.timeMs, mode: $0.mode, color: $0.color, fontSize: $0.fontSize, text: $0.text) }
             DispatchQueue.main.async {
                 if self?.state.result?.fileIdentity == identity {
-                    DanmakuStore.shared.items = mapped
-                    DanmakuStore.shared.matchLabel = "B站弹幕"
+                    if mapped.isEmpty {
+                        // B 站弹幕拉空（风控/未登录/无弹幕）→ 回退按片名自动匹配，别静默没弹幕
+                        SyncplayClient.sdiag("bili danmaku empty cid=\(res.cid) -> autoMatch fallback")
+                        self?.autoMatchDanmaku(res)
+                    } else {
+                        DanmakuStore.shared.items = mapped
+                        DanmakuStore.shared.matchLabel = "B站弹幕"
+                    }
                 }
             }
         }

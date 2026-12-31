@@ -28,6 +28,8 @@ final class DanmakuCanvas: UIView {
 
     private var active: [Active] = []
     private var cursor = 0
+    /// 上次 tick 的播放位置：位置跳变（拖动/纠偏 seek）时重定位游标并清空残影
+    private var lastPosMs: Int64 = -1
     private var displayLink: CADisplayLink?
     private var laneY: [CGFloat] = []
     private let font = UIFont.systemFont(ofSize: 17, weight: .medium)
@@ -48,12 +50,24 @@ final class DanmakuCanvas: UIView {
         active = []
         cursor = 0
         positionMs = 0
+        lastPosMs = -1
     }
 
     func setItems(_ list: [DItem]) {
         items = list.sorted { $0.timeMs < $1.timeMs }
         active = []
         cursor = 0
+        lastPosMs = -1
+    }
+
+    /// 第一个 timeMs >= ms 的下标（seek 重定位用）
+    private func lowerBound(_ ms: Int64) -> Int {
+        var lo = 0, hi = items.count
+        while lo < hi {
+            let mid = (lo + hi) / 2
+            if items[mid].timeMs < ms { lo = mid + 1 } else { hi = mid }
+        }
+        return lo
     }
 
     private func rebuildLanes() {
@@ -71,24 +85,47 @@ final class DanmakuCanvas: UIView {
             rebuildLanes()
         }
         let now = Date().timeIntervalSince1970
+        // 位置跳变（拖动 / 纠偏 seek / 回顾）：游标重定位到新位置并清空屏幕残影，
+        // 否则游标停在旧位置：向后拖会长期不出弹幕、向前拖会把整段弹幕一次性喷出来（爆屏重叠）
+        if lastPosMs >= 0 && (positionMs < lastPosMs - 300 || positionMs - lastPosMs > 2000) {
+            active = []
+            cursor = lowerBound(positionMs)
+        }
+        lastPosMs = positionMs
         // 发射到点的弹幕
         while cursor < items.count && items[cursor].timeMs <= positionMs + 120 {
             let item = items[cursor]
-            cursor += 1
             let size = (item.text as NSString).size(withAttributes: [.font: font])
             let w = size.width * fontScale + 12
             let speed: CGFloat = (bounds.width + w) / 7.0
             if item.mode == 4 || item.mode == 5 {
-                // 底部/顶部固定
-                let y = item.mode == 4 ? bounds.height - bottomInsetOffset() - 32 : 12
-                active.append(Active(item: item, x: (bounds.width - w) / 2, y: y, speed: 0, width: w, fixedUntil: now + 4))
-            } else {
-                let lane = Int.random(in: 0..<max(1, laneY.count))
-                let y = laneY[lane]
-                // 同车道防重叠：若有弹幕尾部还在右侧 60pt 内则跳过
-                if active.contains(where: { $0.speed > 0 && abs($0.y - y) < 20 && $0.x + $0.width > bounds.width - 60 }) { continue }
-                active.append(Active(item: item, x: bounds.width, y: y, speed: speed, width: w, fixedUntil: 0))
+                // 顶部/底部固定弹幕：独占槽位错层（3 槽），槽满留到下一帧再试——不叠也不丢
+                let baseY: CGFloat = item.mode == 4 ? bounds.height - bottomInsetOffset() - 32 : 12
+                let dir: CGFloat = item.mode == 4 ? -1 : 1
+                var placed = false
+                for k in 0..<3 {
+                    let y = baseY + dir * CGFloat(k) * 26
+                    if !active.contains(where: { $0.speed == 0 && abs($0.y - y) < 20 }) {
+                        active.append(Active(item: item, x: (bounds.width - w) / 2, y: y, speed: 0, width: w, fixedUntil: now + 4))
+                        placed = true
+                        break
+                    }
+                }
+                if !placed { break }
+                cursor += 1
+                continue
             }
+            // 滚动弹幕：按车道占用挑空闲车道（上一辆尾部完全进入屏幕 24pt 以上才放行）；
+            // 原实现随机选道+跳过来不及检查，是会互相叠的根源
+            var chosen = -1
+            for l in 0..<laneY.count {
+                let tail = active.filter { $0.speed > 0 && abs($0.y - laneY[l]) < 20 }
+                    .map { $0.x + $0.width }.max() ?? -9999
+                if tail <= bounds.width - 24 { chosen = l; break }
+            }
+            if chosen < 0 { break }
+            active.append(Active(item: item, x: bounds.width, y: laneY[chosen], speed: speed, width: w, fixedUntil: 0))
+            cursor += 1
         }
         let dt = CGFloat(displayLink?.duration ?? 1.0 / 60)
         var next: [Active] = []
