@@ -1750,6 +1750,16 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     /// 应用到播放器（VLC）
     func apply(_ res: BiliResult, autoPlay: Bool, startPos: Double = 0, previewPause: Bool = false) {
+        // AVPlayer 内核：B 站 DASH 是视频/音频分离双流，AVPlayer 无法合流（VLC 用 input-slave）。
+        // 改请求 mp4 合流（durl）直链（画质上限约 1080P）；解析失败维持原样交给 VLC 兜底。
+        var res = res
+        if PlayerEngine.shared.engineKind == .avplayer, res.isDash, res.audioUrl != nil,
+           let muxed = try? BiliParser.parseMuxed(res.bvid, res.cid, res.title, res.pages,
+                                                  res.quality, res.httpCookie, res.cover,
+                                                  res.owner, res.durationSec) {
+            SyncplayClient.sdiag("AV engine: DASH -> muxed durl mp4 q=\(muxed.quality)")
+            res = muxed
+        }
         let url = res.isDash ? (res.videoUrl ?? res.playUrl) : res.playUrl
         // 幂等保护：多路径短时间内对同一片源的重复 apply 不再重建 VLC、不重置进度。
         // 仅当播放器被暂停/停住而期望自动播放时才触发恢复（含看门狗重建），避免「暂停后再点播放罢工」。

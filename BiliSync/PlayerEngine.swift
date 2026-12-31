@@ -73,6 +73,22 @@ final class PlayerEngine: NSObject {
     /// 播放器应处于的倍速：暂停中收到倍速同步时先记录，恢复播放时应用（VLC 对 paused player 设置 rate>0 会直接开播）
     private(set) var currentRate: Float = 1.0
 
+    // MARK: 双内核（AVPlayer 原生 / VLC 兜底），顶栏可切换，选择持久化
+    enum EngineKind: String { case vlc, avplayer }
+    /// 当前偏好（切换在下次 play/switchEngine 生效）
+    var engineKind: EngineKind {
+        EngineKind(rawValue: UserDefaults.standard.string(forKey: "player_engine") ?? "") ?? .vlc
+    }
+    static func setEngineKind(_ k: EngineKind) {
+        UserDefaults.standard.set(k.rawValue, forKey: "player_engine")
+    }
+    /// 实际加载当前片源所用的引擎（运行时 getter 以此为准）
+    private(set) var loadedEngine: EngineKind = .vlc
+    private(set) lazy var av = AVPlayerCore()
+    /// AV 事件标记：ended/error 由事件置位，tickMonitor 用 coreStateKind 读取
+    private var avEndedFlag = false
+    private var avFailedFlag = false
+
     /// 最后一次确认在推进的播放位置：VLC 报错挂掉后 position 会读出 0，
     /// 重建续播时用这个兜底——否则「网络错误 → 内核重建 → 从 0 起播」＝播放中归零
     private var lastGoodPos: Double = 0
@@ -96,13 +112,36 @@ final class PlayerEngine: NSObject {
     /// 拖动 seek 进 buffering 时 onStateChange 不回调，UI 镜像会滞留旧值；同步上报必须以本属性为准，
     /// 否则缓冲期会把过期的 paused=true 广播给房间，把安卓掐停并陷入「暂停回声」永不复播。
     var pauseIntended: Bool { intendedPaused }
-    /// VLC 是否处于 opening/buffering（等价于安卓 pausedForCache/loading）
+    /// 是否处于 opening/buffering（等价于安卓 pausedForCache/loading）
     var isBuffering: Bool {
-        player.state == .opening || player.state == .buffering
+        loadedEngine == .avplayer ? av.isBufferingNow
+            : (player.state == .opening || player.state == .buffering)
     }
-    /// VLC 是否处于起播/播放中（用于同步层幂等判断，不含 stopped/paused）
+    /// 是否处于起播/播放中（用于同步层幂等判断，不含 stopped/paused）
     var isActive: Bool {
-        player.state == .opening || player.state == .buffering || player.state == .playing
+        loadedEngine == .avplayer ? (av.playingNow || av.isBufferingNow)
+            : (player.state == .opening || player.state == .buffering || player.state == .playing)
+    }
+    private var corePlaying: Bool { loadedEngine == .avplayer ? av.playingNow : player.isPlaying }
+    private enum CoreState { case playing, buffering, paused, ended, error, idle }
+    private var coreStateKind: CoreState {
+        if loadedEngine == .avplayer {
+            if avEndedFlag { return .ended }
+            if avFailedFlag { return .error }
+            if av.playingNow { return .playing }
+            if av.isBufferingNow { return .buffering }
+            // 加载窗内未预期 paused 按 buffering 处理（交给监控超时自愈，避免误判起播失败）
+            return pausedIntent ? .paused : .buffering
+        }
+        switch player.state {
+        case .playing: return .playing
+        case .opening, .buffering: return .buffering
+        case .paused: return .paused
+        case .ended: return .ended
+        case .error: return .error
+        case .stopped: return .idle
+        @unknown default: return .idle
+        }
     }
 
     /// 提取片源标识：忽略 CDN 域名与签名 query，保留完整路径。
@@ -144,7 +183,7 @@ final class PlayerEngine: NSObject {
         tickTimer?.invalidate()
         tickTimer = nil
         let tick = Timer(timeInterval: 0.25, repeats: true) { [weak self] _ in
-            guard let self = self, self.player.isPlaying else { return }
+            guard let self = self, self.corePlaying else { return }
             // 拖动 seek 生效前：VLC 仍会短时间返回旧位置，跳过回调避免进度条被拉回
             if let tgt = self.seekTargetPos {
                 let cur = Double(self.player.time.intValue) / 1000.0
@@ -156,8 +195,8 @@ final class PlayerEngine: NSObject {
                 }
             }
             self.hasStarted = true
-            let pos = Double(self.player.time.intValue) / 1000.0
-            let dur = Double(self.player.media?.length.intValue ?? 0) / 1000.0
+            let pos = self.position
+            let dur = self.duration
             self.onStateChange?(true, pos, dur)
             self.syncMediaCenter(playing: true)
         }
@@ -186,7 +225,7 @@ final class PlayerEngine: NSObject {
         MediaCenter.shared.update(title: res?.title ?? "BiliSync",
                                   cover: res?.cover ?? "",
                                   pos: position, dur: duration,
-                                  rate: player.rate, playing: playing)
+                                  rate: currentRate, playing: playing)
     }
 
     /// 诊断日志：复用文件句柄 + 50ms 内完全相同的行去重（VLC 会在同一毫秒抖出几十条 buffering）
@@ -240,6 +279,11 @@ final class PlayerEngine: NSObject {
     func attach(_ view: UIView) {
         // 绝不修改 view.frame：SwiftUI AutoLayout 负责尺寸
         guard view.bounds.width >= 1 && view.bounds.height >= 1 else { return }
+        // AVPlayer 内核：渲染层挂到同一 surface 视图（AVPlayerLayer 自管尺寸，无 VLC 代次概念）
+        if loadedEngine == .avplayer {
+            av.attach(view)
+            return
+        }
         // 只接受当前代的 drawable 视图（旧代视图已随旧实例退役，迟到的 layoutSubviews 不能再绑定）
         guard view === VlcDrawableHolder.shared.surface else { return }
         if let cur = player.drawable as? UIView, cur === view {
@@ -261,7 +305,9 @@ final class PlayerEngine: NSObject {
         suspended = true
         seekTargetPos = nil
         pendingSeek = nil
-        if player.state == .playing || player.state == .opening || player.state == .buffering {
+        if loadedEngine == .avplayer {
+            av.pause()
+        } else if player.state == .playing || player.state == .opening || player.state == .buffering {
             player.pause()
         }
         AppState.shared.paused = true
@@ -295,6 +341,27 @@ final class PlayerEngine: NSObject {
         lastAdvanceAt = now
         lastAdvancePos = -1
         startMonitor()
+
+        // 双内核：偏好为 AVPlayer，或当前片源已是 AV（含用户刚把偏好切回 VLC）→ 走对应引擎整载。
+        // AV 路径无实例复用（AVPlayer 重建开销低，避开 VLC 实例复用的坑）；VLC→VLC 走原有复播/重建。
+        if engineKind == .avplayer || loadedEngine == .avplayer {
+            let useAV = engineKind == .avplayer
+            loadedMediaKey = mkey
+            loadedEngine = useAV ? .avplayer : .vlc
+            // lastGoodPos 属于上一部片源（或本次起点），必须随换源清零（同 VLC 路径的防跨片源泄漏）
+            lastGoodPos = startSec > 0.5 ? startSec : 0
+            suspended = false
+            intendedPaused = paused
+            hasStarted = false
+            avEndedFlag = false
+            avFailedFlag = false
+            if useAV {
+                avStart(spec: spec)
+            } else {
+                startFresh(spec: spec, retry: 0)
+            }
+            return
+        }
 
         // 同片源复播（退出播放器后再进同一房间 / 重连后再次 apply）：
         // 复用当前实例，只做 seek+恢复播放；绝不替换 media、不重建。
@@ -522,7 +589,7 @@ final class PlayerEngine: NSObject {
             lastAdvanceAt = now
             return
         }
-        let st = player.state
+        let st = coreStateKind
         if st == .playing {
             loadingSince = nil
             let pos = position
@@ -542,7 +609,7 @@ final class PlayerEngine: NSObject {
         lastAdvanceAt = now
         // 换源/重建后 1.5s 内忽略瞬时 stopped/ended/error（旧实例观察者已摘除，这里兜底新实例毛刺）
         if now < ignoreStaleUntil { return }
-        if st == .opening || st == .buffering {
+        if st == .buffering {
             let since = loadingSince ?? now
             if loadingSince == nil { loadingSince = since }
             // 夸克单文件 MP4 要读完 moov 头才起播（可达 90MB+），给 120s；普通片源 22s
@@ -586,7 +653,7 @@ final class PlayerEngine: NSObject {
             next.startSec = lastGoodPos > 0.5 ? lastGoodPos : 0
         }
         diag("monitor recover(\(reason)) rebuild#\(rebuildCount) pos=\(next.startSec) lastGood=\(lastGoodPos)", force: true)
-        startFresh(spec: next, retry: rebuildCount)
+        rebuildWithEngine(spec: next, retry: rebuildCount)
     }
 
     /// 起播位置补跳：夸克（本机中继 HLS）在起播头几秒最容易出现「seek 被吞」——
@@ -598,7 +665,7 @@ final class PlayerEngine: NSObject {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
                 guard let self = self, self.playGeneration == gen, !self.suspended else { return }
                 if let t = self.seekTargetPos, abs(t - target) > 1.0 { return }
-                guard self.player.isPlaying else { return }
+                guard self.corePlaying else { return }
                 if abs(self.position - target) > 2.0 {
                     self.diag("起播位置未生效 cur=\(self.position) target=\(target) → 补跳", force: true)
                     self.seek(target)
@@ -637,8 +704,12 @@ final class PlayerEngine: NSObject {
         seekTargetPos = sec
         seekStartedAt = Date()
         armSeekTimeout()
-        player.time = VLCTime(int: Int32(sec * 1000))
-        diag("seek \(sec) (state=\(player.state.rawValue))", force: true)
+        if loadedEngine == .avplayer {
+            av.seek(to: sec)
+        } else {
+            player.time = VLCTime(int: Int32(sec * 1000))
+        }
+        diag("seek \(sec) (state=\(coreStateKind))", force: true)
     }
 
     /// 房间进度对齐专用：播放器还没真正跑起来（opening/buffering/媒体未加载）时，
@@ -647,7 +718,7 @@ final class PlayerEngine: NSObject {
     /// armStartSeekRetry 的复查窗口负责落实（与夸克起播补跳共用同一套机制）。
     func seekWhenReady(_ sec: Double) {
         guard sec >= 0 else { return }
-        if player.isPlaying || hasStarted {
+        if corePlaying || hasStarted {
             seek(sec)
             return
         }
@@ -655,7 +726,7 @@ final class PlayerEngine: NSObject {
         seekTargetPos = sec
         seekStartedAt = Date()
         armSeekTimeout()
-        diag("seekWhenReady 挂起 target=\(sec) state=\(player.state.rawValue) hasStarted=\(hasStarted) media=\(player.media != nil)")
+        diag("seekWhenReady 挂起 target=\(sec) state=\(coreStateKind) hasStarted=\(hasStarted)")
     }
 
     func setPaused(_ paused: Bool) {
@@ -672,7 +743,11 @@ final class PlayerEngine: NSObject {
             return
         }
         if paused {
-            if player.state != .paused { player.pause() }
+            if loadedEngine == .avplayer {
+                av.pause()
+            } else if player.state != .paused {
+                player.pause()
+            }
         } else {
             lastSpec?.paused = false
             if player.state != .playing {
@@ -681,9 +756,14 @@ final class PlayerEngine: NSObject {
                 lastAdvanceAt = Date()
                 lastAdvancePos = -1
                 startMonitor()
-                player.play()
-                // 暂停期间收到的倍速同步（currentRate 已记录但未写入）在此生效
-                if player.rate != currentRate { player.rate = currentRate }
+                if loadedEngine == .avplayer {
+                    av.play()
+                    av.setRate(currentRate)
+                } else {
+                    player.play()
+                    // 暂停期间收到的倍速同步（currentRate 已记录但未写入）在此生效
+                    if player.rate != currentRate { player.rate = currentRate }
+                }
                 // 从 paused 恢复若 2.5s 无反应（iDroid 上同类实例复用可能「罢工」）则重建全新实例续播
                 if let spec = lastSpec {
                     let gen = playGeneration
@@ -695,7 +775,7 @@ final class PlayerEngine: NSObject {
                             var next = spec
                             next.paused = false
                             next.startSec = max(self.position, 0)
-                            self.startFresh(spec: next, retry: 1)
+                            self.rebuildWithEngine(spec: next, retry: 1)
                         }
                     }
                 }
@@ -707,7 +787,9 @@ final class PlayerEngine: NSObject {
     /// 暂停态（房主已暂停）收到成员倍速同步时只记录，恢复播放时再应用。
     func setSpeed(_ speed: Float) {
         currentRate = speed
-        if !intendedPaused {
+        if loadedEngine == .avplayer {
+            av.setRate(speed)
+        } else if !intendedPaused {
             player.rate = speed
         }
     }
@@ -759,8 +841,123 @@ final class PlayerEngine: NSObject {
         return !list.isEmpty
     }
 
-    var position: Double { Double(player.time.intValue) / 1000.0 }
-    var duration: Double { Double(player.media?.length.intValue ?? 0) / 1000.0 }
+    var position: Double {
+        loadedEngine == .avplayer ? av.position : Double(player.time.intValue) / 1000.0
+    }
+    var duration: Double {
+        loadedEngine == .avplayer ? av.duration : Double(player.media?.length.intValue ?? 0) / 1000.0
+    }
+
+    // MARK: - AVPlayer 内核（双引擎第二路）
+
+    /// AVPlayer 起播：带头直链一律过本地中继（AVPlayer 不能带 Cookie/Referer/UA），
+    /// B 站 DASH 双流已由同步层 apply 换成 mp4 合流直链。
+    private func avStart(spec: PlaySpec, retry: Int = 0) {
+        playGeneration += 1
+        ignoreStaleUntil = Date().addingTimeInterval(1.5)
+        loadingSince = nil
+        lastAdvanceAt = Date()
+        lastAdvancePos = -1
+        startMonitor()
+        diag("av play url=\(spec.url.prefix(140)) start=\(spec.startSec) paused=\(spec.paused) rate=\(spec.speed) retry=\(retry)", force: true)
+        let effReferrer = spec.referrer.isEmpty ? (spec.isQuark ? "" : Net.biliReferer) : spec.referrer
+        let effUA = spec.userAgent.isEmpty ? (spec.isQuark ? "" : Net.biliUA) : spec.userAgent
+        guard var u = URL(string: spec.url) else { diag("av play BAD URL, abort", force: true); return }
+        let needsHeaders = !spec.cookie.isEmpty || !effReferrer.isEmpty || !effUA.isEmpty || spec.isQuark
+        if needsHeaders,
+           let proxied = LocalMediaProxy.shared.proxied(spec.url, cookie: spec.cookie,
+                                                        referrer: effReferrer, userAgent: effUA),
+           let pu = URL(string: proxied) {
+            u = pu
+            diag("av play via local proxy \(proxied.prefix(96)) upstream=\(spec.url.prefix(110))", force: true)
+        } else if needsHeaders {
+            diag("av play local proxy unavailable, fallback direct (will 403 if headers required)", force: true)
+        }
+        av.onEvent = { [weak self] ev, pos, dur in
+            self?.handleAVEvent(ev, pos: pos, dur: dur)
+        }
+        av.load(url: u, startSec: spec.startSec, paused: spec.paused, rate: spec.speed,
+                into: VlcDrawableHolder.shared.surface)
+        if !spec.paused {
+            armAVWatchdog(gen: playGeneration, retry: retry, spec: spec)
+        }
+    }
+
+    /// AV 起播看门狗：9s 内既没 playing 也没 buffering → 带最后稳定位置重试一次，再失败回调提示
+    private func armAVWatchdog(gen: Int, retry: Int, spec: PlaySpec) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 9.0) { [weak self] in
+            guard let self = self, self.playGeneration == gen, !self.suspended,
+                  self.loadedEngine == .avplayer, let s = self.lastSpec else { return }
+            if self.av.playingNow || self.av.isBufferingNow { return }
+            if retry < 1 {
+                let from = max(self.lastGoodPos, s.startSec)
+                self.diag("av watchdog stalled -> retry load from \(from)", force: true)
+                var next = s
+                next.startSec = from
+                next.paused = false
+                self.avStart(spec: next, retry: retry + 1)
+            } else {
+                self.diag("av watchdog give up after retry", force: true)
+                self.onLoadTimeout?(s.isQuark ? "夸克片源加载超时，请重试" : "视频加载超时，请重试")
+            }
+        }
+    }
+
+    /// AVPlayer 状态事件：对齐 VLC 路径的关键副作用（hasStarted / 位置推进 / MediaCenter / 暂停意图）
+    private func handleAVEvent(_ ev: AVPlayerCore.Ev, pos: Double, dur: Double) {
+        guard !suspended else { return }
+        switch ev {
+        case .playing:
+            avEndedFlag = false
+            avFailedFlag = false
+            hasStarted = true
+            if pos > 0.5 { lastGoodPos = pos }
+            if intendedPaused {
+                av.pause()
+            } else {
+                applyPendingSeekIfNeeded()
+                onStateChange?(true, pos, dur)
+                syncMediaCenter(playing: true)
+            }
+        case .paused:
+            onStateChange?(false, pos, dur)
+            syncMediaCenter(playing: false)
+        case .buffering:
+            if pos > 0.5 { lastGoodPos = max(lastGoodPos, pos) }
+        case .ended:
+            avEndedFlag = true
+            onStateChange?(false, dur, dur)
+        case .error:
+            avFailedFlag = true
+        }
+        diag("av state=\(ev) pos=\(String(format: "%.1f", pos)) dur=\(String(format: "%.1f", dur))")
+    }
+
+    /// 切换内核并从当前位置续播（播放页顶栏入口）
+    func switchEngine(to kind: EngineKind) {
+        guard kind != engineKind else { return }
+        PlayerEngine.setEngineKind(kind)
+        let pos = position
+        guard var spec = lastSpec, !loadedMediaKey.isEmpty else {
+            diag("engine switch -> \(kind.rawValue)（无在播片源，下次起播生效）", force: true)
+            return
+        }
+        spec.startSec = max(pos, 0)
+        spec.paused = false
+        diag("engine switch -> \(kind.rawValue) at \(spec.startSec)", force: true)
+        play(url: spec.url, audioUrl: spec.audioUrl, startSec: spec.startSec,
+             paused: false, speed: spec.speed, cookie: spec.cookie,
+             referrer: spec.referrer, userAgent: spec.userAgent, softOnly: spec.softOnly, isQuark: spec.isQuark)
+    }
+
+    /// 按当前实际加载的引擎重建续播（recoverRebuild / 复播看门狗共用）
+    private func rebuildWithEngine(spec: PlaySpec, retry: Int) {
+        if loadedEngine == .avplayer {
+            avStart(spec: spec, retry: retry)
+        } else {
+            startFresh(spec: spec, retry: retry)
+        }
+    }
     var isPlaying: Bool { player.isPlaying }
 
     private func handleStateChange() {

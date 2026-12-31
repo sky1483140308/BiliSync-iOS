@@ -191,6 +191,14 @@ enum BiliParser {
         return nil
     }
 
+    /// AVPlayer 内核专用：请求 mp4 合流（durl）直链。B 站 DASH 视频/音频分离双流
+    /// AVPlayer 无法合流（VLC 用 input-slave），AV 内核下 B 站片源统一走此路径。
+    static func parseMuxed(_ bvid: String, _ cid: Int64, _ title: String, _ pages: [BiliPage],
+                           _ qn: Int, _ cookie: String, _ cover: String, _ owner: String,
+                           _ durationSec: Int) throws -> BiliResult {
+        try parseSingle(bvid, cid, title, pages, qn, cookie, cover, owner, durationSec)
+    }
+
     private static func parseSingle(_ bvid: String, _ cid: Int64, _ title: String, _ pages: [BiliPage],
                                     _ qn: Int, _ cookie: String, _ cover: String, _ owner: String,
                                     _ durationSec: Int) throws -> BiliResult {
