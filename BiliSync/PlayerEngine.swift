@@ -336,6 +336,9 @@ final class PlayerEngine: NSObject {
 
         // 换片源 / 首次播放：重建全新 VLCMediaPlayer + 全新 drawable（iDroid 上唯一稳定起播方式）
         loadedMediaKey = mkey
+        // lastGoodPos 属于上一部片源，必须随换源清零——否则新片源加载超时重建时，
+        // 兜底会把新片跳到旧片的位置（日志实锤：新片从旧片的 362.74s 开始播）
+        lastGoodPos = startSec > 0.5 ? startSec : 0
         suspended = false
         intendedPaused = paused
         hasStarted = false
