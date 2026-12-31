@@ -26,6 +26,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var followWork: DispatchWorkItem?
     private var lastWaitToastRoom: String = ""
     private var lastCorrectAt: Date = Date.distantPast
+    /// 纠偏倍速微调当前生效倍率（0 = 用户倍速，未在追赶）
+    private var appliedChaseRate: Float = 0
 
     /// 对「房间占位暂停」回播态的节流时刻（F2）
     /// 新成员预览暂停中请求房主启播的节流时刻（SYNCREQPLAY|）
@@ -1136,6 +1138,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
     func onRemoteSpeed(_ speed: Float) {
         state.userSpeed = speed
+        appliedChaseRate = 0
         PlayerEngine.shared.setSpeed(speed)
     }
 
@@ -1342,6 +1345,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
 
         // 房主显式拖动：无条件立即跟随（穿透缓冲/操作保护）
         if doSeek {
+            restoreChaseSpeed()
             PlayerEngine.shared.seekWhenReady(target)
             state.posSec = target
             lastCorrectAt = now
@@ -1354,9 +1358,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             return
         }
 
-        // 本机缓冲/起播中：不纠偏（seekWhenReady 会挂起待就绪，这里避免反复打断）
-        if PlayerEngine.shared.isBuffering { return }
-        // 房主暂停态：跟随暂停，位置轻对齐镜像（不 seek）
+        // 房主暂停/复播：无条件跟随，且必须穿透缓冲保护——iDroid 上每次 seek 后缓冲 10s+，
+        // 若被 isBuffering 挡住，房主暂停会被吞掉 → iOS 把暂停期间的内容播完才停（抢跑数秒），
+        // 两边停在不同位置 =「进度条不同步」（sync_i.log 实锤：房主 327.4 暂停、iOS 播到 333.5）。
+        // 暂停只镜像位置不 seek：房主 paused@0 也不会把成员拽回开头。
         if paused {
             if paused != globalPaused {
                 PlayerEngine.shared.setPaused(true)
@@ -1366,24 +1371,61 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             if target > 0.5, abs(target - localPos) > 3.0 { state.posSec = target }
             return
         }
-        // 房主复播：无条件跟随
         if paused != globalPaused {
             PlayerEngine.shared.setPaused(false)
             state.paused = false
             globalPaused = false
         }
+        // 本机缓冲/起播中：不做位置纠偏与倍速追赶（seek 会打断缓冲造成恶性循环）；
+        // 暂停/复播命令已在上方穿透
+        if PlayerEngine.shared.isBuffering { return }
         // 用户刚按过播放键：0.6s 内不纠偏，避免点播放瞬间被拉扯
         if now.timeIntervalSince(lastLocalActionAt) < 0.6 { return }
 
-        // 位置纠偏：双向跟随房主（成员拖动已禁用，回看/快进都以房主为准）
+        // 位置纠偏（SyncWe 式两级）：小偏差用倍速微调（不打断播放），大偏差才整跳。
+        // 向后整跳带 +4s 落点补偿：iDroid 上 seek+缓冲要 10s+，期间房主继续前进，
+        // 照「房主当前位置」跳是移动靶永远追不平——这是「安卓播放快、iOS 一直落后」的根源。
+        let diff = localPos - target
         let tol: Double = state.result?.isQuark == true ? 0.7 : 1.2
-        if abs(target - localPos) > tol, now.timeIntervalSince(lastCorrectAt) >= 1.5 {
+        if diff >= 5.0 {
+            restoreChaseSpeed()
             PlayerEngine.shared.seekWhenReady(target)
             state.posSec = target
             lastCorrectAt = now
-            SyncplayClient.sdiag("follow owner pos=\(String(format: "%.1f", target)) local=\(String(format: "%.1f", localPos))")
-        } else if abs(target - localPos) <= 0.3 {
-            state.posSec = target
+            SyncplayClient.sdiag("follow owner jump-back pos=\(String(format: "%.1f", target)) local=\(String(format: "%.1f", localPos))")
+        } else if diff <= -8.0 {
+            restoreChaseSpeed()
+            let landAt = target + 4.0
+            PlayerEngine.shared.seekWhenReady(landAt)
+            state.posSec = landAt
+            lastCorrectAt = now
+            SyncplayClient.sdiag("follow owner jump-ahead pos=\(String(format: "%.1f", landAt)) local=\(String(format: "%.1f", localPos))")
+        } else if diff <= -tol {
+            setChaseRate(1.06)
+        } else if diff >= tol {
+            setChaseRate(0.95)
+        } else {
+            restoreChaseSpeed()
+            if abs(target - localPos) <= 0.3 {
+                state.posSec = target
+            }
+        }
+    }
+
+    /// 纠偏倍速微调：只在倍率变化时写播放器；恢复时回到用户设定的倍速。
+    /// appliedChaseRate == 0 表示当前处于用户倍速（未在追赶）。
+    private func setChaseRate(_ factor: Double) {
+        let r = Float(state.userSpeed * factor)
+        if abs(appliedChaseRate - r) > 0.001 {
+            appliedChaseRate = r
+            PlayerEngine.shared.setSpeed(r)
+        }
+    }
+
+    private func restoreChaseSpeed() {
+        if appliedChaseRate != 0 {
+            appliedChaseRate = 0
+            PlayerEngine.shared.setSpeed(Float(state.userSpeed))
         }
     }
 
