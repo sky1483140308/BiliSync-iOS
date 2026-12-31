@@ -419,6 +419,8 @@ final class PlayerEngine: NSObject {
     /// 全新实例起播：旧实例退役（后台 stop + 延迟释放，不在主线程析构），新实例配新 drawable
     private func startFresh(spec: PlaySpec, retry: Int) {
         watchdog?.cancel(); watchdog = nil
+        // 退役 AV 实例：切回 VLC / VLC 重建时移除 AVPlayerLayer 并停止旧 AVPlayer，防双层同播
+        av.teardown()
         playGeneration += 1
         let gen = playGeneration
         // 新实例起播：重置加载计时；换源后 1.5s 内忽略瞬时 stopped/ended/error
@@ -860,6 +862,15 @@ final class PlayerEngine: NSObject {
         lastAdvancePos = -1
         startMonitor()
         diag("av play url=\(spec.url.prefix(140)) start=\(spec.startSec) paused=\(spec.paused) rate=\(spec.speed) retry=\(retry)", force: true)
+        // 退役 VLC 实例：AV 与 VLC 绝不能同时活着——否则旧 VLC 仍挂在 surface 上继续播
+        // （用户实测：切夸克后出现两个视频层，一层 AV 播夸克、一层 VLC 还在播之前的 B 站视频）
+        watchdog?.cancel(); watchdog = nil
+        if let t = stateObs { NotificationCenter.default.removeObserver(t); stateObs = nil }
+        let oldVlc = player
+        if let cur = oldVlc.drawable as? UIView, cur === VlcDrawableHolder.shared.surface {
+            oldVlc.drawable = nil
+        }
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.05) { oldVlc.stop() }
         let effReferrer = spec.referrer.isEmpty ? (spec.isQuark ? "" : Net.biliReferer) : spec.referrer
         let effUA = spec.userAgent.isEmpty ? (spec.isQuark ? "" : Net.biliUA) : spec.userAgent
         guard var u = URL(string: spec.url) else { diag("av play BAD URL, abort", force: true); return }
