@@ -79,6 +79,21 @@ struct PlayerView: View {
                 if showParts {
                     partsPanel(size: geo.size, safeTop: safeTop)
                 }
+                // 4.1 房主离线等待横幅：成员端暂停播放后常驻顶部，房主回归自动消失并复播
+                if state.ownerOffline {
+                    VStack(spacing: 0) {
+                        Text("房主离线，已暂停播放，等 TA 回来自动继续")
+                            .font(.system(size: 12, weight: .medium))
+                            .foregroundColor(.white)
+                            .padding(.horizontal, 14).padding(.vertical, 8)
+                            .background(Color.black.opacity(0.7))
+                            .cornerRadius(12)
+                        Spacer()
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.top, safeTop + 8)
+                    .transition(.opacity)
+                }
                 // 更换视频 / 字幕：底部向上弹出（替代系统 sheet 在 iDroid 上从右侧滑出/卡顿的动画）
                 if showSwitch {
                     bottomMenuOverlay(

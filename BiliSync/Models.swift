@@ -263,6 +263,8 @@ final class AppState: ObservableObject {
     // 播放状态
     @Published var showingPlayer: Bool = false
     @Published var waitingForSource: Bool = false
+    // 房主离线等待态（SyncWe 式）：成员端暂停播放并显示常驻横幅，不解散房间，房主回来自动继续
+    @Published var ownerOffline: Bool = false
     @Published var userSpeed: Float = 1.0
     @Published var danmakuOn: Bool = true
     @Published var danmakuCoverage: Float = 1.0

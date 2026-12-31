@@ -26,6 +26,21 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var followWork: DispatchWorkItem?
     private var lastWaitToastRoom: String = ""
     private var lastCorrectAt: Date = Date.distantPast
+    // SyncHold 门控：换源 / seek / 重连后等播放器稳定再参与纠偏（SyncWe 式 warmup gate）。
+    // 期间只放行带真实 setBy 的显式命令（remoteSeek/暂停/复播），拦掉常规纠偏与镜像写入。
+    private var syncHoldUntil = Date.distantPast
+    // 追不上就停：连续缓冲说明带宽跟不上房主，暂停自动同步一段时间而不是反复 seek 打摆子
+    private var bufferingStreak = 0
+    private var lastBufferingMarkAt = Date.distantPast
+    private var autoSyncPausedUntil = Date.distantPast
+
+    private func enterSyncHold(_ seconds: Double, reason: String) {
+        let until = Date().addingTimeInterval(seconds)
+        if until > syncHoldUntil {
+            syncHoldUntil = until
+            SyncplayClient.sdiag("sync-hold \(reason) \(seconds)s")
+        }
+    }
     /// 对「房间占位暂停」回播态的节流时刻（F2）
     private var lastPlaceholderReplyAt = Date.distantPast
     /// 新成员预览暂停中请求房主启播的节流时刻（SYNCREQPLAY|）
@@ -135,6 +150,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         lastUsers = []
         roomUsersKnown = false
         cancelOwnerGoneChecks()
+        // 换房/重连前清掉上一个房间的等待态横幅
+        ownerWaiting = false
+        state.ownerOffline = false
         hasSyncedRoomState = false
         lastPlaceholderReplyAt = Date.distantPast
         lastReqOwnerPlayAt = Date.distantPast
@@ -286,6 +304,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     /// 房主解散/离开房间：成员立即停播退房、标记房间销毁并关闭播放页
     private func dissolveRoomByOwner(_ message: String) {
         cancelOwnerGoneChecks()
+        exitOwnerWaiting()
         cancelJoinVerify()
         let code = state.currentRoom
         SyncplayClient.sdiag("dissolveRoomByOwner code=\(code) msg=\(message)")
@@ -602,6 +621,19 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 var nres = res
                 nres.playUrl = link.url
                 nres.quarkResolution = link.resolution
+                // 4.2：换档重取链只返回单文件；若当前 pages 已退化成单集，从本地整季映射还原，
+                // 避免「切档后分 P 面板只剩当前集」（对齐安卓 restoreQuarkAsPublisher 的还原逻辑）
+                if nres.pages.count <= 1, let series = LocalStore.shared.quarkSeries(videoFid: nres.sourceFid), series.parts.count >= 2 {
+                    nres.pages = series.parts.enumerated().map {
+                        BiliPage(cid: Int64($0.offset + 1), page: $0.offset + 1, part: $0.element.name, duration: 0)
+                    }
+                    if let idx = series.parts.firstIndex(where: { $0.fid == nres.sourceFid }) {
+                        nres.currentP = idx + 1
+                        if nres.subFid.isEmpty { nres.subFid = series.parts[idx].subFid }
+                        if nres.subName.isEmpty { nres.subName = series.parts[idx].subName }
+                    }
+                    if !series.dirName.isEmpty, nres.title.isEmpty || nres.title == "夸克视频" { nres.title = series.dirName }
+                }
                 // 换档重新取链会下发新的 Video-Auth，必须同步更新 Cookie，否则播放 CDN 412
                 if !link.cookie.isEmpty { nres.httpCookie = link.cookie }
                 if link.durationSec > 0 { nres.durationSec = link.durationSec }
@@ -880,6 +912,29 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         ownerStateAt = Date()
     }
 
+    /// 房主离线等待态：成员端暂停播放、横幅常驻；不 sendRoomDestroy、不 destroyRoomNow、
+    /// 不写 room_destroyed、不清 room_pin_*，成员不退房、心跳照常。房主 State 到达后自动复播。
+    private var ownerWaiting = false
+
+    private func enterOwnerWaiting() {
+        guard !ownerWaiting else { return }
+        ownerWaiting = true
+        state.ownerOffline = true
+        if !PlayerEngine.shared.pauseIntended {
+            PlayerEngine.shared.setPaused(true)
+            state.paused = true
+            globalPaused = true
+        }
+        state.toast("房主离线，已暂停播放，等 TA 回来自动继续")
+    }
+
+    private func exitOwnerWaiting() {
+        guard ownerWaiting else { return }
+        ownerWaiting = false
+        state.ownerOffline = false
+        SyncplayClient.sdiag("owner back -> exit waiting")
+    }
+
     /// 开始跟随新片源：只认此刻之后更新的房主 State（旧集房主进度由 ownerStateAt 门控过滤）
     private func markOwnerSourceSwitch() {
         sourceSwitchAt = Date()
@@ -984,6 +1039,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 // 自动重连：不主动重发旧片源/旧直链，等 List/Set 带来房间当前片源；
                 // 若房间已空，onRoomListWithoutFile 会在延迟后回退本机最新保存片源
                 SyncplayClient.sdiag("reconnect: wait List/Set for room current file")
+                // SyncHold：重连后播放器/网络都在恢复期，等稳定再参与纠偏（期间 setBy==nil 的
+                // join 占位态已被 P0 拦截，不会 seek(0)）
+                enterSyncHold(3.0, "reconnect")
             }
         }
     }
@@ -1025,11 +1083,17 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 let o = self.state.roomOwner
                 guard !self.state.currentRoom.isEmpty, !o.isEmpty, o == curOwner,
                       o != self.state.nickname, !self.state.users.contains(o) else { return }
-                SyncplayClient.sdiag("owner \(o) gone -> dissolve room \(self.state.currentRoom)")
-                self.dissolveRoomByOwner("房主已离开，房间已解散")
+                // 4.1 房主离线等待语义（SyncWe 式）：不再解散房间/写销毁标记——那正是
+                // 「房主网络抖 2.5 分钟 → 房间被误解散 → 房间码+口令永久进不去」的根因。
+                // 改为：成员端暂停播放 + 常驻横幅「等待房主回来」，房主 State 一到即自动复播。
+                SyncplayClient.sdiag("owner \(o) gone -> enter waiting (no dissolve)")
+                self.enterOwnerWaiting()
             }
             ownerGoneWork = w
             DispatchQueue.main.asyncAfter(deadline: .now() + 150.0, execute: w)
+        } else if ownerWaiting, !curOwner.isEmpty, users.contains(curOwner) {
+            // 房主回到成员列表：清等待态；播放由房主的 paused=false State 经现有链路自动复播
+            exitOwnerWaiting()
         }
         let joined = users.filter { !old.contains($0) && $0 != state.nickname && !$0.trimmingCharacters(in: .whitespaces).isEmpty }
         if !joined.isEmpty {
@@ -1211,6 +1275,37 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         let now = Date()
         let remoteSeek = doSeek && setBy != state.nickname
 
+        // 追不上就停：连续缓冲（每 20s 最多记一次，3 次触发）说明带宽跟不上房主，
+        // 停止自动纠偏 30s 而不是反复 seek 打摆子；恢复稳定 15s 后计数自动清零。
+        if PlayerEngine.shared.isBuffering {
+            if now.timeIntervalSince(lastBufferingMarkAt) > 20 {
+                bufferingStreak += 1
+                lastBufferingMarkAt = now
+                if bufferingStreak >= 3 {
+                    autoSyncPausedUntil = now.addingTimeInterval(30)
+                    bufferingStreak = 0
+                    state.toast("网络跟不上房主，自动同步已暂停 30 秒")
+                    SyncplayClient.sdiag("auto-sync paused 30s: buffering storm")
+                }
+            }
+        } else if now.timeIntervalSince(lastBufferingMarkAt) > 15 {
+            bufferingStreak = 0
+        }
+
+        // 切 P / 换源窗口保护（与安卓同款）：切换后 8s 内，其他成员/服务端可能还停在旧集位置
+        //（如上一 P 播到 5 分钟），跟随它们会把新 P 的进度条直接拽到那个位置。窗口内只认房主
+        // 状态、自己的回显、带 setBy 的真实暂停、以及与自己接近（±3s）的状态；房主显式拖动
+        //（remoteSeek 分支在其后）与暂停/复播命令不受影响。
+        if now.timeIntervalSince(sourceSwitchAt) < 8.0 && !state.roomOwner.isEmpty {
+            let fromOwner = setBy == state.roomOwner
+            let realPause = paused && setBy != nil
+            let near = abs(localPos - target) <= 3.0
+            if !fromOwner && !near && !realPause && setBy != state.nickname {
+                SyncplayClient.sdiag("drop stale-old-P state in switch window setBy=\(setBy ?? "nil") target=\(String(format: "%.1f", target)) my=\(String(format: "%.1f", localPos))")
+                return
+            }
+        }
+
         // 新加入预览暂停态：先把进度条/画面位置对齐到房间「最长进度」（取见过的最大位置，
         // 避免被某个成员缓冲中的旧进度拉回）；对齐后房间在播即自动解除预览并起播上报。
         if previewLockActive(now: now) {
@@ -1301,11 +1396,16 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             state.pendingRoomPos = target
             state.pendingRoomPaused = paused
             let localStarted = PlayerEngine.shared.hasStarted || PlayerEngine.shared.isPlaying || PlayerEngine.shared.isBuffering
-            let protectPausedZero = paused && target <= 0.5 && !remoteSeek && localStarted
+            // P0：首帧保护去掉 !remoteSeek 限制、并纳入一切 setBy==nil 的近零状态。服务端 join/重连
+            // 初始态带 doSeek=true（Watcher.setRoom → _askForStateUpdate(True,True)），若房间恰是
+            // 初态（paused@0、setBy=None），旧条件里的 !remoteSeek 会让保护失效 → 直接 seek(0) 归零。
+            // 真实人为拖动必带 setBy（≠nil），不受影响。
+            let protectPausedZero = target <= 0.5 && localStarted && (setBy == nil || (paused && !remoteSeek))
             if !protectPausedZero {
                 if abs(target - localPos) > 0.5 || remoteSeek {
                     state.posSec = target
                     PlayerEngine.shared.seekWhenReady(target)
+                    enterSyncHold(2.0, "first-align")
                     lastCorrectAt = now
                 }
                 if paused != globalPaused {
@@ -1325,11 +1425,27 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             return
         }
 
+        // P0（F13 强化版）：无主近零状态一律丢弃，且必须在 remoteSeek 之前。Syncplay 服务端在
+        // 客户端 Hello/重连时立刻下发一条 doSeek=true 的 join 状态（Watcher.setRoom →
+        // _askForStateUpdate(True, True)，protocols.py 把 doSeek/setBy 原样序列化）；若那一刻
+        // 房间是刚初始化的（_playState=PAUSED、_position=0、_setBy=None），旧代码会在 remoteSeek
+        // 分支直接 seekWhenReady(0) ——「iOS 播放中突然归零」的最后一条路径。真实人为拖动/暂停
+        // 一定带 setBy（服务器广播时 setBy=发送者昵称），setBy==nil 只会是服务端自产占位/join 回显。
+        if target <= 0.5, localPos > 2.0, setBy == nil {
+            SyncplayClient.sdiag("placeholder-nosetby dropped pos=\(String(format: "%.1f", target)) paused=\(paused) doSeek=\(doSeek) local=\(String(format: "%.1f", localPos)) age=\(String(format: "%.2f", messageAge))")
+            // 2s 节流回播一次本机真实播放态，把房间基准顶回正确位置（复用 F2 节流，避免风暴）
+            if now.timeIntervalSince(lastPlaceholderReplyAt) >= 2.0 {
+                lastPlaceholderReplyAt = now
+                client?.reportState(false)
+            }
+            return
+        }
         // 别人主动拖动进度（doSeek）是明确的同步指令，优先执行：
         // 不受本地操作保护窗口、缓冲期、起播保护拦截，否则安卓拖动会被苹果的缓冲/保护吞掉。
         if remoteSeek {
             SyncplayClient.sdiag("remoteSeek target=\(target) setBy=\(setBy ?? "nil") my=\(state.nickname) state=\(PlayerEngine.shared.isBuffering ? "buf" : "ok")")
             PlayerEngine.shared.seekWhenReady(target)
+            enterSyncHold(2.0, "remote-seek")
             state.posSec = target
             lastCorrectAt = now
             if paused != globalPaused {
@@ -1344,25 +1460,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 就永久为真，本机将永远拒绝房间纠偏 —— 跨端「彻底不再同步」就是这么来的。
         if state.userSeekActive || PlayerEngine.shared.isSeeking { return }
         if state.seekingByUser { state.endUserSeek() }
-        // F13：Syncplay 服务器在成员进出 / 重连握手时会重发一份「无主」全局状态 —— 特征是
-        // **没有 setBy**、playstate 常为 position=0 / paused=true（安卓反馈日志实证：同一房间里
-        // setBy=三更 的真实状态与 setBy=null、pos=0.00 的占位状态前后脚出现，local 实际在 446s）。
-        // 真实的人为暂停一定带 setBy，所以「无 setBy + 近零位置 + 本机明显领先」直接丢弃：
-        // 不拦的话下面 pausedAlign 会因为 abs(0-446) > 阈值把成员 seek 回开头，
-        // 这正是「B 站播放十几分钟、成员反复归零三四次」的直接来源（同一条安卓记成 seeked=false，
-        // 所以只有苹果端跳回开头，房主端因为有 setBy/发布者保护也不跳）。
-        if paused, setBy == nil, target <= 0.5, localPos > 2.0 {
-            SyncplayClient.sdiag("placeholder-nosetby dropped pos=\(String(format: "%.1f", target)) local=\(String(format: "%.1f", localPos)) age=\(String(format: "%.2f", messageAge))")
-            // 只「本机不跳」还不够：服务器的无主全局状态仍然是 0，任何照单全收的客户端
-            // （旧版 iOS、第三方 Syncplay 客户端）都会被拽回开头，房间也就一直拿 0 当基准。
-            // 这里复用 F2 的 2s 节流回播一次本机真实播放态，把房间基准顶回真实位置 ——
-            // 于是「需要两端一起改」变成「一端改完全房受益」。真实人为暂停带 setBy，不会走到这里。
-            if now.timeIntervalSince(lastPlaceholderReplyAt) >= 2.0 {
-                lastPlaceholderReplyAt = now
-                client?.reportState(false)
-            }
-            return
-        }
+        // （原 F13 无主占位拦截已上移到 remoteSeek 之前并强化为「一切 setBy==nil 的近零状态」，见上。）
         // 安卓点暂停是明确的同步指令：iOS 端夸克片源缓冲状态抖动（state=buffering 频繁），
         // 若被下面的缓冲保护吞掉，就表现为「安卓暂停 iOS 不生效、进度条不动」。
         // 暂停态必须穿透缓冲保护，并把进度条对齐到房间暂停位置。
@@ -1411,6 +1509,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             state.paused = false
             globalPaused = false
         }
+        // SyncHold 门控 + 追不上就停：换源 / seek / 重连后等播放器稳定；连续缓冲时暂停自动纠偏。
+        // 期间暂停/复播命令已在上方处理完毕，这里只拦常规纠偏与镜像写入，
+        // 防止起播/缓冲未稳定时把本机拉来拉去（这是「归零」「切 P 后乱跳」的共同温床）。
+        if now < syncHoldUntil || now < autoSyncPausedUntil { return }
         // 以下为常规状态纠偏，保留起播/缓冲防抖（修复进房反复暂停、拖动后播放→暂停→播放）
         // 1) 本地刚操作过（600ms）忽略远端覆盖，避免「一点播放就被房间 paused@0 拉停」
         if Date().timeIntervalSince(lastLocalActionAt) < 0.6 { return }
@@ -1432,6 +1534,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         let pausedAlign = paused && target > localPos + threshold
         if (needForwardSeek || pausedAlign) && now.timeIntervalSince(lastCorrectAt) >= 1.5 {
             PlayerEngine.shared.seekWhenReady(target)
+            enterSyncHold(2.0, "correct-seek")
             state.posSec = target
             lastCorrectAt = now
         }
@@ -1496,19 +1599,31 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 在 buffering/playing 之间抖动。原实现在这里直接 return nil → 本机点暂停既广播不出去、
         // 每秒心跳也不带 playstate，安卓端看不到 iOS 的暂停，表现就是「暂停无法互相同步」。
         if paused {
-            let p = reportPosition()
-            return (p > 0 ? p : state.posSec, true, false)
+            let p = max(reportPosition(), state.posSec)
+            // P0 上报卫生：Syncplay 服务端房间进度取所有成员 min(position)，报 0/近 0 会把全房
+            // 进度拖到 0，其他端再按 0 纠偏＝归零。本机还没有有效位置时，退回已见过的最长房间
+            // 进度（房主基准）；连基准都没有就只发 ping（return nil），绝不报 0。
+            if p > 0.5 { return (p, true, false) }
+            if state.pendingRoomPos > 0.5 { return (state.pendingRoomPos, true, false) }
+            return nil
         }
         // 本机缓冲/起播中不上报旧位置：避免房间把缓冲前冻结的进度当成房间进度，
         // 导致其他成员（尤其播放顺畅的一端）被不断往回拉。
         if PlayerEngine.shared.isBuffering { return nil }
         if PlayerEngine.shared.hasStarted || PlayerEngine.shared.isPlaying {
-            return (reportPosition(), paused, false)
+            let p = reportPosition()
+            if p > 0.5 { return (p, paused, false) }
+            if state.pendingRoomPos > 0.5 { return (state.pendingRoomPos, paused, false) }
+            return nil
         }
         // 起播缓冲期：本机明确处于播放 intent 时上报期望状态，避免房间一直停留在 paused@0、
-        // 反复下发暂停把刚点播放的 VLC 掐死（对齐安卓 applyResult 后 reportLocal(false)）
+        // 反复下发暂停把刚点播放的 VLC 掐死（对齐安卓 applyResult 后 reportLocal(false)）。
+        // P0 上报卫生：绝不上报 0/近 0（会被服务端 min() 当成全房基准），没有有效位置就只发 ping。
         if !paused && state.result != nil {
-            return (state.posSec, false, false)
+            let p = max(reportPosition(), state.posSec)
+            if p > 0.5 { return (p, false, false) }
+            if state.pendingRoomPos > 0.5 { return (state.pendingRoomPos, false, false) }
+            return nil
         }
         return nil
     }
@@ -1868,6 +1983,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                                   cookie: res.httpCookie, referrer: res.httpReferrer,
                                   userAgent: res.httpUserAgent, softOnly: state.hwdecSoftOnly,
                                   isQuark: res.isQuark)
+        // SyncHold：换源/重建播放器后等首帧稳定再参与纠偏与上报（未就绪期间 getLocalState 的
+        // 上报卫生会拦掉 0 位置，这里再拦掉纠偏窗口，双保险）
+        enterSyncHold(3.0, "apply new source")
+        // 登记切源窗口起点：房主本机换 P / 换源也要登记，applyGlobalState 的 8s 旧集状态保护才生效
+        markOwnerSourceSwitch()
         // 切视频（含夸克/无弹幕片源）一律先清空上一部视频的弹幕，避免旧弹幕残留无法关闭
         DanmakuStore.shared.clear()
         if res.isQuark {
