@@ -382,11 +382,12 @@ final class MpvCore: NSObject {
 
         if let h = h {
             if let sem = sem {
-                // mpv_terminate 只发退出信号、不释放内存；等事件线程从 wait_event 返回 SHUTDOWN
-                // 并 signal 后再销毁，避免后台线程仍持有悬垂 h 而崩溃（iPad 闪退根因）
-                mpv_terminate(h)
+                // mpv_wakeup 立即唤醒阻塞在 mpv_wait_event 的事件线程（running 已置 false，
+                // 事件线程退出循环并 signal），等它彻底退出后再销毁 h，避免后台线程仍持有
+                // 悬垂句柄而崩溃（iPad 切 mpv 闪退根因）
+                mpv_wakeup(h)
                 _ = sem.wait(timeout: .now() + 2.0)
-                mpv_destroy(h)
+                mpv_terminate_destroy(h)
             } else {
                 // 尚未启动事件线程（mpv_initialize / loadfile 失败直接返回）
                 mpv_terminate_destroy(h)
