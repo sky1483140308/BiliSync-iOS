@@ -47,6 +47,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     // 对齐安卓 applyGlobalState：本地操作保护窗口 + 全局暂停态记忆，避免刚点播放就被房间 paused@0 拉停
     private var lastLocalActionAt: Date = Date.distantPast
     private var globalPaused: Bool = false  // 跟随片源默认 autoPlay 起播
+    /// 本机暂停后是否已收到房主 paused=true 的确认：未确认前在途的房主 playing 状态不能把本机又拉回播放，
+    /// 也不能让位置纠偏在暂停期间把本机 seek 前进（否则上报「paused=true 但位置在走」被房主 CORR 丢弃 → 暂停永不同步）
+    private var localPauseAck: Bool = false
     // 幂等保护：多路径（onConnection/onRemoteFile/onRemoteDirectLink）短时间内会对同一片源
     // 反复触发 followRemoteFile/apply，每次重新解析 CDN → play(start=0) 造成状态机风暴
     private var lastAppliedFileId: String = ""
@@ -119,6 +122,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     func noteLocalAction() {
         cancelAutoNext()
         lastLocalActionAt = Date()
+        // 本地暂停/复播要同步 globalPaused 与 localPauseAck：
+        // 之前只改 state.paused / pauseIntended，globalPaused 仍是旧值，onGlobalState 里
+        // 「paused != globalPaused」会误判/漏判房主状态；本机暂停后把 ack 清零等待房主确认。
+        globalPaused = state.paused
+        localPauseAck = false
         // 预览暂停中用户主动点播放：解除预览暂停，先把位置对齐到房间最长进度，再恢复正常同步上报
         if previewPaused && !state.paused {
             previewPaused = false
@@ -154,6 +162,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         lastWaitToastRoom = ""
         firstGlobalApplied = false
         globalPaused = false
+        localPauseAck = false
         lastLocalActionAt = Date.distantPast
         lastUsers = []
         roomUsersKnown = false
@@ -1350,7 +1359,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         //    只取成员的暂停标志，不取成员位置；位置≈0 的未起播占位暂停忽略。
         //    成员 A 暂停 → 房主暂停；成员 A 复播 → 房主复播。
         if state.roomOwner == state.nickname, let sb = setBy, sb != state.nickname {
-            if paused != globalPaused, position > 0.5 {
+            if paused != PlayerEngine.shared.pauseIntended, position > 0.5 {
                 cancelAutoNext()
                 PlayerEngine.shared.setPaused(paused)
                 state.paused = paused
@@ -1425,11 +1434,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             stableUntil = now.addingTimeInterval(0.8)   // seek 稳定期：刚跳完不急着再次纠偏
             chaseFailCount = 0
             chaseMutedUntil = Date.distantPast
-            if paused != globalPaused {
+            if paused != PlayerEngine.shared.pauseIntended {
                 PlayerEngine.shared.setPaused(paused)
                 state.paused = paused
                 globalPaused = paused
             }
+            localPauseAck = paused
             SyncplayClient.sdiag("owner seek -> follow target=\(String(format: "%.1f", target)) local=\(String(format: "%.1f", localPos))")
             return
         }
@@ -1438,20 +1448,29 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 若被 isBuffering 挡住，房主暂停会被吞掉 → iOS 把暂停期间的内容播完才停（抢跑数秒），
         // 两边停在不同位置 =「进度条不同步」（sync_i.log 实锤：房主 327.4 暂停、iOS 播到 333.5）。
         // 暂停只镜像位置不 seek：房主 paused@0 也不会把成员拽回开头。
+        // 判断用播放器真实暂停意图 pauseIntended（而非可能滞后的 globalPaused 镜像）。
         if paused {
-            if paused != globalPaused {
+            if !PlayerEngine.shared.pauseIntended {
                 PlayerEngine.shared.setPaused(true)
                 state.paused = true
-                globalPaused = true
             }
+            globalPaused = true
+            localPauseAck = true
             if target > 0.5, abs(target - localPos) > 3.0 { state.posSec = target }
             return
         }
-        if paused != globalPaused {
+        // 本机刚暂停、房主还没响应（在途的 playing 状态）：整段忽略——既不恢复播放，也不做位置纠偏。
+        // 旧实现在这里直接走下面的纠偏块：暂停中的本机被 seekWhenReady 一路推到房主进度，
+        // 上报 paused=true 但位置在走，房主 CORR 判为「缓冲误报」丢弃 → 暂停永远不同步。
+        if PlayerEngine.shared.pauseIntended && !localPauseAck {
+            return
+        }
+        if PlayerEngine.shared.pauseIntended {
             PlayerEngine.shared.setPaused(false)
             state.paused = false
-            globalPaused = false
         }
+        globalPaused = false
+        localPauseAck = false
         // 本机缓冲/起播中：不做位置纠偏与倍速追赶（seek 会打断缓冲造成恶性循环）；
         // 暂停/复播命令已在上方穿透
         let bufferingNow = PlayerEngine.shared.isBuffering
@@ -1578,10 +1597,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 在 buffering/playing 之间抖动。原实现在这里直接 return nil → 本机点暂停既广播不出去、
         // 每秒心跳也不带 playstate，安卓端看不到 iOS 的暂停，表现就是「暂停无法互相同步」。
         if paused {
-            let p = max(reportPosition(), state.posSec)
-            // P0 上报卫生：Syncplay 服务端房间进度取所有成员 min(position)，报 0/近 0 会把全房
-            // 进度拖到 0，其他端再按 0 纠偏＝归零。本机还没有有效位置时，退回已见过的最长房间
-            // 进度（房主基准）；连基准都没有就只发 ping（return nil），绝不报 0。
+            // 只报播放器真实位置：不能用 max(真实位置, state.posSec) —— 镜像会被房主状态推到前面，
+            // 造成「本机画面还停在 A，却上报 paused@B」，房主 CORR 判位置在走→丢弃暂停，或复位后跳变。
+            let p = reportPosition()
+            // P0 上报卫生：本机还没有有效位置（0/近 0）时，退回已见过的最长房间进度（房主基准）；
+            // 连基准都没有就只发 ping（return nil），绝不报 0 把全房进度拖到 0。
             if p > 0.5 { return (p, true, false) }
             if state.pendingRoomPos > 0.5 { return (state.pendingRoomPos, true, false) }
             return nil
