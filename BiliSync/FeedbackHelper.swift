@@ -22,12 +22,12 @@ enum FeedbackHelper {
         sb += "同步服: \(LocalStore.shared.syncHost)\n"
         let st = AppState.shared
         sb += "账号: \(st.isLoggedIn ? "已登录" : "未登录")\(st.isVip ? "·大会员" : "")\n"
-        sb += "解码: \(st.hwdecSoftOnly ? "软解" : "硬解")\n"
+        sb += "解码: 自动（硬解优先，失败自动回落软解）\n"
         sb += "--- 最近日志(已脱敏) ---\n"
 
         let doc = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         var lines: [String] = []
-        for name in ["sync_i.log", "player_i.log", "mpv_i.log", "vlc_i.log", "proxy_i.log"] {
+        for name in ["sync_i.log", "player_i.log", "mpv_i.log", "proxy_i.log"] {
             if let url = doc?.appendingPathComponent(name),
                let text = try? String(contentsOf: url, encoding: .utf8) {
                 for l in text.split(separator: "\n").suffix(25) {

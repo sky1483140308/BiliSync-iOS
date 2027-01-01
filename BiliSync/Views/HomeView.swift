@@ -435,17 +435,6 @@ struct HomeView: View {
                 }
                 .padding(6).background(Theme.surface).cornerRadius(18)
 
-                // 视频播放（从播放器设置迁入，对齐安卓「我的」页）
-                Text("视频播放").font(Theme.Typo.caption()).foregroundColor(Theme.text3).padding(.leading, 14)
-                meCard {
-                    meToggleRow(title: "视频解码（软解 / 硬解）", sub: "花屏 / 黑屏 / 卡顿可切软解，下次打开视频生效",
-                                on: state.hwdecSoftOnly) {
-                        state.hwdecSoftOnly.toggle()
-                        LocalStore.shared.setHwdecSoftOnly(state.hwdecSoftOnly)
-                        state.toast(state.hwdecSoftOnly ? "已设为软解，下次打开视频生效" : "已设为硬解，下次打开视频生效")
-                    }
-                }
-
                 // 弹幕
                 Text("弹幕").font(Theme.Typo.caption()).foregroundColor(Theme.text3).padding(.leading, 14)
                 meCard {

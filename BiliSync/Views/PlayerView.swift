@@ -786,21 +786,20 @@ struct PlayerView: View {
             Button { sync.syncProgressToRoom() } label: {
                 Text("同步").font(Theme.Typo.caption(.semibold)).foregroundColor(.white)
             }
-            // 三内核：单击徽标循环切换（mpv → AVPlayer → VLC，从当前位置续播，选择持久化）
+            // 双内核：单击徽标在 mpv ↔ AVPlayer 间切换（从当前位置续播，选择持久化）
             Button {
                 let cur = PlayerEngine.shared.engineKind
-                let next: PlayerEngine.EngineKind = cur == .mpv ? .avplayer : (cur == .avplayer ? .vlc : .mpv)
+                let next: PlayerEngine.EngineKind = cur == .mpv ? .avplayer : .mpv
                 PlayerEngine.shared.switchEngine(to: next)
-                let name = next == .mpv ? "mpv" : (next == .avplayer ? "AVPlayer" : "VLC")
-                state.toast("已切换 \(name) 内核，从当前位置继续")
+                state.toast("已切换 \(next == .mpv ? "mpv" : "AVPlayer") 内核，从当前位置继续")
             } label: {
                 let cur = PlayerEngine.shared.engineKind
-                Text(cur == .mpv ? "mpv" : (cur == .avplayer ? "AV" : "VLC"))
+                Text(cur == .mpv ? "mpv" : "AV")
                     .font(Theme.Typo.caption(.bold)).foregroundColor(.white)
                     .padding(.horizontal, 6).padding(.vertical, 3)
                     .background(Color.white.opacity(0.16)).cornerRadius(7)
             }
-            .accessibilityLabel("切换播放内核，当前 \(PlayerEngine.shared.engineKind == .mpv ? "mpv" : (PlayerEngine.shared.engineKind == .avplayer ? "AVPlayer" : "VLC"))")
+            .accessibilityLabel("切换播放内核，当前 \(PlayerEngine.shared.engineKind == .mpv ? "mpv" : "AVPlayer")")
             // 弹幕设置：纯白线性图标（无圆底）
             Button { openDanmakuPanel() } label: {
                 IconView(icon: .danmaku, size: 19)

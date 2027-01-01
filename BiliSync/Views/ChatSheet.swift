@@ -280,10 +280,6 @@ struct MoreSettingsSheet: View {
                         }.foregroundColor(Theme.text1)
                     }
                 }
-                Section("解码") {
-                    Toggle("软解优先（最稳，硬解异常时开启）", isOn: $state.hwdecSoftOnly)
-                        .onChange(of: state.hwdecSoftOnly) { LocalStore.shared.setHwdecSoftOnly($0) }
-                }
                 Section("弹幕") {
                     Toggle("显示弹幕", isOn: $state.danmakuOn)
                     Toggle("不遮挡底部字幕", isOn: $state.danmakuBottomReserve)

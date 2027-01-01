@@ -775,17 +775,6 @@ struct HomePadView: View {
                 .padding(6).background(Theme.surface).cornerRadius(16)
                 .overlay(RoundedRectangle(cornerRadius: 16).stroke(Theme.surface3, lineWidth: 1))
 
-                // 视频播放（软解/硬解，与 iPhone 一致）
-                padMeTitle("视频播放")
-                padMeCard {
-                    padMeToggleRow(title: "视频解码（软解 / 硬解）", sub: "花屏 / 黑屏 / 卡顿可切软解，下次打开视频生效",
-                                   on: state.hwdecSoftOnly) {
-                        state.hwdecSoftOnly.toggle()
-                        LocalStore.shared.setHwdecSoftOnly(state.hwdecSoftOnly)
-                        state.toast(state.hwdecSoftOnly ? "已设为软解，下次打开视频生效" : "已设为硬解，下次打开视频生效")
-                    }
-                }
-
                 // 个人
                 padMeTitle("个人")
                 padMeCard {
