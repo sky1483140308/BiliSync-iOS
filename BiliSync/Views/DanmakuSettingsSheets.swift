@@ -70,15 +70,15 @@ struct DanmakuSourcesSheet: View {
                             Divider().background(Theme.surface3).padding(.leading, 16)
                             VStack(alignment: .leading, spacing: 6) {
                                 HStack(spacing: 6) {
-                                    Text("清单地址").font(Theme.Typo.caption()).foregroundColor(Theme.text2)
-                                    TextField("https://gitee.com/.../raw/main/danmaku-manifest.json", text: $manifestUrl)
+                                    Text("清单地址（可留空）").font(Theme.Typo.caption()).foregroundColor(Theme.text2)
+                                    TextField("留空自动用内置在线清单", text: $manifestUrl)
                                         .font(Theme.Typo.caption()).foregroundColor(Theme.text1)
                                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                                         .onChange(of: manifestUrl) { DanmakuManifest.remoteUrl = $0 }
                                 }
                                 Text("当前 v\(DanmakuManifest.version)\(DanmakuManifest.updated.isEmpty ? " · 内置基线" : " · \(DanmakuManifest.updated)")\(manifestStatus.isEmpty ? "" : " · \(manifestStatus)")")
                                     .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
-                                Text("填 Gitee 公开仓库 danmaku-manifest.json 的 raw 链接；留空用内置基线，拉取失败静默回退，不影响播放。")
+                                Text("留空时默认在线热更新（开机静默拉取），也可填自己的 Gitee/GitHub raw 地址覆盖；拉取失败静默回退内置基线，不影响播放。")
                                     .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
                             }
                             .padding(.horizontal, 16).padding(.vertical, 12)

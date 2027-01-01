@@ -63,22 +63,33 @@ enum DanmakuManifest {
         DispatchQueue.global(qos: .utility).async { _ = refresh() }
     }
 
+    /// 内置默认清单地址（用户未填地址时自动使用；主：ghproxy 镜像国内直连，备：GitHub raw）
+    static let defaultUrls: [String] = [
+        "https://ghproxy.net/https://raw.githubusercontent.com/sky1483140308/BiliSync-Manifest/main/danmaku-manifest.json",
+        "https://raw.githubusercontent.com/sky1483140308/BiliSync-Manifest/main/danmaku-manifest.json"
+    ]
+
     /// 拉远端；仅版本更高且结构完整时原子替换缓存与内存
     @discardableResult
     static func refresh() -> Bool {
-        let url = remoteUrl
-        guard !url.isEmpty else { return false }
-        let r = Net.request(url, timeout: 6)
-        guard r.ok, let d = parse(r.body), healthy(d), ver(d) > version else { return false }
-        do {
-            try r.body.write(toFile: cachePath + ".tmp", atomically: true, encoding: .utf8)
-            if FileManager.default.fileExists(atPath: cachePath) {
-                try FileManager.default.removeItem(atPath: cachePath)
-            }
-            try FileManager.default.moveItem(atPath: cachePath + ".tmp", toPath: cachePath)
-        } catch { return false }
-        lock.lock(); current = d; lock.unlock()
-        return true
+        var urls: [String] = []
+        let custom = remoteUrl
+        if !custom.isEmpty { urls.append(custom) }
+        urls.append(contentsOf: defaultUrls)
+        for url in urls {
+            let r = Net.request(url, timeout: 6)
+            guard r.ok, let d = parse(r.body), healthy(d), ver(d) > version else { continue }
+            do {
+                try r.body.write(toFile: cachePath + ".tmp", atomically: true, encoding: .utf8)
+                if FileManager.default.fileExists(atPath: cachePath) {
+                    try FileManager.default.removeItem(atPath: cachePath)
+                }
+                try FileManager.default.moveItem(atPath: cachePath + ".tmp", toPath: cachePath)
+            } catch { continue }
+            lock.lock(); current = d; lock.unlock()
+            return true
+        }
+        return false
     }
 
     private static func parse(_ text: String) -> [String: Any]? {
