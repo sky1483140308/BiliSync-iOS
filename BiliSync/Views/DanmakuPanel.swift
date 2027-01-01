@@ -1,6 +1,20 @@
 import SwiftUI
 import Foundation
 
+/// 弹幕浮层恒为深色影院风（对齐项目定稿：深色半透明毛玻璃 + 白色文字）。
+/// 不能用 Theme.text1/2/3：那是全局静态色板，跟随「系统浅色/跟随系统」时会变成深墨色，
+/// 而 iPad 首页强制深色环境、面板 .regularMaterial 呈深色毛玻璃 → 深墨字叠深色底看不清。
+/// 这里固定深色板，保证任何系统外观/主题下集数列表与搜索结果都清晰可读。
+private enum Dm {
+    static let text1 = Color.white
+    static let text2 = Color(red: 0.72, green: 0.72, blue: 0.78)      // #B8B8C7
+    static let text3 = Color(red: 0.62, green: 0.62, blue: 0.68)      // #9E9EAD（脚注/副文案于深色底 ≥4.8:1）
+    static let surface2 = Color(red: 0.106, green: 0.106, blue: 0.118) // #1B1B1E
+    static let surface3 = Color(red: 0.20, green: 0.20, blue: 0.23)   // #33333B 分隔线
+    static let accent = Color(red: 0.78, green: 0.80, blue: 0.86)     // #C7CCDB
+    static let onPrimary = Color(red: 0.04, green: 0.04, blue: 0.04)
+}
+
 /**
  * 弹幕浮层（单浮层栈，对齐 Android IosFloatPanel 四页）：
  *   入口 → 显示设置 / 搜索弹幕 → 剧集选集
@@ -65,16 +79,18 @@ struct DanmakuPanel: View {
                 .allowsHitTesting(false)
             VStack(spacing: 0) {
                 header
-                Divider().background(Theme.surface3)
+                Divider().background(Dm.surface3)
                 content
             }
             .frame(width: panelW, height: panelH)
             .background(.regularMaterial)
             .cornerRadius(sideMode ? 16 : 30)
+            .environment(\.colorScheme, .dark)  // 恒深色毛玻璃，避免外层浅色外观把材质染亮
             // 右侧悬浮贴锚定区右缘内缩 8pt；竖屏底部 sheet 居中贴底
             .position(x: sideMode ? box.maxX - panelW / 2 - 8 : size.width / 2,
                       y: sideMode ? box.minY + panelH / 2 + 8 : size.height - panelH / 2 - 10)
         }
+        .environment(\.colorScheme, .dark)
         .transition(.opacity)
         .onAppear { sources = DanmakuMatch.enabledSources(); DanmakuManifest.loadInitial() }
     }
@@ -86,19 +102,19 @@ struct DanmakuPanel: View {
             // 返回槽位固定 44pt：入口页留空占位，保证各页标题左基线齐平不跳动
             if page != .entry {
                 Button { goBack() } label: {
-                    Text("<").font(Theme.Typo.title(.semibold)).foregroundColor(Theme.text1)
+                    Text("<").font(Theme.Typo.title(.semibold)).foregroundColor(Dm.text1)
                         .frame(width: 44, height: 44)
                 }
             } else {
                 Color.clear.frame(width: 44, height: 44)
             }
-            Text(title).font(Theme.Typo.title(.bold)).foregroundColor(Theme.text1)
+            Text(title).font(Theme.Typo.title(.bold)).foregroundColor(Dm.text1)
                 .lineLimit(1)
             Spacer(minLength: 4)
             Button { onClose() } label: {
-                Text("✕").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text2)
+                Text("✕").font(Theme.Typo.sub(.semibold)).foregroundColor(Dm.text2)
                     .frame(width: 30, height: 30)
-                    .background(Theme.surface2).cornerRadius(15)
+                    .background(Dm.surface2).cornerRadius(15)
             }
             .frame(width: 44, height: 44)
         }
@@ -144,7 +160,7 @@ struct DanmakuPanel: View {
                 VStack(spacing: 0) {
                     // 启用弹幕标题放大左对齐（对齐安卓要求）
                     HStack {
-                        Text("启用弹幕").font(Theme.Typo.title(.bold)).foregroundColor(Theme.text1)
+                        Text("启用弹幕").font(Theme.Typo.title(.bold)).foregroundColor(Dm.text1)
                         Spacer()
                         Toggle("", isOn: Binding(
                             get: { state.danmakuOn },
@@ -156,24 +172,24 @@ struct DanmakuPanel: View {
                     }
                     .padding(.horizontal, 16).frame(minHeight: 56)
                     if !danmaku.matchLabel.isEmpty {
-                        Divider().background(Theme.surface3).padding(.leading, 16)
+                        Divider().background(Dm.surface3).padding(.leading, 16)
                         HStack {
-                            Text("当前弹幕").font(Theme.Typo.sub()).foregroundColor(Theme.text2)
+                            Text("当前弹幕").font(Theme.Typo.sub()).foregroundColor(Dm.text2)
                             Spacer()
-                            Text(danmaku.matchLabel).font(Theme.Typo.sub()).foregroundColor(Theme.text3)
+                            Text(danmaku.matchLabel).font(Theme.Typo.sub()).foregroundColor(Dm.text3)
                                 .lineLimit(1)
                         }
                         .padding(.horizontal, 16).frame(minHeight: 44)
                     }
                     if !danmaku.matchWarn.isEmpty {
-                        Divider().background(Theme.surface3).padding(.leading, 16)
+                        Divider().background(Dm.surface3).padding(.leading, 16)
                         Text(danmaku.matchWarn)
                             .font(Theme.Typo.caption()).foregroundColor(.orange)
                             .fixedSize(horizontal: false, vertical: true)
                             .padding(.horizontal, 16).padding(.vertical, 10)
                             .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    Divider().background(Theme.surface3).padding(.leading, 16)
+                    Divider().background(Dm.surface3).padding(.leading, 16)
                     navRow("搜索弹幕", sub: danmaku.matchLabel.isEmpty ? "按片名搜索 / 自动匹配" : "换作品或换集") {
                         sources = DanmakuMatch.enabledSources()
                         filterSourceId = nil
@@ -200,12 +216,12 @@ struct DanmakuPanel: View {
                             }
                         }
                     }
-                    Divider().background(Theme.surface3).padding(.leading, 16)
+                    Divider().background(Dm.surface3).padding(.leading, 16)
                     navRow("显示设置", sub: "覆盖区域 / 字体 / 底部避让") { page = .display }
                 }
-                .background(Theme.surface2).cornerRadius(16)
+                .background(Dm.surface2).cornerRadius(16)
                 Text("弹幕源、屏蔽词与简繁转换在「我的」页设置；夸克片源会自动按文件名匹配，匹配不到时可在此手动搜索。")
-                    .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                    .font(Theme.Typo.caption()).foregroundColor(Dm.text3)
                     .padding(.horizontal, 16)
             }
             .padding(16)
@@ -219,7 +235,7 @@ struct DanmakuPanel: View {
             VStack(alignment: .leading, spacing: 16) {
                 VStack(spacing: 0) {
                     HStack {
-                        Text("显示弹幕").font(Theme.Typo.body()).foregroundColor(Theme.text1)
+                        Text("显示弹幕").font(Theme.Typo.body()).foregroundColor(Dm.text1)
                         Spacer()
                         Toggle("", isOn: Binding(
                             get: { state.danmakuOn },
@@ -230,9 +246,9 @@ struct DanmakuPanel: View {
                         )).labelsHidden()
                     }
                     .padding(.horizontal, 16).frame(minHeight: 52)
-                    Divider().background(Theme.surface3).padding(.leading, 16)
+                    Divider().background(Dm.surface3).padding(.leading, 16)
                     HStack {
-                        Text("不遮挡底部字幕").font(Theme.Typo.body()).foregroundColor(Theme.text1)
+                        Text("不遮挡底部字幕").font(Theme.Typo.body()).foregroundColor(Dm.text1)
                         Spacer()
                         Toggle("", isOn: Binding(
                             get: { state.danmakuBottomReserve },
@@ -244,10 +260,10 @@ struct DanmakuPanel: View {
                     }
                     .padding(.horizontal, 16).frame(minHeight: 52)
                 }
-                .background(Theme.surface2).cornerRadius(16)
+                .background(Dm.surface2).cornerRadius(16)
 
                 VStack(alignment: .leading, spacing: 10) {
-                    Text("覆盖区域").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text2)
+                    Text("覆盖区域").font(Theme.Typo.sub(.semibold)).foregroundColor(Dm.text2)
                     HStack(spacing: 8) {
                         ForEach(coverageOpts, id: \.0) { v, label in
                             chip(label, selected: abs(state.danmakuCoverage - v) < 0.06) {
@@ -262,10 +278,10 @@ struct DanmakuPanel: View {
 
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Text("字体大小").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text2)
+                        Text("字体大小").font(Theme.Typo.sub(.semibold)).foregroundColor(Dm.text2)
                         Spacer()
                         Text("≈\(Int(round(17 * state.danmakuFontScale)))pt")
-                            .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                            .font(Theme.Typo.caption()).foregroundColor(Dm.text3)
                     }
                     HStack(spacing: 8) {
                         ForEach(fontOpts, id: \.0) { v, label in
@@ -284,11 +300,11 @@ struct DanmakuPanel: View {
                             state.danmakuOn = true
                             LocalStore.shared.setDanmakuFontScale(f)
                         }
-                    ), in: 0.6...1.8, step: 0.05).accentColor(Theme.accent)
+                    ), in: 0.6...1.8, step: 0.05).accentColor(Dm.accent)
                 }
                 .padding(.horizontal, 16)
                 Text("覆盖区域 20% 只占画面顶部一条；全屏会铺满整个播放器。字体以 17pt 为「标准」基准。")
-                    .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                    .font(Theme.Typo.caption()).foregroundColor(Dm.text3)
                     .padding(.horizontal, 16)
             }
             .padding(.vertical, 16)
@@ -317,42 +333,42 @@ struct DanmakuPanel: View {
                 }
                 .padding(.horizontal, 16).padding(.vertical, 10)
             }
-            Divider().background(Theme.surface3)
+            Divider().background(Dm.surface3)
             // 搜索栏（44pt）
             HStack(spacing: 8) {
                 HStack(spacing: 6) {
-                    Text("搜").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text3)
+                    Text("搜").font(Theme.Typo.sub(.semibold)).foregroundColor(Dm.text3)
                         .frame(width: 20)
                     TextField("输入片名融合搜索", text: $keyword)
-                        .font(Theme.Typo.sub()).foregroundColor(Theme.text1)
+                        .font(Theme.Typo.sub()).foregroundColor(Dm.text1)
                         .submitLabel(.search)
                         .onSubmit { runSearch() }
                     if !keyword.isEmpty {
                         Button { keyword = ""; clearResults() } label: {
-                            Text("✕").font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                            Text("✕").font(Theme.Typo.caption()).foregroundColor(Dm.text3)
                         }.frame(width: 28, height: 28)
                     }
                 }
                 .padding(.horizontal, 10).frame(height: 44)
-                .background(Theme.surface2).cornerRadius(12)
+                .background(Dm.surface2).cornerRadius(12)
                 Button("搜索") { runSearch() }
-                    .font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.accent)
+                    .font(Theme.Typo.sub(.semibold)).foregroundColor(Dm.accent)
                     .frame(minWidth: 44, minHeight: 44)
                     .disabled(busy)
             }
             .padding(.horizontal, 16).padding(.vertical, 8)
             if !hint.isEmpty {
-                Text(hint).font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                Text(hint).font(Theme.Typo.caption()).foregroundColor(Dm.text3)
                     .padding(.horizontal, 16).padding(.bottom, 6)
             }
-            Divider().background(Theme.surface3)
+            Divider().background(Dm.surface3)
             ScrollView {
                 VStack(spacing: 0) {
                     if busy {
                         ProgressView().padding(.vertical, 36)
                     } else if hits.isEmpty {
                         Text(keyword.isEmpty ? "输入片名后点搜索，选作品再选分集" : "没有找到匹配的作品，可换一个源或调整关键词")
-                            .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                            .font(Theme.Typo.caption()).foregroundColor(Dm.text3)
                             .frame(maxWidth: .infinity).padding(.vertical, 36)
                             .multilineTextAlignment(.center)
                     } else {
@@ -361,7 +377,7 @@ struct DanmakuPanel: View {
                             let tag = sourceTag(h)
                             let sub = h.subtitle.isEmpty || h.subtitle.contains(tag) ? tag : "\(tag) · \(h.subtitle)"
                             navRow(h.title, sub: sub) { loadEpisodes(h, source: pair.1) }
-                            Divider().background(Theme.surface3).padding(.leading, 16)
+                            Divider().background(Dm.surface3).padding(.leading, 16)
                         }
                     }
                 }
@@ -383,16 +399,16 @@ struct DanmakuPanel: View {
         ScrollView {
             VStack(spacing: 0) {
                 if let h = hit {
-                    Text(h.title).font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text2)
+                    Text(h.title).font(Theme.Typo.sub(.semibold)).foregroundColor(Dm.text2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 16).padding(.vertical, 12)
-                    Divider().background(Theme.surface3)
+                    Divider().background(Dm.surface3)
                 }
                 if busy {
                     ProgressView().padding(.vertical, 36)
                 } else if episodes.isEmpty {
                     Text("该作品暂无可拉弹幕的分集")
-                        .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                        .font(Theme.Typo.caption()).foregroundColor(Dm.text3)
                         .frame(maxWidth: .infinity).padding(.vertical, 36)
                 } else {
                     ForEach(episodes, id: \.episodeId) { ep in
@@ -403,7 +419,7 @@ struct DanmakuPanel: View {
                                 onClose()
                             }
                         }
-                        Divider().background(Theme.surface3).padding(.leading, 16)
+                        Divider().background(Dm.surface3).padding(.leading, 16)
                     }
                 }
             }
@@ -480,13 +496,13 @@ struct DanmakuPanel: View {
                 // 固定 24pt 图标列占位，保证同卡所有行标题左基线齐平
                 Text("").frame(width: 24)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(text).font(Theme.Typo.body()).foregroundColor(Theme.text1).lineLimit(1)
+                    Text(text).font(Theme.Typo.body()).foregroundColor(Dm.text1).lineLimit(1)
                     if let s = sub, !s.isEmpty {
-                        Text(s).font(Theme.Typo.caption()).foregroundColor(Theme.text3).lineLimit(1)
+                        Text(s).font(Theme.Typo.caption()).foregroundColor(Dm.text3).lineLimit(1)
                     }
                 }
                 Spacer(minLength: 8)
-                Text(">").font(Theme.Typo.sub(.medium)).foregroundColor(Theme.text3)
+                Text(">").font(Theme.Typo.sub(.medium)).foregroundColor(Dm.text3)
                     .frame(width: 16)
             }
             .padding(.horizontal, 16).frame(minHeight: 52)
@@ -499,10 +515,10 @@ struct DanmakuPanel: View {
         Button(action: action) {
             Text(label)
                 .font(Theme.Typo.sub(selected ? .semibold : .regular))
-                .foregroundColor(selected ? Theme.onPrimary : Theme.text1)
+                .foregroundColor(selected ? Dm.onPrimary : Dm.text1)
                 .frame(minHeight: 44)
                 .padding(.horizontal, 16)
-                .background(selected ? Theme.accent : Theme.surface2)
+                .background(selected ? Dm.accent : Dm.surface2)
                 .cornerRadius(22)
         }
         .buttonStyle(.pressable)
