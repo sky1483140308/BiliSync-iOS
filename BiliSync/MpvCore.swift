@@ -48,8 +48,12 @@ final class MpvCore: NSObject {
     /// 必须在 MPV_EVENT_FILE_LOADED 后用 audio-add 命令挂载（与安卓 MpvView 对齐）。
     private var pendingAudio: String?
     private var audioAdded = false
-    /// 最近一次 mpv 失败原因（init/loadfile/end_file 错误码），供 player_i.log 诊断
+    /// 最近一次 mpv 失败原因（init/loadfile/end_file/解码器错误），供 player_i.log 诊断
     private(set) var lastError: String = ""
+    /// VideoToolbox 初始化失败且连续 no frame：PlayerEngine 用它立即切软件解码，不能等缓冲超时。
+    private(set) var hardwareDecodeFailed = false
+    private var noFrameErrorCount = 0
+    private var lastNoFrameAt = Date.distantPast
 
     private(set) var lastPos: Double = 0
     private(set) var lastDur: Double = 0
@@ -124,6 +128,9 @@ final class MpvCore: NSObject {
         mpvEnded = false
         mpvFailed = false
         lastError = ""
+        hardwareDecodeFailed = false
+        noFrameErrorCount = 0
+        lastNoFrameAt = .distantPast
         pendingAudio = (audioUrl?.isEmpty == false) ? audioUrl : nil
         audioAdded = false
         layerView = view
@@ -156,12 +163,11 @@ final class MpvCore: NSObject {
         _ = mpv_set_option(handle, "wid", MPV_FORMAT_INT64, &wid)
         _ = mpv_set_option_string(handle, "vo", "avfoundation")
         _ = mpv_set_option_string(handle, "ao", "audiounit")
-        // vo=avfoundation 是围绕 VideoToolbox 硬解（zero-copy CVPixelBuffer）设计的：
-        // 软解每帧都要 upload_software_frame 上传，iPadOS 15 上更慢也更易在帧格式上失败。
-        // 「软解优先」是 VLC 时代为规避 VLC VideoToolbox seek 不可靠而强置的迁移默认值，
-        // 对 mpv 并不适用：mpv 内核一律用 auto-safe（优先 videotoolbox、失败自动回落软解），
-        // 避免软解路径本身不稳定；softOnly 参数保留以对齐 AV/VLC 触点。
-        _ = mpv_set_option_string(handle, "hwdec", "auto-safe")
+        // 当前 iOS 27.2.1 现场已实锤部分设备的 VideoToolbox H.264 初始化失败：
+        // "Failed setup for format videotoolbox_vld" + "no frame!"。softOnly 必须真正生效，
+        // 否则 mpv 会一直停在 idle/buffering，主界面看起来像卡死。
+        // 默认仍保留 auto-safe；检测到连续 no-frame 后由 PlayerEngine 立即重启为 hwdec=no。
+        _ = mpv_set_option_string(handle, "hwdec", softOnly ? "no" : "auto-safe")
         _ = mpv_set_option_string(handle, "hwdec-codecs", "all")
         _ = mpv_set_option_string(handle, "hr-seek", "yes")
         _ = mpv_set_option_string(handle, "sub-auto", "fuzzy")
@@ -295,7 +301,26 @@ final class MpvCore: NSObject {
 
     private func processEvent(id: mpv_event_id, propName: String, propFlag: Int32,
                               isEof: Bool, endError: Int, logLine: String) {
-        if !logLine.isEmpty { mpvLog("mpv " + logLine) }
+        if !logLine.isEmpty {
+            mpvLog("mpv " + logLine)
+            let low = logLine.lowercased()
+            let isVideoToolboxFailure = low.contains("failed setup for format videotoolbox_vld")
+            let isNoFrame = low.contains("h264: no frame") || low.contains("no frame!")
+            if isVideoToolboxFailure || isNoFrame {
+                let now = Date()
+                if now.timeIntervalSince(lastNoFrameAt) > 5.0 { noFrameErrorCount = 0 }
+                noFrameErrorCount += 1
+                lastNoFrameAt = now
+                // 一次 warning 不立即切换；连续两次说明当前硬解路径确实没有产出帧。
+                if noFrameErrorCount >= 2 {
+                    hardwareDecodeFailed = true
+                    mpvFailed = true
+                    lastError = "VideoToolbox H.264 no frame"
+                    // 这里不能再读 mpv_get_property：硬解卡住时该同步读本身可能把主线程一起拖死。
+                    onEvent?(.error, lastPos, lastDur)
+                }
+            }
+        }
         switch id {
         case MPV_EVENT_FILE_LOADED:
             mpvEnded = false

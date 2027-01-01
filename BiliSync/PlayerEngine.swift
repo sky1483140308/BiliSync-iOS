@@ -90,6 +90,7 @@ final class PlayerEngine: NSObject {
     /// 重建续播时用这个兜底——否则「网络错误 → 内核重建 → 从 0 起播」＝播放中归零
     private var lastGoodPos: Double = 0
     private var rebuildCount = 0
+    private var softwareFallbackTriggered = false
     private var lastRebuildAt = Date.distantPast
     private var ignoreStaleUntil = Date.distantPast
     /// 换源/加载重试耗尽时回调（上层弹 toast）
@@ -298,6 +299,7 @@ final class PlayerEngine: NSObject {
         lastPlayMediaKey = mkey
         lastPlayAt = now
         lastSpec = spec
+        softwareFallbackTriggered = false
         // 新的播放/换源请求：重置加载超时预算并确保周期看门狗在跑
         rebuildCount = 0
         loadingSince = nil
@@ -350,6 +352,11 @@ final class PlayerEngine: NSObject {
             lastAdvanceAt = now
             return
         }
+        // VideoToolbox 连续 no-frame 是确定性解码失败，不再按普通 buffering 等 120 秒。
+        if loadedEngine == .mpv, mpv.hardwareDecodeFailed, !spec.softOnly {
+            fallbackToSoftwareDecode()
+            return
+        }
         let st = coreStateKind
         if st == .playing {
             loadingSince = nil
@@ -388,6 +395,23 @@ final class PlayerEngine: NSObject {
         }
         // 其余非播放态（error / stopped / idle / 非预期 paused）＝起播失败或中途被中断
         recoverRebuild(reason: st == .error ? "播放错误" : "加载失败", pos: pendingSeek ?? max(position, 0))
+    }
+
+    /// 硬解初始化失败时立即切到软件解码。保留最后稳定位置，不走普通缓冲超时。
+    private func fallbackToSoftwareDecode() {
+        guard loadedEngine == .mpv, !softwareFallbackTriggered,
+              var spec = lastSpec, !spec.softOnly, !suspended else { return }
+        softwareFallbackTriggered = true
+        let from = max(position, lastGoodPos)
+        spec.softOnly = true
+        spec.paused = false
+        spec.startSec = from > 0.5 ? from : spec.startSec
+        lastSpec = spec
+        lastPlayAt = Date.distantPast
+        rebuildCount = 0
+        loadingSince = nil
+        diag("VideoToolbox no-frame -> software decode hwdec=no from=\(spec.startSec)", force: true)
+        rebuildWithEngine(spec: spec, retry: 0)
     }
 
     /// 重建全新实例续播（保留当前位置）；连续重建仍失败才回调提示，不再无限黑屏重试
@@ -681,6 +705,9 @@ final class PlayerEngine: NSObject {
             }
         case .error:
             diag("mpv error event pos=\(pos) err=\(mpv.lastError)", force: true)
+            if loadedEngine == .mpv, mpv.hardwareDecodeFailed, !(lastSpec?.softOnly ?? false) {
+                fallbackToSoftwareDecode()
+            }
         }
     }
     private var mpvEndedReported = false
