@@ -70,6 +70,8 @@ enum DanmakuManifest {
            let cached = parse(text), healthy(cached), ver(cached) >= version {
             lock.lock(); current = cached; lock.unlock()
         }
+        // 首次启动把默认清单地址回填到设置（设置页直接显示，不再留空）
+        if remoteUrl.isEmpty, let first = defaultUrls.first { remoteUrl = first }
         DispatchQueue.global(qos: .utility).async { _ = refresh() }
     }
 
@@ -85,7 +87,7 @@ enum DanmakuManifest {
         var urls: [String] = []
         let custom = remoteUrl
         if !custom.isEmpty { urls.append(custom) }
-        urls.append(contentsOf: defaultUrls)
+        for u in defaultUrls where !urls.contains(u) { urls.append(u) }
         for url in urls {
             let r = Net.request(url, timeout: 6)
             guard r.ok, let d = parse(r.body), healthy(d), ver(d) > version else { continue }
