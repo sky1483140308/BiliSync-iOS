@@ -428,7 +428,7 @@ struct DanmakuPanel: View {
                 var sc = 0
                 if h.title.caseInsensitiveCompare(query) == .orderedSame { sc += 100 }
                 else if h.title.localizedCaseInsensitiveContains(query) { sc += 60 }
-                else sc += Int(DanmakuMatch.similarity(h.title, query) * 50)
+                else { sc += Int(DanmakuMatch.similarity(h.title, query) * 50) }
                 if ["custom", "bili_season", "iqiyi", "tencent", "renren"].contains(h.kind) { sc += 20 }
                 if DanmakuManifest.isClipOrUgc(h.title) { sc -= 80 }
                 if ugc { sc -= 10 }
