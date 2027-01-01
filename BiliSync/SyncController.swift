@@ -1376,7 +1376,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         //   旧实现直接 return 忽略 → 本机继续播并上报 paused=false，把服务端房间态顶回播放中，
         //   暂停方再发 paused=true……全房 paused 每 0.5s 乒乓（安卓日志实锤：二桥 paused@400.57 ↔ 三更 playing@406）。
         //   所以暂停/复播标志跟随任意非自己回显的来源；位置纠偏 / doSeek 仍只认房主，防止成员互拽进度。
-        if setBy != state.roomOwner {
+        // 必须有明确成员来源（nil 占位状态保持忽略，不触发跟随）
+        if let sb = setBy, sb != state.roomOwner {
             let t = max(0, position + (paused ? 0 : messageAge))
             let now = Date()
             let localPos = reportPosition()
@@ -1393,8 +1394,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     state.paused = true
                     globalPaused = true
                     localPauseAck = true
-                    state.toast("\(setBy ?? "成员") 暂停了播放")
-                    SyncplayClient.sdiag("member \(setBy ?? "?") paused -> follow")
+                    state.toast("\(sb) 暂停了播放")
+                    SyncplayClient.sdiag("member \(sb) paused -> follow")
                 }
                 return
             }
@@ -1409,12 +1410,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     stableUntil = now.addingTimeInterval(0.8)
                 }
                 state.toast("继续播放")
-                SyncplayClient.sdiag("member \(setBy ?? "?") resumed -> follow")
+                SyncplayClient.sdiag("member \(sb) resumed -> follow")
             }
             globalPaused = false
             localPauseAck = false
             return
         }
+        // 无 setBy 的占位状态保持忽略（下方 recordOwnerState 只应由房主来源进入）
+        guard setBy == state.roomOwner else { return }
 
         // 房主进度 = 唯一事实来源
         recordOwnerState(position, paused: paused, messageAge: messageAge)
