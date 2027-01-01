@@ -169,9 +169,9 @@ final class MpvCore: NSObject {
             DispatchQueue.main.async { self.onEvent?(.error, self.lastPos, self.lastDur) }
             return
         }
-        var a0 = strdup("loadfile")
-        var a1 = strdup(url.absoluteString)
-        var args: [UnsafePointer<CChar>?] = [a0, a1, nil]
+        let a0 = strdup("loadfile")
+        let a1 = strdup(url.absoluteString)
+        var args: [UnsafePointer<CChar>?] = [UnsafePointer(a0), UnsafePointer(a1), nil]
         let loadRc = mpv_command(handle, &args)
         free(a0); free(a1)
         mpvLog("mpv loadfile rc=\(loadRc)")
