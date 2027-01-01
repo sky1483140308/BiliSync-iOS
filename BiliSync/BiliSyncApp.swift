@@ -11,6 +11,7 @@ struct BiliSyncApp: App {
     init() {
         // P1：配置音频会话 + 系统媒体中心，让锁屏/控制中心/系统空间识别「正在播放视频」
         MediaCenter.shared.setup()
+        DanmakuManifest.loadInitial()
         Self.registerBundledCJKFont()
     }
 

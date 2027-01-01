@@ -1,4 +1,5 @@
 import SwiftUI
+import Foundation
 
 /**
  * 弹幕浮层（单浮层栈，对齐 Android IosFloatPanel 四页）：
@@ -27,10 +28,11 @@ struct DanmakuPanel: View {
     private enum Page { case entry, display, search, episodes }
     @State private var page: Page = .entry
     @State private var sources = DanmakuMatch.enabledSources()
-    @State private var selectedSource: DanmakuMatch.Source? = nil
     @State private var keyword = ""
-    @State private var hits: [DanmakuMatch.SearchHit] = []
+    @State private var hits: [(DanmakuMatch.SearchHit, DanmakuMatch.Source)] = []
+    @State private var filterSourceId: String? = nil // nil = 融合搜索全部
     @State private var hit: DanmakuMatch.SearchHit? = nil
+    @State private var activeSource: DanmakuMatch.Source? = nil
     @State private var episodes: [DanmakuMatch.EpisodeHit] = []
     @State private var busy = false
     @State private var hint = ""
@@ -74,7 +76,7 @@ struct DanmakuPanel: View {
                       y: sideMode ? box.minY + panelH / 2 + 8 : size.height - panelH / 2 - 10)
         }
         .transition(.opacity)
-        .onAppear { sources = DanmakuMatch.enabledSources() }
+        .onAppear { sources = DanmakuMatch.enabledSources(); DanmakuManifest.loadInitial() }
     }
 
     // MARK: - 顶部：标题 + 返回/关闭（44pt 点击区）
@@ -174,10 +176,17 @@ struct DanmakuPanel: View {
                     Divider().background(Theme.surface3).padding(.leading, 16)
                     navRow("搜索弹幕", sub: danmaku.matchLabel.isEmpty ? "按片名搜索 / 自动匹配" : "换作品或换集") {
                         sources = DanmakuMatch.enabledSources()
-                        if selectedSource == nil { selectedSource = sources.first }
+                        filterSourceId = nil
                         page = .search
                         if keyword.isEmpty, let res = state.result {
-                            keyword = DanmakuMatch.cleanKeyword(res.title)
+                            if res.isQuark {
+                                // 夸克网盘：搜索弹幕默认填文件名（去扩展名，保留集号/原始标题）
+                                let last = res.title.components(separatedBy: CharacterSet(charactersIn: "/\\")).last ?? res.title
+                                let stem = (last as NSString).deletingPathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
+                                keyword = stem.isEmpty ? last : stem
+                            } else {
+                                keyword = DanmakuMatch.cleanKeyword(res.title)
+                            }
                         }
                         if !keyword.isEmpty { runSearch() }
                     }
@@ -280,12 +289,17 @@ struct DanmakuPanel: View {
 
     private var searchPage: some View {
         VStack(spacing: 0) {
-            // 源标签 pills（横向滚动，单行）
+            // 源筛选 pills：「全部（融合）」+ 各启用源，默认融合搜全部
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
+                    chip("全部", selected: filterSourceId == nil) {
+                        filterSourceId = nil
+                        clearResults()
+                        if !keyword.isEmpty { runSearch() }
+                    }
                     ForEach(sources, id: \.id) { src in
-                        chip(src.name, selected: selectedSource?.id == src.id) {
-                            selectedSource = src
+                        chip(src.name, selected: filterSourceId == src.id) {
+                            filterSourceId = src.id
                             clearResults()
                             if !keyword.isEmpty { runSearch() }
                         }
@@ -299,7 +313,7 @@ struct DanmakuPanel: View {
                 HStack(spacing: 6) {
                     Text("搜").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text3)
                         .frame(width: 20)
-                    TextField("输入片名", text: $keyword)
+                    TextField("输入片名融合搜索", text: $keyword)
                         .font(Theme.Typo.sub()).foregroundColor(Theme.text1)
                         .submitLabel(.search)
                         .onSubmit { runSearch() }
@@ -332,13 +346,24 @@ struct DanmakuPanel: View {
                             .frame(maxWidth: .infinity).padding(.vertical, 36)
                             .multilineTextAlignment(.center)
                     } else {
-                        ForEach(hits, id: \.animeId) { h in
-                            navRow(h.title, sub: h.subtitle) { loadEpisodes(h) }
+                        ForEach(Array(hits.enumerated()), id: \.offset) { _, pair in
+                            let h = pair.0
+                            let tag = sourceTag(h)
+                            let sub = h.subtitle.isEmpty || h.subtitle.contains(tag) ? tag : "\(tag) · \(h.subtitle)"
+                            navRow(h.title, sub: sub) { loadEpisodes(h, source: pair.1) }
                             Divider().background(Theme.surface3).padding(.leading, 16)
                         }
                     }
                 }
             }
+        }
+    }
+
+    private func sourceTag(_ h: DanmakuMatch.SearchHit) -> String {
+        switch h.sourceId {
+        case "misaka", "dandanplay": return "御坂弹幕服务"
+        case "bili": return "BiliBili"
+        default: return h.sourceName
         }
     }
 
@@ -363,7 +388,7 @@ struct DanmakuPanel: View {
                     ForEach(episodes, id: \.episodeId) { ep in
                         let isCurrent = danmaku.matchLabel.hasSuffix("· \(ep.title)")
                         navRow(ep.title, sub: isCurrent ? "当前弹幕" : "点按装载弹幕") {
-                            if let s = selectedSource, let h = hit {
+                            if let s = activeSource, let h = hit {
                                 sync.applyManualDanmaku(source: s, hit: h, ep: ep)
                                 onClose()
                             }
@@ -385,30 +410,51 @@ struct DanmakuPanel: View {
     }
 
     private func runSearch() {
-        guard let src = selectedSource else { return }
         let kw = keyword.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !kw.isEmpty else { clearResults(); return }
+        let query = DanmakuMatch.cleanKeyword(kw).isEmpty ? kw : DanmakuMatch.cleanKeyword(kw)
+        let active = filterSourceId.flatMap { id in sources.first { $0.id == id } }.map { [$0] } ?? sources
         clearResults()
         busy = true
-        hint = "正在从\(src.name)搜索…"
+        hint = "正在融合搜索…"
         DispatchQueue.global(qos: .utility).async {
-            let found = DanmakuMatch.search(src, keyword: kw)
+            // 并行搜全部启用源，每源独立容错，不因单源失败拖垮整体
+            let results = active.map { src -> (DanmakuMatch.Source, [DanmakuMatch.SearchHit]) in
+                let found = DanmakuMatch.search(src, keyword: query)
+                return (src, found)
+            }
+            let ugc = DanmakuManifest.isClipOrUgc(query)
+            func score(_ h: DanmakuMatch.SearchHit) -> Int {
+                var sc = 0
+                if h.title.caseInsensitiveCompare(query) == .orderedSame { sc += 100 }
+                else if h.title.localizedCaseInsensitiveContains(query) { sc += 60 }
+                else sc += Int(DanmakuMatch.similarity(h.title, query) * 50)
+                if ["custom", "bili_season", "iqiyi", "tencent", "renren"].contains(h.kind) { sc += 20 }
+                if DanmakuManifest.isClipOrUgc(h.title) { sc -= 80 }
+                if ugc { sc -= 10 }
+                return sc
+            }
+            var seen = Set<String>()
+            let merged = results.flatMap { pair in pair.1.map { ($0, pair.0) } }
+                .filter { seen.insert("\($0.0.sourceId)|\($0.0.animeId)|\($0.0.title)").inserted }
+                .sorted { score($0.0) > score($1.0) }
+                .prefix(30)
             DispatchQueue.main.async {
                 busy = false
-                hits = found
-                hint = found.isEmpty ? "\(src.name)未找到「\(kw)」，可切换其它源" : "\(src.name) · 找到 \(found.count) 部作品"
+                hits = Array(merged)
+                hint = merged.isEmpty ? "未找到「\(kw)」，可换源或调整关键词" : "融合搜索 · 找到 \(merged.count) 部作品"
             }
         }
     }
 
-    private func loadEpisodes(_ h: DanmakuMatch.SearchHit) {
-        guard let src = selectedSource else { return }
+    private func loadEpisodes(_ h: DanmakuMatch.SearchHit, source: DanmakuMatch.Source) {
+        activeSource = source
         hit = h
         episodes = []
         busy = true
         page = .episodes
         DispatchQueue.global(qos: .utility).async {
-            let eps = DanmakuMatch.episodes(src, hit: h)
+            let eps = DanmakuMatch.episodes(source, hit: h)
             DispatchQueue.main.async {
                 busy = false
                 episodes = eps

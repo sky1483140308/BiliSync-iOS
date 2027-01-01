@@ -523,6 +523,16 @@ final class SyncplayClient {
                         // Syncplay 会把 Chat 广播回发送者自身：自己的直链无需再接收应用，
                         // 否则每发一次链接都会触发一轮 onRemoteDirectLink→apply（apply 风暴/回退进度）
                         if u == self.username { continue }
+                        // 自愈认主：服务器不回放历史聊天，后加入的成员（如 iOS 成员加入 PC 房主房间）
+                        // 收不到 SYNCOWNER 广播；协议上只有房主会发直链（SYNCLINK），
+                        // roomOwner 为空时以直链发送者认主，与安卓端一致。
+                        if self.roomOwner.isEmpty && !u.isEmpty {
+                            self.roomOwner = u
+                            DispatchQueue.main.async { [weak self] in
+                                guard let self = self, self.running.value else { return }
+                                self.callbacks?.onRoomOwner(u)
+                            }
+                        }
                         handleLinkChunk(String(m.dropFirst(SyncplayClient.linkPrefix.count)))
                     } else if m.hasPrefix(SyncplayClient.ownerPrefix) {
                         // 房主声明：仅接受房间内其他成员的声明（自己的忽略），记录房主昵称；

@@ -60,7 +60,6 @@ enum DanmakuMatch {
 
     private static let biliUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
     private static let chromeUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36"
-    private static let rrSalt = "cf65GPholnICgyw1xbrpA79XVkizOdMq"
 
     /// 内置兜底源（第一级 B站+自建均无结果时才用）
     static let builtinSources = [
@@ -453,7 +452,7 @@ enum DanmakuMatch {
     // MARK: - 爱奇艺
 
     private static func searchIqiyi(_ keyword: String) -> [SearchHit] {
-        guard let root = parseJSON(rawText("https://search.video.iqiyi.com/o?if=html5&key=\(enc(keyword))&pageNum=1&pageSize=10",
+        guard let root = parseJSON(rawText(DanmakuManifest.iqiyiSearchUrl(keyword),
                                            headers: ["User-Agent": chromeUA])),
               let docs = (root["data"] as? [String: Any])?["docinfos"] as? [[String: Any]] else { return [] }
         var out: [SearchHit] = []
@@ -461,14 +460,21 @@ enum DanmakuMatch {
             guard let doc = el["albumDocInfo"] as? [String: Any] else { continue }
             let id = str(doc, "albumId"), title = str(doc, "albumTitle")
             if id.isEmpty || title.isEmpty { continue }
+            // 只留剧集/影视正片专辑（清单可配 docType/source_type/channel 白名单 + UGC 标题过滤）
+            if str(doc, "videoDocType") != DanmakuManifest.iqiyiValidDocType ||
+               str(doc, "source_type") == DanmakuManifest.iqiyiUgcSourceType { continue }
+            let channel = str(doc, "channel").split(separator: ",").first.map(String.init)?.trimmingCharacters(in: .whitespaces) ?? ""
+            if !DanmakuManifest.iqiyiValidChannels.contains(channel) { continue }
+            if (Int(str(doc, "itemTotalNumber")) ?? 0) < 1 { continue }
+            if DanmakuManifest.isClipOrUgc(title) { continue }
             out.append(SearchHit(sourceId: "iqiyi", sourceName: "爱奇艺", animeId: id,
-                                 title: title, subtitle: "爱奇艺 · 影视", kind: "iqiyi"))
+                                 title: title, subtitle: "爱奇艺 · \(channel)", kind: "iqiyi"))
         }
         return out
     }
 
     private static func episodesIqiyi(_ hit: SearchHit) -> [EpisodeHit] {
-        guard let root = parseJSON(rawText("https://pcw-api.iqiyi.com/albums/album/avlistinfo?aid=\(enc(hit.animeId))&page=1&size=100",
+        guard let root = parseJSON(rawText(DanmakuManifest.iqiyiEpisodesUrl(hit.animeId),
                                            headers: ["User-Agent": chromeUA])),
               let eps = (root["data"] as? [String: Any])?["epsodelist"] as? [[String: Any]] else { return [] }
         var out: [EpisodeHit] = []
@@ -488,8 +494,8 @@ enum DanmakuMatch {
         let headers = ["User-Agent": chromeUA, "Referer": "https://www.iqiyi.com/"]
         var out: [BiliDanmaku.Item] = []
         // 每个 _300_{page}.z 约 5 分钟，最多拉 45 片（约 3.75 小时），空片即停
-        for page in 1...45 {
-            guard let bytes = rawBytes("https://cmts.iqiyi.com/bullet/\(a)/\(b)/\(tvid)_300_\(page).z", headers: headers) else { break }
+        for page in 1...DanmakuManifest.iqiyiMaxPages {
+            guard let bytes = rawBytes(DanmakuManifest.iqiyiCommentsUrl(a, b, tvid, page), headers: headers) else { break }
             let xml = inflate(bytes)
             if !xml.contains("<bulletInfo>") { break }
             out.append(contentsOf: parseIqiyiXml(xml))
@@ -533,8 +539,8 @@ enum DanmakuMatch {
     }
 
     private static func searchTencent(_ keyword: String) -> [SearchHit] {
-        let body = "{\"version\":\"25071701\",\"clientType\":1,\"filterValue\":\"\",\"uuid\":\"0379274D-05A0-4EB6-A89C-878C9A460426\",\"query\":\"\(jsonEscape(keyword))\",\"retry\":0,\"pagenum\":0,\"isPrefetch\":true,\"pagesize\":30,\"queryFrom\":0,\"searchDatakey\":\"\",\"transInfo\":\"\",\"isneedQc\":true,\"preQid\":\"\",\"adClientInfo\":\"\",\"extraInfo\":{\"multi_terminal_pc\":\"1\",\"themeType\":\"1\",\"sugRelatedIds\":\"{}\",\"appVersion\":\"\"}}"
-        guard let root = postJSON("https://pbaccess.video.qq.com/trpc.videosearch.mobile_search.MultiTerminalSearch/MbSearch?vplatform=2",
+        let body = "{\"version\":\"\(DanmakuManifest.tencentSearchVersion)\",\"clientType\":1,\"filterValue\":\"\",\"uuid\":\"0379274D-05A0-4EB6-A89C-878C9A460426\",\"query\":\"\(jsonEscape(keyword))\",\"retry\":0,\"pagenum\":0,\"isPrefetch\":true,\"pagesize\":30,\"queryFrom\":0,\"searchDatakey\":\"\",\"transInfo\":\"\",\"isneedQc\":true,\"preQid\":\"\",\"adClientInfo\":\"\",\"extraInfo\":{\"multi_terminal_pc\":\"1\",\"themeType\":\"1\",\"sugRelatedIds\":\"{}\",\"appVersion\":\"\"}}"
+        guard let root = postJSON(DanmakuManifest.tencentSearchUrl,
                                   body: body, headers: tencentHeaders()),
               let data = root["data"] as? [String: Any] else { return [] }
         var items = (data["normalList"] as? [String: Any])?["itemList"] as? [[String: Any]]
@@ -552,9 +558,10 @@ enum DanmakuMatch {
             if cid.isEmpty || title.isEmpty { continue }
             // 只收腾讯自有版权（playSites 含 qq 或 episodeSites 非空）
             let sites = vi["playSites"] as? [[String: Any]] ?? []
-            let hasQq = sites.contains { str($0, "enName") == "qq" }
+            let hasQq = sites.contains { str($0, "enName") == DanmakuManifest.tencentValidPlaySite }
             let eps = vi["episodeSites"] as? [[String: Any]] ?? []
             if !hasQq && eps.isEmpty { continue }
+            if DanmakuManifest.isClipOrUgc(title) { continue }
             let typeName = str(vi, "typeName").isEmpty ? "腾讯视频" : str(vi, "typeName")
             let year = str(vi, "year")
             var sub = "腾讯视频 · \(typeName)"
@@ -567,7 +574,7 @@ enum DanmakuMatch {
 
     private static func episodesTencent(_ hit: SearchHit) -> [EpisodeHit] {
         let body = "{\"has_cache\":1,\"pageParams\":{\"cid\":\"\(jsonEscape(hit.animeId))\",\"lid\":\"0\",\"vid\":\"\",\"req_from\":\"web_mobile\",\"page_type\":\"detail_operation\",\"page_id\":\"vsite_episode_list\",\"id_type\":\"1\",\"page_size\":\"100\",\"page_context\":\"\"}}"
-        guard let root = postJSON("https://pbaccess.video.qq.com/trpc.universal_backend_service.page_server_rpc.PageServer/GetPageData?video_appid=3000010&vversion_name=8.2.96&vversion_platform=2",
+        guard let root = postJSON(DanmakuManifest.tencentEpisodesUrl,
                                   body: body, headers: tencentHeaders()),
               let mld = (root["data"] as? [String: Any])?["module_list_datas"] as? [[String: Any]],
               let first = mld.first,
@@ -591,7 +598,7 @@ enum DanmakuMatch {
 
     private static func commentsTencent(_ vid: String) -> [BiliDanmaku.Item] {
         let h = tencentHeaders()
-        guard let base = parseJSON(rawText("https://dm.video.qq.com/barrage/base/\(vid)", headers: h)),
+        guard let base = parseJSON(rawText("\(DanmakuManifest.tencentCommentBase)/base/\(vid)", headers: h)),
               let idx = base["segment_index"] as? [String: Any] else { return [] }
         var names: [String] = []
         for (_, v) in idx {
@@ -610,7 +617,7 @@ enum DanmakuMatch {
             group.enter()
             queue.async {
                 defer { group.leave() }
-                guard let root = parseJSON(rawText("https://dm.video.qq.com/barrage/segment/\(vid)/\(seg)", headers: h)),
+                guard let root = parseJSON(rawText("\(DanmakuManifest.tencentCommentBase)/segment/\(vid)/\(seg)", headers: h)),
                       let list = root["barrage_list"] as? [[String: Any]] else { return }
                 var items: [BiliDanmaku.Item] = []
                 for o in list {
@@ -638,7 +645,7 @@ enum DanmakuMatch {
 
     private static func rrHeaders(_ path: String, _ params: [String: String], _ ts: Int64) -> [String: String] {
         let kv = params.keys.sorted().map { "\($0)\(params[$0] ?? "")" }.joined()
-        let sign = md5("\(path)t\(ts)\(kv)\(rrSalt)")
+        let sign = md5("\(path)t\(ts)\(kv)\(DanmakuManifest.renrenSalt)")
         return [
             "User-Agent": "okhttp/3.12.13",
             "clientVersion": "1.2.2",
@@ -664,7 +671,7 @@ enum DanmakuMatch {
         let params = ["searchWord": keyword, "num": "30", "searchNext": "", "well": "match"]
         let ts = Int64(Date().timeIntervalSince1970 * 1000)
         let path = "/qwtv/search"
-        guard let root = parseJSON(rawText("https://api.gorafie.com\(path)?\(rrQuery(params))",
+        guard let root = parseJSON(rawText("\(DanmakuManifest.renrenApiBase)\(path)?\(rrQuery(params))",
                                            headers: rrHeaders(path, params, ts))),
               let arr = root["data"] as? [[String: Any]] else { return [] }
         var out: [SearchHit] = []
@@ -672,6 +679,7 @@ enum DanmakuMatch {
             let id = str(o, "id"), title = str(o, "title")
             if id.isEmpty || title.isEmpty { continue }
             let classify = str(o, "classify").isEmpty ? "人人" : str(o, "classify")
+            if !DanmakuManifest.renrenValidClassify.contains(classify) || DanmakuManifest.isClipOrUgc(title) { continue }
             let year = str(o, "year")
             var sub = "人人 · \(classify)"
             if !year.isEmpty { sub += " · \(year)" }
@@ -686,7 +694,7 @@ enum DanmakuMatch {
                       "clarity": "HD", "caption": "0", "hevcOpen": "1"]
         let ts = Int64(Date().timeIntervalSince1970 * 1000)
         let path = "/qwtv/drama/details"
-        guard let root = parseJSON(rawText("https://api.gorafie.com\(path)?\(rrQuery(params))",
+        guard let root = parseJSON(rawText("\(DanmakuManifest.renrenApiBase)\(path)?\(rrQuery(params))",
                                            headers: rrHeaders(path, params, ts))),
               let eps = (root["data"] as? [String: Any])?["episodeList"] as? [[String: Any]] else { return [] }
         var out: [EpisodeHit] = []
@@ -706,8 +714,8 @@ enum DanmakuMatch {
         let path = "/v1/produce/danmu/EPISODE/\(sid)"
         var h = rrHeaders(path, [:], ts)
         // 弹幕正文 sign 只含 path + t + salt，不含参数
-        h["sign"] = md5("\(path)t\(ts)\(rrSalt)")
-        guard let arr = parseArr(rawText("https://static-dm.qwdjapp.com\(path)", headers: h)) else { return [] }
+        h["sign"] = md5("\(path)t\(ts)\(DanmakuManifest.renrenSalt)")
+        guard let arr = parseArr(rawText("\(DanmakuManifest.renrenDmBase)\(path)", headers: h)) else { return [] }
         var out: [BiliDanmaku.Item] = []
         for o in arr {
             let text = str(o, "d"), p = str(o, "p")

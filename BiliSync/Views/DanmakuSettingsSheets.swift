@@ -16,6 +16,8 @@ struct DanmakuSourcesSheet: View {
     /// 单一浮层栈：点进「添加/编辑」时在本浮层内替换内容，绝不叠加第二个 sheet
     @State private var editing: LocalStore.DanmakuSource? = nil
     @State private var showingEdit = false
+    @State private var manifestUrl = DanmakuManifest.remoteUrl
+    @State private var manifestStatus = ""
 
     var body: some View {
         NavigationView {
@@ -48,6 +50,38 @@ struct DanmakuSourcesSheet: View {
                                 Divider().background(Theme.surface3).padding(.leading, 16)
                             }
                             dmNavRow("＋ 添加弹幕源") { editing = nil; showingEdit = true }
+                        }
+                        .background(Theme.surface).cornerRadius(16)
+
+                        // 弹幕源清单热更新（对齐 Danmaku Anywhere：接口改版只改清单，无需重装）
+                        VStack(spacing: 0) {
+                            dmNavRow("清单热更新", action: {
+                                DanmakuManifest.remoteUrl = manifestUrl
+                                manifestStatus = "正在检查…"
+                                DispatchQueue.global(qos: .utility).async {
+                                    let ok = DanmakuManifest.refresh()
+                                    DispatchQueue.main.async {
+                                        manifestStatus = ok
+                                            ? "已更新到 v\(DanmakuManifest.version)"
+                                            : "当前 v\(DanmakuManifest.version)（网络不可达则用内置基线）"
+                                    }
+                                }
+                            })
+                            Divider().background(Theme.surface3).padding(.leading, 16)
+                            VStack(alignment: .leading, spacing: 6) {
+                                HStack(spacing: 6) {
+                                    Text("清单地址").font(Theme.Typo.caption()).foregroundColor(Theme.text2)
+                                    TextField("https://gitee.com/.../raw/main/danmaku-manifest.json", text: $manifestUrl)
+                                        .font(Theme.Typo.caption()).foregroundColor(Theme.text1)
+                                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                                        .onChange(of: manifestUrl) { DanmakuManifest.remoteUrl = $0 }
+                                }
+                                Text("当前 v\(DanmakuManifest.version)\(DanmakuManifest.updated.isEmpty ? " · 内置基线" : " · \(DanmakuManifest.updated)")\(manifestStatus.isEmpty ? "" : " · \(manifestStatus)")")
+                                    .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                                Text("填 Gitee 公开仓库 danmaku-manifest.json 的 raw 链接；留空用内置基线，拉取失败静默回退，不影响播放。")
+                                    .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                            }
+                            .padding(.horizontal, 16).padding(.vertical, 12)
                         }
                         .background(Theme.surface).cornerRadius(16)
 

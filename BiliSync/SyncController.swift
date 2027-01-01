@@ -32,6 +32,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var autoNextToken = 0
     /// 纠偏倍速微调当前生效倍率（0 = 用户倍速，未在追赶）
     private var appliedChaseRate: Float = 0
+    // ===== 缓冲/seek 稳定期 + 追赶熔断（参考 SyncWe：连续 3 次追赶不稳定暂停追赶 45 秒） =====
+    private var stableUntil: Date = Date.distantPast
+    private var chaseFailCount = 0
+    private var chaseMutedUntil: Date = Date.distantPast
+    private var lastCatchUpJumpAt: Date = Date.distantPast
+    private var wasBuffering = false
 
     /// 对「房间占位暂停」回播态的节流时刻（F2）
     /// 新成员预览暂停中请求房主启播的节流时刻（SYNCREQPLAY|）
@@ -1416,6 +1422,9 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             PlayerEngine.shared.seekWhenReady(target)
             state.posSec = target
             lastCorrectAt = now
+            stableUntil = now.addingTimeInterval(0.8)   // seek 稳定期：刚跳完不急着再次纠偏
+            chaseFailCount = 0
+            chaseMutedUntil = Date.distantPast
             if paused != globalPaused {
                 PlayerEngine.shared.setPaused(paused)
                 state.paused = paused
@@ -1445,9 +1454,24 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         }
         // 本机缓冲/起播中：不做位置纠偏与倍速追赶（seek 会打断缓冲造成恶性循环）；
         // 暂停/复播命令已在上方穿透
-        if PlayerEngine.shared.isBuffering { return }
+        let bufferingNow = PlayerEngine.shared.isBuffering
+        if wasBuffering && !bufferingNow {
+            stableUntil = now.addingTimeInterval(1.2)   // 缓冲结束 → 1.2s 稳定期
+        }
+        wasBuffering = bufferingNow
+        if bufferingNow { return }
         // 用户刚按过播放键：0.6s 内不纠偏，避免点播放瞬间被拉扯
         if now.timeIntervalSince(lastLocalActionAt) < 0.6 { return }
+        // 追赶熔断中：暂停/复播已跟随，忽略进度纠偏
+        if now < chaseMutedUntil {
+            if abs(target - localPos) > 0.5 { state.posSec = target }
+            return
+        }
+        // 缓冲结束/seek 后的稳定期：忽略进度纠偏
+        if now < stableUntil {
+            if abs(target - localPos) > 0.5 { state.posSec = target }
+            return
+        }
 
         // 位置纠偏（SyncWe 式两级）：小偏差用倍速微调（不打断播放），大偏差才整跳。
         // 向后整跳带 +4s 落点补偿：iDroid 上 seek+缓冲要 10s+，期间房主继续前进，
@@ -1459,6 +1483,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             PlayerEngine.shared.seekWhenReady(target)
             state.posSec = target
             lastCorrectAt = now
+            noteCatchUpJump(now: now)
             SyncplayClient.sdiag("follow owner jump-back pos=\(String(format: "%.1f", target)) local=\(String(format: "%.1f", localPos))")
         } else if diff <= -8.0 {
             restoreChaseSpeed()
@@ -1466,6 +1491,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             PlayerEngine.shared.seekWhenReady(landAt)
             state.posSec = landAt
             lastCorrectAt = now
+            noteCatchUpJump(now: now)
             SyncplayClient.sdiag("follow owner jump-ahead pos=\(String(format: "%.1f", landAt)) local=\(String(format: "%.1f", localPos))")
         } else if diff <= -tol {
             setChaseRate(1.06)
@@ -1473,9 +1499,26 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             setChaseRate(0.95)
         } else {
             restoreChaseSpeed()
+            if abs(diff) < 0.5 { chaseFailCount = 0 }
             if abs(target - localPos) <= 0.3 {
                 state.posSec = target
             }
+        }
+    }
+
+    /// 每次整跳后给 3s 稳定期；连续 3 次仍未稳定 → 熔断 45 秒（暂停/复播不受影响）。
+    private func noteCatchUpJump(now: Date) {
+        // 只统计「连续」追赶：两次整跳间隔超过 10s 说明已稳定过，重新计数
+        if now.timeIntervalSince(lastCatchUpJumpAt) > 10 { chaseFailCount = 0 }
+        lastCatchUpJumpAt = now
+        stableUntil = now.addingTimeInterval(3.0)
+        chaseFailCount += 1
+        if chaseFailCount >= 3 {
+            chaseFailCount = 0
+            chaseMutedUntil = now.addingTimeInterval(45)
+            restoreChaseSpeed()
+            SyncplayClient.sdiag("catch-up muted 45s after 3 unstable jumps")
+            state.toast("连续 3 次追赶不稳定，暂停自动追赶 45 秒")
         }
     }
 
@@ -2064,6 +2107,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             state.posSec = target
             PlayerEngine.shared.seekWhenReady(target)
             lastCorrectAt = Date()
+            // 手动同步立即解除追赶熔断/稳定期，强制对齐房主
+            chaseFailCount = 0
+            chaseMutedUntil = Date.distantPast
+            lastCatchUpJumpAt = Date.distantPast
+            stableUntil = Date().addingTimeInterval(0.8)
             state.toast("已同步到房主进度（\(Int(target))s）")
             SyncplayClient.sdiag("member manual-align to owner pos=\(String(format: "%.1f", target))")
         } else {
