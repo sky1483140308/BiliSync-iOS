@@ -25,6 +25,10 @@ final class MpvCore: NSObject {
 
     private var handle: OpaquePointer?
     private var running = false
+    /// 保护 handle / eventThread / teardown 的串行化，避免 load 与 deinit 并发销毁
+    private let lifeLock = NSLock()
+    /// eventLoop 退出信号：teardown 先 mpv_terminate 唤醒 wait_event，等该信号后再 mpv_destroy
+    private var doneSem: DispatchSemaphore?
     private var displayLayer: AVSampleBufferDisplayLayer?
     private weak var layerView: UIView?
 
@@ -122,7 +126,13 @@ final class MpvCore: NSObject {
         _ = mpv_set_option(handle, "wid", MPV_FORMAT_INT64, &wid)
         _ = mpv_set_option_string(handle, "vo", "avfoundation")
         _ = mpv_set_option_string(handle, "ao", "audiounit")
-        _ = mpv_set_option_string(handle, "hwdec", softOnly ? "no" : "videotoolbox")
+        // vo=avfoundation 是围绕 VideoToolbox 硬解（zero-copy CVPixelBuffer）设计的：
+        // 软解每帧都要 upload_software_frame 上传，iPadOS 15 上更慢也更易在帧格式上失败。
+        // 「软解优先」是 VLC 时代为规避 VLC VideoToolbox seek 不可靠而强置的迁移默认值，
+        // 对 mpv 并不适用：mpv 内核一律用 auto-safe（优先 videotoolbox、失败自动回落软解），
+        // 避免软解路径本身不稳定；softOnly 参数保留以对齐 AV/VLC 触点。
+        _ = mpv_set_option_string(handle, "hwdec", "auto-safe")
+        _ = mpv_set_option_string(handle, "hwdec-codecs", "all")
         _ = mpv_set_option_string(handle, "hr-seek", "yes")
         _ = mpv_set_option_string(handle, "sub-auto", "fuzzy")
         _ = mpv_set_option_string(handle, "slang", "zh-CN,zh,chi,Chinese")
@@ -180,8 +190,10 @@ final class MpvCore: NSObject {
             DispatchQueue.main.async { self.onEvent?(.error, self.lastPos, self.lastDur) }
             return
         }
+        let sem = DispatchSemaphore(value: 0)
+        doneSem = sem
         running = true
-        let th = Thread { [weak self] in self?.runEventLoop(handle) }
+        let th = Thread { [weak self] in self?.runEventLoop(handle, done: sem) }
         th.name = "MpvCore.events"
         th.stackSize = 512 * 1024
         eventThread = th
@@ -195,12 +207,16 @@ final class MpvCore: NSObject {
          .replacingOccurrences(of: ",", with: "\\,")
     }
 
-    private func runEventLoop(_ h: OpaquePointer) {
+    private func runEventLoop(_ h: OpaquePointer, done: DispatchSemaphore) {
+        // 结束时发信号：teardown 会先 mpv_terminate 唤醒 wait_event，等本线程彻底退出后
+        // 才 mpv_destroy(h)，杜绝「事件线程还在 mpv_wait_event(h) 时 h 已被释放」的 use-after-free 崩溃
+        defer { done.signal() }
         while running {
             guard let ev = mpv_wait_event(h, 0.2) else { continue }
             let e = ev.pointee
             let id = e.event_id
             if id == MPV_EVENT_NONE { continue }
+            if id == MPV_EVENT_SHUTDOWN { break }
             var propName = ""
             var propFlag: Int32 = 0
             var isEof = false
@@ -356,14 +372,30 @@ final class MpvCore: NSObject {
     }
 
     func teardown() {
+        lifeLock.lock()
         running = false
         let h = handle
+        let sem = doneSem
         handle = nil
-        if let h = h { mpv_terminate_destroy(h) }
+        doneSem = nil
+        lifeLock.unlock()
+
+        if let h = h {
+            if let sem = sem {
+                // mpv_terminate 只发退出信号、不释放内存；等事件线程从 wait_event 返回 SHUTDOWN
+                // 并 signal 后再销毁，避免后台线程仍持有悬垂 h 而崩溃（iPad 闪退根因）
+                mpv_terminate(h)
+                _ = sem.wait(timeout: .now() + 2.0)
+                mpv_destroy(h)
+            } else {
+                // 尚未启动事件线程（mpv_initialize / loadfile 失败直接返回）
+                mpv_terminate_destroy(h)
+            }
+        }
+        eventThread = nil
         displayLayer?.removeFromSuperlayer()
         displayLayer = nil
         layerView = nil
-        eventThread = nil
         lastPos = 0
         lastDur = 0
         anchorPos = 0

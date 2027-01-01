@@ -669,6 +669,24 @@ final class PlayerEngine: NSObject {
         guard !suspended, let spec = lastSpec else { return }
         let maxRetry = spec.isQuark ? 4 : 3
         if rebuildCount >= maxRetry {
+            // mpv 在本机（如 iPadOS 15.6）因 vo/解码兼容连续起播失败：自动降级 AVPlayer 兜底，
+            // 避免用户卡在「mpv 报错 → 重建 → 崩溃 → 进不去房间」的循环（顶栏仍可手动切回 mpv）
+            if loadedEngine == .mpv {
+                diag("mpv 连续 \(rebuildCount) 次失败 → 自动降级 AVPlayer", force: true)
+                stopMonitor()
+                rebuildCount = 0
+                PlayerEngine.setEngineKind(.avplayer)
+                var next = spec
+                next.paused = false
+                next.startSec = pos > 0.5 ? pos : (lastGoodPos > 0.5 ? lastGoodPos : 0)
+                lastPlayAt = Date.distantPast
+                play(url: next.url, audioUrl: next.audioUrl, startSec: next.startSec,
+                     paused: false, speed: next.speed, cookie: next.cookie,
+                     referrer: next.referrer, userAgent: next.userAgent,
+                     softOnly: next.softOnly, isQuark: next.isQuark)
+                onLoadTimeout?("mpv 暂不可用，已自动切到 AV 内核（顶栏可切回）")
+                return
+            }
             diag("monitor give up after \(rebuildCount) rebuilds (\(reason))", force: true)
             stopMonitor()
             onLoadTimeout?(spec.isQuark ? "夸克片源加载超时，请重试" : "视频加载超时，请重试")

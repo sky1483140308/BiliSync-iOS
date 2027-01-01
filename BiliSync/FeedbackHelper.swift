@@ -27,7 +27,7 @@ enum FeedbackHelper {
 
         let doc = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
         var lines: [String] = []
-        for name in ["sync_i.log", "player_i.log", "vlc_i.log", "proxy_i.log"] {
+        for name in ["sync_i.log", "player_i.log", "mpv_i.log", "vlc_i.log", "proxy_i.log"] {
             if let url = doc?.appendingPathComponent(name),
                let text = try? String(contentsOf: url, encoding: .utf8) {
                 for l in text.split(separator: "\n").suffix(25) {
