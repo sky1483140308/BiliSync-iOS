@@ -570,4 +570,34 @@ enum QuarkParser {
         return msg.contains("登录") || l.contains("login") || l.contains("guest") ||
             l.contains("token") || msg.contains("401") || msg.contains("未授权") || msg.contains("失效")
     }
+
+    /// 纯季/部目录：S01 / Season 02 / 第3季 / 第二部 —— 对搜片名没有帮助
+    private static let seasonDirRx = try? NSRegularExpression(
+        pattern: "^(?:(?:s|season)\\.?\\s*\\d{1,2}(?:\\s*(?:e|ep|episode)\\s*\\d{1,2})?|第\\s*[0-9一二三四五六七八九十]+\\s*[季部辑])$",
+        options: .caseInsensitive)
+
+    /// 片名上下文：Emby/Jellyfin 命名常是「片名 / S01 / S01E03 - 2160p.mkv」，文件名里没有片名。
+    /// 从 startFid（视频文件 fid）沿父目录往上走最多 5 层，第一层是文件本身跳过，
+    /// 跳过季目录和「4K」类无意义目录，取第一个含 ≥2 连续汉字或 ≥2 字母的目录名当片名。对齐 PC QuarkShowContextAsync。
+    static func showContext(_ cookie: String, startFid: String) -> String {
+        let ck = cleanCookie(cookie)
+        if ck.isEmpty { return "" }
+        var fid = startFid
+        let nameRx = try? NSRegularExpression(pattern: "[\\u4e00-\\u9fff]{2}|[A-Za-z]{2}")
+        for depth in 0..<5 {
+            if fid.isEmpty || fid == "0" { break }
+            let url = "\(base)/info?pr=ucpro&fr=pc&fid=\(fid)"
+            let r = Net.request(url, headers: baseHeaders(ck))
+            guard let json = try? JSONSerialization.jsonObject(with: r.data) as? [String: Any],
+                  let d = json["data"] as? [String: Any] else { break }
+            let name = (d["file_name"] as? String ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            fid = d["pdir_fid"] as? String ?? ""
+            if depth == 0 { continue } // 第一层是视频文件本身
+            if name.isEmpty { continue }
+            if let rx = seasonDirRx, rx.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) != nil { continue }
+            if let rx = nameRx, rx.firstMatch(in: name, range: NSRange(name.startIndex..., in: name)) == nil { continue }
+            return name.trimmingCharacters(in: CharacterSet(charactersIn: "._ -"))
+        }
+        return ""
+    }
 }

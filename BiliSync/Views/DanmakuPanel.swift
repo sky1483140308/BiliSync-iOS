@@ -178,17 +178,27 @@ struct DanmakuPanel: View {
                         sources = DanmakuMatch.enabledSources()
                         filterSourceId = nil
                         page = .search
+                        var quarkHint: BiliResult? = nil
                         if keyword.isEmpty, let res = state.result {
-                            if res.isQuark {
-                                // 夸克网盘：搜索弹幕默认填文件名（去扩展名，保留集号/原始标题）
-                                let last = res.title.components(separatedBy: CharacterSet(charactersIn: "/\\")).last ?? res.title
-                                let stem = (last as NSString).deletingPathExtension.trimmingCharacters(in: .whitespacesAndNewlines)
-                                keyword = stem.isEmpty ? last : stem
-                            } else {
-                                keyword = DanmakuMatch.cleanKeyword(res.title)
-                            }
+                            let cleaned = DanmakuMatch.cleanKeyword(res.title)
+                            keyword = cleaned.isEmpty ? DanmakuMatch.cleanKeyword(res.pages.first?.part ?? "") : cleaned
+                            if res.isQuark, !res.sourceFid.isEmpty { quarkHint = res }
                         }
                         if !keyword.isEmpty { runSearch() }
+                        // Emby 命名里片名常在上层目录、文件名只有 S01E101：后台沿目录链取真片名回填并重搜
+                        if let res = quarkHint {
+                            let ck = res.httpCookie.isEmpty ? LocalStore.shared.quarkCookie : res.httpCookie
+                            let fid = res.sourceFid
+                            let initial = keyword
+                            DispatchQueue.global(qos: .utility).async {
+                                let ctx = DanmakuMatch.cleanKeyword(QuarkParser.showContext(ck, startFid: fid))
+                                DispatchQueue.main.async {
+                                    guard ctx.count >= 2, self.keyword == initial, ctx != initial else { return }
+                                    self.keyword = ctx
+                                    self.runSearch()
+                                }
+                            }
+                        }
                     }
                     Divider().background(Theme.surface3).padding(.leading, 16)
                     navRow("显示设置", sub: "覆盖区域 / 字体 / 底部避让") { page = .display }
