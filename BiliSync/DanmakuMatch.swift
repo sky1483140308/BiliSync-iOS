@@ -961,25 +961,35 @@ enum DanmakuMatch {
     // MARK: - 工具
 
     private static let noiseTokens = [
-        "1080p", "720p", "2160p", "4k", "WEB-DL", "WEBRip", "BluRay", "BDRip", "H.264", "H.265",
-        "x264", "x265", "HEVC", "AVC", "AAC", "FLAC", "DTS", "10bit", "8bit", "HDR", "DV",
-        "CHS", "CHT", "GB", "BIG5", "国配", "中字", "双语", "无水印", "高清", "超清", "全集"
+        "2160p", "1440p", "1080p", "720p", "480p", "360p", "4k", "2k", "8k",
+        "60fps", "50fps", "30fps", "24fps", "fps",
+        "WEB-DL", "WEBRip", "BluRay", "BDRip", "BDRemux", "REMUX", "HDTV", "H.264", "H.265", "H264", "H265",
+        "x264", "x265", "HEVC", "AVC", "AAC", "FLAC", "DTS-HD.MA.5.1", "DTS-HD", "DTS", "TrueHD", "Atmos",
+        "10bit", "8bit", "HDR10+", "HDR10", "HDR", "DV", "Dolby", "杜比视界", "杜比", "臻彩",
+        "CHS", "CHT", "GB", "BIG5", "国配", "国语", "粤语", "国粤", "中字", "简繁", "双语",
+        "无水印", "无修", "未删减", "高清", "超清", "全高清", "全集", "全季", "完结", "独播", "会员"
     ]
 
-    /// 清洗文件名，提取用于搜索的片名（不含扩展名、分辨率、字幕组、集号）
+    /// 清洗文件名，提取用于搜索的纯文字片名（不含扩展名、分辨率、年份、时长、帧率、画质、字幕组、集号）
     static func cleanKeyword(_ raw: String) -> String {
         var s = (raw as NSString).lastPathComponent
         s = s.replacingOccurrences(of: "\\.[A-Za-z0-9]{2,4}$", with: "", options: .regularExpression)
         s = s.replacingOccurrences(of: "\\[[^\\]]*\\]", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "【[^】]*】|\\([^)]{0,40}\\)", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?i)(?<!\\d)\\d{1,2}:\\d{2}(?::\\d{2})?(?!\\d)", with: " ", options: .regularExpression)
         s = s.replacingOccurrences(of: "(?i)[Ss]\\d{1,2}[Ee]\\d{1,3}", with: " ", options: .regularExpression)
         s = s.replacingOccurrences(of: "第\\s*\\d+\\s*[集话回期]", with: " ", options: .regularExpression)
         s = s.replacingOccurrences(of: "(?i)\\bEP?\\s*\\d{1,3}\\b", with: " ", options: .regularExpression)
-        s = s.replacingOccurrences(of: "(?i)[._\\-\\s]\\d{1,3}[._\\-\\s]*(?=\\.[A-Za-z0-9]{2,4}|$)", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?i)(?<![A-Za-z0-9])(?:19|20)\\d{2}(?![A-Za-z0-9])", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?i)\\b\\d{3,4}[pP]\\d{0,2}\\b|\\b[248][kK]\\d{0,2}\\b", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "(?i)\\b\\d{2,3}fps\\b", with: " ", options: .regularExpression)
         for t in noiseTokens {
             s = s.replacingOccurrences(of: "(?i)(?<![A-Za-z0-9])\(NSRegularExpression.escapedPattern(for: t))(?![A-Za-z0-9])",
                                        with: " ", options: .regularExpression)
         }
-        return s.replacingOccurrences(of: "[._]+", with: " ", options: .regularExpression)
+        // 末尾集号 .01（须在噪声词后，避免误伤 5.1 音轨）
+        s = s.replacingOccurrences(of: "(?i)[._\\-\\s]\\d{1,3}[._\\-\\s]*(?=\\.[A-Za-z0-9]{2,4}|$)", with: " ", options: .regularExpression)
+        return s.replacingOccurrences(of: "[._\\-+]+", with: " ", options: .regularExpression)
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
     }
