@@ -867,9 +867,11 @@ enum DanmakuMatch {
     // MARK: - 自动匹配 + 两级择优
 
     /// 自动匹配当前夸克片源的弹幕（两级择优）
-    static func autoMatch(title: String, pagePart: String, pageIndex: Int, durationSec: Int) -> AutoResult? {
+    static func autoMatch(title: String, pagePart: String, pageIndex: Int, durationSec: Int, keywordOverride: String? = nil) -> AutoResult? {
         let keyTitle = title.isEmpty ? pagePart : title
-        let keyword = cleanKeyword(keyTitle.count >= 2 ? keyTitle : pagePart)
+        // keywordOverride：夸克片源沿目录链找到的真片名（与手动搜索页一致），避免 res.title 是
+        // 「夸克视频」/季目录/带噪声文件名导致自动匹配搜不到作品；缓存 key 仍用原 title，不打架
+        let keyword = cleanKeyword(keywordOverride ?? (keyTitle.count >= 2 ? keyTitle : pagePart))
         if keyword.count < 2 { return nil }
         let epNo = extractEpisodeNo(pagePart) ?? extractEpisodeNo(keyTitle) ?? pageIndex
         let seasonNo = {
@@ -948,7 +950,7 @@ enum DanmakuMatch {
         }
         guard let bestHit = hits.max(by: { score($0) < score($1) }) else { return nil }
         let sim = similarity(keyword, bestHit.title)
-        if sim < 0.32 { return nil }
+        if sim < 0.26 { return nil }
         let eps = episodes(src, hit: bestHit)
         if eps.isEmpty { return nil }
         // 集号对齐：优先按提取到的集号，其次按 index，最后回退第一集（仅单集时）

@@ -1861,8 +1861,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     /// 应用到播放器（VLC）
     func apply(_ res: BiliResult, autoPlay: Bool, startPos: Double = 0, previewPause: Bool = false) {
         cancelAutoNext()
-        // AVPlayer 内核：B 站 DASH 是视频/音频分离双流，AVPlayer 无法合流（VLC 用 input-slave）。
-        // 改请求 mp4 合流（durl）直链（画质上限约 1080P）；解析失败维持原样交给 VLC 兜底。
+        // AVPlayer 内核：B 站 DASH 是视频/音频分离双流，AVPlayer 无法合流（mpv 用 audio-file、VLC 用 input-slave）。
+        // 改请求 mp4 合流（durl）直链（画质上限约 1080P）；解析失败维持原样交给内核兜底。
         var res = res
         if PlayerEngine.shared.engineKind == .avplayer, res.isDash, res.audioUrl != nil,
            let muxed = try? BiliParser.parseMuxed(res.bvid, res.cid, res.title, res.pages,
@@ -2032,8 +2032,17 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         let pageIndex = res.currentP
         let durationSec = res.durationSec
         DispatchQueue.global(qos: .utility).async { [weak self] in
+            // 夸克片源：与手动搜索页一致，沿父目录链找真片名当搜索词，避免 res.title 是
+            // 「夸克视频」/季目录/带噪声文件名时搜不出作品（缓存 key 仍用原 title）
+            var keywordOverride: String? = nil
+            if res.isQuark && !res.sourceFid.isEmpty {
+                let ck = res.httpCookie.isEmpty ? LocalStore.shared.quarkCookie : res.httpCookie
+                let ctx = DanmakuMatch.cleanKeyword(QuarkParser.showContext(ck, startFid: res.sourceFid))
+                if ctx.count >= 2 { keywordOverride = ctx }
+            }
             guard let r = DanmakuMatch.autoMatch(title: title, pagePart: pagePart,
-                                                 pageIndex: pageIndex, durationSec: durationSec) else {
+                                                 pageIndex: pageIndex, durationSec: durationSec,
+                                                 keywordOverride: keywordOverride) else {
                 DispatchQueue.main.async {
                     if self?.state.result?.fileIdentity == identity {
                         DanmakuStore.shared.matchLabel = "未匹配到弹幕"

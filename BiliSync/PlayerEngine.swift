@@ -73,19 +73,21 @@ final class PlayerEngine: NSObject {
     /// 播放器应处于的倍速：暂停中收到倍速同步时先记录，恢复播放时应用（VLC 对 paused player 设置 rate>0 会直接开播）
     private(set) var currentRate: Float = 1.0
 
-    // MARK: 双内核（AVPlayer 原生 / VLC 兜底），顶栏可切换，选择持久化
-    enum EngineKind: String { case vlc, avplayer }
+    // MARK: 三内核（mpv 默认 / AVPlayer / VLC 兜底），顶栏可切换，选择持久化
+    // mpv 与 PC/安卓同构，直连带 Cookie、不依赖 LocalMediaProxy，根治夸克 TS 直链归零
+    enum EngineKind: String { case mpv, avplayer, vlc }
     /// 当前偏好（切换在下次 play/switchEngine 生效）
     var engineKind: EngineKind {
-        // 默认 AVPlayer 原生内核（实测起播 1.7s、缓冲 99%+ 平滑）；VLC 留作顶栏一键兜底
-        EngineKind(rawValue: UserDefaults.standard.string(forKey: "player_engine") ?? "") ?? .avplayer
+        // 默认 mpv 内核（三端统一）；AVPlayer / VLC 留作顶栏一键兜底
+        EngineKind(rawValue: UserDefaults.standard.string(forKey: "player_engine") ?? "") ?? .mpv
     }
     static func setEngineKind(_ k: EngineKind) {
         UserDefaults.standard.set(k.rawValue, forKey: "player_engine")
     }
     /// 实际加载当前片源所用的引擎（运行时 getter 以此为准）
-    private(set) var loadedEngine: EngineKind = .vlc
+    private(set) var loadedEngine: EngineKind = .mpv
     private(set) lazy var av = AVPlayerCore()
+    private(set) lazy var mpv = MpvCore()
     /// AV 事件标记：ended/error 由事件置位，tickMonitor 用 coreStateKind 读取
     private var avEndedFlag = false
     private var avFailedFlag = false
@@ -115,33 +117,53 @@ final class PlayerEngine: NSObject {
     var pauseIntended: Bool { intendedPaused }
     /// 是否处于 opening/buffering（等价于安卓 pausedForCache/loading）
     var isBuffering: Bool {
-        loadedEngine == .avplayer ? av.isBufferingNow
-            : (player.state == .opening || player.state == .buffering)
+        switch loadedEngine {
+        case .mpv: return mpv.isBufferingNow
+        case .avplayer: return av.isBufferingNow
+        case .vlc: return player.state == .opening || player.state == .buffering
+        }
     }
     /// 是否处于起播/播放中（用于同步层幂等判断，不含 stopped/paused）
     var isActive: Bool {
-        loadedEngine == .avplayer ? (av.playingNow || av.isBufferingNow)
-            : (player.state == .opening || player.state == .buffering || player.state == .playing)
+        switch loadedEngine {
+        case .mpv: return mpv.playingNow || mpv.isBufferingNow
+        case .avplayer: return av.playingNow || av.isBufferingNow
+        case .vlc: return player.state == .opening || player.state == .buffering || player.state == .playing
+        }
     }
-    private var corePlaying: Bool { loadedEngine == .avplayer ? av.playingNow : player.isPlaying }
+    private var corePlaying: Bool {
+        switch loadedEngine {
+        case .mpv: return mpv.playingNow
+        case .avplayer: return av.playingNow
+        case .vlc: return player.isPlaying
+        }
+    }
     private enum CoreState { case playing, buffering, paused, ended, error, idle }
     private var coreStateKind: CoreState {
-        if loadedEngine == .avplayer {
+        switch loadedEngine {
+        case .mpv:
+            if mpv.endedNow { return .ended }
+            if mpv.failedNow { return .error }
+            if mpv.playingNow { return .playing }
+            if mpv.isBufferingNow { return .buffering }
+            return intendedPaused ? .paused : .buffering
+        case .avplayer:
             if avEndedFlag { return .ended }
             if avFailedFlag { return .error }
             if av.playingNow { return .playing }
             if av.isBufferingNow { return .buffering }
             // 加载窗内未预期 paused 按 buffering 处理（交给监控超时自愈，避免误判起播失败）
             return intendedPaused ? .paused : .buffering
-        }
-        switch player.state {
-        case .playing: return .playing
-        case .opening, .buffering: return .buffering
-        case .paused: return .paused
-        case .ended: return .ended
-        case .error: return .error
-        case .stopped: return .idle
-        @unknown default: return .idle
+        case .vlc:
+            switch player.state {
+            case .playing: return .playing
+            case .opening, .buffering: return .buffering
+            case .paused: return .paused
+            case .ended: return .ended
+            case .error: return .error
+            case .stopped: return .idle
+            @unknown default: return .idle
+            }
         }
     }
 
@@ -282,7 +304,11 @@ final class PlayerEngine: NSObject {
     func attach(_ view: UIView) {
         // 绝不修改 view.frame：SwiftUI AutoLayout 负责尺寸
         guard view.bounds.width >= 1 && view.bounds.height >= 1 else { return }
-        // AVPlayer 内核：渲染层挂到同一 surface 视图（AVPlayerLayer 自管尺寸，无 VLC 代次概念）
+        // mpv / AVPlayer 内核：渲染层挂到同一 surface 视图（自管尺寸，无 VLC 代次概念）
+        if loadedEngine == .mpv {
+            mpv.attach(view)
+            return
+        }
         if loadedEngine == .avplayer {
             av.attach(view)
             return
@@ -308,10 +334,13 @@ final class PlayerEngine: NSObject {
         suspended = true
         seekTargetPos = nil
         pendingSeek = nil
-        if loadedEngine == .avplayer {
-            av.pause()
-        } else if player.state == .playing || player.state == .opening || player.state == .buffering {
-            player.pause()
+        switch loadedEngine {
+        case .mpv: mpv.pause()
+        case .avplayer: av.pause()
+        case .vlc:
+            if player.state == .playing || player.state == .opening || player.state == .buffering {
+                player.pause()
+            }
         }
         AppState.shared.paused = true
         MediaCenter.shared.clear()
@@ -345,12 +374,12 @@ final class PlayerEngine: NSObject {
         lastAdvancePos = -1
         startMonitor()
 
-        // 双内核：偏好为 AVPlayer，或当前片源已是 AV（含用户刚把偏好切回 VLC）→ 走对应引擎整载。
-        // AV 路径无实例复用（AVPlayer 重建开销低，避开 VLC 实例复用的坑）；VLC→VLC 走原有复播/重建。
-        if engineKind == .avplayer || loadedEngine == .avplayer {
-            let useAV = engineKind == .avplayer
+        // mpv / AVPlayer 路径无实例复用（重建开销低，避开 VLC 实例复用的坑）；VLC→VLC 才走复播/重建。
+        // 偏好为 mpv/AVPlayer，或当前片源已是 mpv/AVPlayer（含用户刚把偏好切回 VLC）→ 整载对应引擎。
+        if engineKind != .vlc || loadedEngine != .vlc {
+            let use = engineKind
             loadedMediaKey = mkey
-            loadedEngine = useAV ? .avplayer : .vlc
+            loadedEngine = use
             // lastGoodPos 属于上一部片源（或本次起点），必须随换源清零（同 VLC 路径的防跨片源泄漏）
             lastGoodPos = startSec > 0.5 ? startSec : 0
             suspended = false
@@ -358,10 +387,10 @@ final class PlayerEngine: NSObject {
             hasStarted = false
             avEndedFlag = false
             avFailedFlag = false
-            if useAV {
-                avStart(spec: spec)
-            } else {
-                startFresh(spec: spec, retry: 0)
+            switch use {
+            case .mpv: mpvStart(spec: spec)
+            case .avplayer: avStart(spec: spec)
+            case .vlc: startFresh(spec: spec, retry: 0)
             }
             return
         }
@@ -422,7 +451,8 @@ final class PlayerEngine: NSObject {
     /// 全新实例起播：旧实例退役（后台 stop + 延迟释放，不在主线程析构），新实例配新 drawable
     private func startFresh(spec: PlaySpec, retry: Int) {
         watchdog?.cancel(); watchdog = nil
-        // 退役 AV 实例：切回 VLC / VLC 重建时移除 AVPlayerLayer 并停止旧 AVPlayer，防双层同播
+        // 退役 mpv / AV 实例：切回 VLC / VLC 重建时移除旧渲染层并停止旧内核，防双层同播
+        mpv.teardown()
         av.teardown()
         playGeneration += 1
         let gen = playGeneration
@@ -709,10 +739,10 @@ final class PlayerEngine: NSObject {
         seekTargetPos = sec
         seekStartedAt = Date()
         armSeekTimeout()
-        if loadedEngine == .avplayer {
-            av.seek(to: sec)
-        } else {
-            player.time = VLCTime(int: Int32(sec * 1000))
+        switch loadedEngine {
+        case .mpv: mpv.seek(to: sec)
+        case .avplayer: av.seek(to: sec)
+        case .vlc: player.time = VLCTime(int: Int32(sec * 1000))
         }
         diag("seek \(sec) (state=\(coreStateKind))", force: true)
     }
@@ -743,28 +773,33 @@ final class PlayerEngine: NSObject {
         // 若直接 return， intent 不记录，等缓冲结束进入 playing 又会继续播（暂停丢失）。
         // 这里仅记录 intendedPaused 后返回， playing 时 handleStateChange 会据此暂停。
         intendedPaused = paused
-        if paused && !hasStarted && !player.isPlaying {
+        if paused && !hasStarted && !corePlaying {
             diag("remember pause while buffering (hasStarted=false)")
             return
         }
         if paused {
-            if loadedEngine == .avplayer {
-                av.pause()
-            } else if player.state != .paused {
-                player.pause()
+            switch loadedEngine {
+            case .mpv: mpv.pause()
+            case .avplayer: av.pause()
+            case .vlc:
+                if player.state != .paused { player.pause() }
             }
         } else {
             lastSpec?.paused = false
-            if player.state != .playing {
+            if !corePlaying {
                 // 恢复播放：重置加载/卡顿计时（暂停期间不计时），确保周期看门狗在跑
                 loadingSince = nil
                 lastAdvanceAt = Date()
                 lastAdvancePos = -1
                 startMonitor()
-                if loadedEngine == .avplayer {
+                switch loadedEngine {
+                case .mpv:
+                    mpv.play()
+                    mpv.setRate(currentRate)
+                case .avplayer:
                     av.play()
                     av.setRate(currentRate)
-                } else {
+                case .vlc:
                     player.play()
                     // 暂停期间收到的倍速同步（currentRate 已记录但未写入）在此生效
                     if player.rate != currentRate { player.rate = currentRate }
@@ -793,10 +828,11 @@ final class PlayerEngine: NSObject {
     /// 暂停态（房主已暂停）收到成员倍速同步时只记录，恢复播放时再应用。
     func setSpeed(_ speed: Float) {
         currentRate = speed
-        if loadedEngine == .avplayer {
-            av.setRate(speed)
-        } else if !intendedPaused {
-            player.rate = speed
+        switch loadedEngine {
+        case .mpv: mpv.setRate(speed)
+        case .avplayer: av.setRate(speed)
+        case .vlc:
+            if !intendedPaused { player.rate = speed }
         }
     }
 
@@ -808,8 +844,13 @@ final class PlayerEngine: NSObject {
         return u.takeUnretainedValue()
     }
 
-    /// 切换 VLC 内嵌字幕轨；nil 关闭所有内嵌字幕（避免与本地叠加字幕重复）
+    /// 切换内嵌字幕轨；nil 关闭所有内嵌字幕（避免与本地叠加字幕重复）
     func setEmbeddedSubtitle(_ index: Int?) {
+        if loadedEngine == .mpv {
+            mpv.setEmbeddedSubtitle(index)
+            diag("set embedded subtitle (mpv) sid=\(index.map(String.init) ?? "no")", force: true)
+            return
+        }
         let setter = NSSelectorFromString("setCurrentVideoSubTitleIndex:")
         guard player.responds(to: setter) else { return }
         let target = index ?? -1
@@ -818,6 +859,19 @@ final class PlayerEngine: NSObject {
     }
 
     private func reportEmbeddedSubtitles() -> Bool {
+        if loadedEngine == .mpv {
+            let tracks = mpv.embeddedSubtitleTracks()
+            let list = tracks.map { EmbeddedSubtitle(id: $0.id, name: $0.name) }
+            SubtitleStore.shared.updateEmbedded(list)
+            let lan = SubtitleStore.shared.selectedLan
+            if lan.hasPrefix("emb:"), let idx = Int(lan.dropFirst(4)), list.contains(where: { $0.id == idx }) {
+                setEmbeddedSubtitle(idx)
+            } else {
+                setEmbeddedSubtitle(nil)
+            }
+            diag("embedded subtitle tracks (mpv)=\(list.map { "\($0.id):\($0.name)" }.joined(separator: ","))", force: true)
+            return !list.isEmpty
+        }
         var names: [String] = []
         var indexes: [Int] = []
         if let arr = readObjc("videoSubTitlesNames") as? NSArray {
@@ -848,13 +902,116 @@ final class PlayerEngine: NSObject {
     }
 
     var position: Double {
-        loadedEngine == .avplayer ? av.position : Double(player.time.intValue) / 1000.0
+        switch loadedEngine {
+        case .mpv: return mpv.position
+        case .avplayer: return av.position
+        case .vlc: return Double(player.time.intValue) / 1000.0
+        }
     }
     var duration: Double {
-        loadedEngine == .avplayer ? av.duration : Double(player.media?.length.intValue ?? 0) / 1000.0
+        switch loadedEngine {
+        case .mpv: return mpv.duration
+        case .avplayer: return av.duration
+        case .vlc: return Double(player.media?.length.intValue ?? 0) / 1000.0
+        }
     }
 
-    // MARK: - AVPlayer 内核（双引擎第二路）
+    // MARK: - mpv 内核（默认，三端统一）
+
+    /// mpv 起播：libmpv 原生带 http-header-fields 直连，不走 LocalMediaProxy 中继，
+    /// 从根上消除夸克 TS 直链经中继转发导致的归零；参数对齐 PC MpvPlayer.cs。
+    private func mpvStart(spec: PlaySpec, retry: Int = 0) {
+        playGeneration += 1
+        ignoreStaleUntil = Date().addingTimeInterval(1.5)
+        loadingSince = nil
+        lastAdvanceAt = Date()
+        lastAdvancePos = -1
+        startMonitor()
+        diag("mpv play url=\(spec.url.prefix(140)) start=\(spec.startSec) paused=\(spec.paused) rate=\(spec.speed) softOnly=\(spec.softOnly) isQuark=\(spec.isQuark) retry=\(retry)", force: true)
+        // 退役 VLC / AV 实例：绝不能与 mpv 同时活着（防双层同播）
+        watchdog?.cancel(); watchdog = nil
+        if let t = stateObs { NotificationCenter.default.removeObserver(t); stateObs = nil }
+        let oldVlc = player
+        if let cur = oldVlc.drawable as? UIView, cur === VlcDrawableHolder.shared.surface {
+            oldVlc.drawable = nil
+        }
+        av.teardown()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.05) { oldVlc.stop() }
+        guard let u = URL(string: spec.url) else { diag("mpv play BAD URL, abort", force: true); return }
+        let effReferrer = spec.referrer.isEmpty ? (spec.isQuark ? "" : Net.biliReferer) : spec.referrer
+        let effUA = spec.userAgent.isEmpty
+            ? (spec.isQuark ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/3.20.0 Chrome/112.0.0.0 Safari/537.36" : Net.biliUA)
+            : spec.userAgent
+        var headers: [String: String] = [:]
+        if !spec.cookie.isEmpty { headers["Cookie"] = spec.cookie }
+        if !effReferrer.isEmpty { headers["Referer"] = effReferrer }
+        if !effUA.isEmpty { headers["User-Agent"] = effUA }
+        mpv.onEvent = { [weak self] ev, pos, dur in
+            self?.handleMpvEvent(ev, pos: pos, dur: dur)
+        }
+        mpvEndedReported = false
+        mpv.load(url: u, headers: headers, audioUrl: spec.audioUrl,
+                 startSec: spec.startSec, paused: spec.paused, rate: spec.speed,
+                 softOnly: spec.softOnly, isQuark: spec.isQuark,
+                 into: VlcDrawableHolder.shared.surface)
+        if !spec.paused {
+            armMpvWatchdog(gen: playGeneration, retry: retry, spec: spec)
+        }
+    }
+
+    /// mpv 起播看门狗：9s 内既没 playing 也没 buffering → 带最后稳定位置重试一次
+    private func armMpvWatchdog(gen: Int, retry: Int, spec: PlaySpec) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 9.0) { [weak self] in
+            guard let self = self, self.playGeneration == gen, !self.suspended,
+                  self.loadedEngine == .mpv, let s = self.lastSpec else { return }
+            if self.intendedPaused { return }
+            if self.mpv.playingNow || self.mpv.isBufferingNow { return }
+            if retry < 1 {
+                let from = max(self.lastGoodPos, s.startSec)
+                self.diag("mpv watchdog stalled -> retry load from \(from)", force: true)
+                var next = s
+                next.startSec = from
+                next.paused = false
+                self.mpvStart(spec: next, retry: retry + 1)
+            } else {
+                self.diag("mpv watchdog give up after retry", force: true)
+                self.onLoadTimeout?(s.isQuark ? "夸克片源加载超时，请重试" : "视频加载超时，请重试")
+            }
+        }
+    }
+
+    /// mpv 状态事件：与 AV/VLC 路径对齐副作用（hasStarted / 位置推进 / MediaCenter / 暂停意图）
+    private func handleMpvEvent(_ ev: MpvCore.Ev, pos: Double, dur: Double) {
+        guard !suspended else { return }
+        switch ev {
+        case .playing:
+            hasStarted = true
+            if pos > 0.5 { lastGoodPos = pos }
+            if intendedPaused {
+                mpv.pause()
+            } else {
+                applyPendingSeekIfNeeded()
+                onStateChange?(true, pos, dur)
+                syncMediaCenter(playing: true)
+            }
+        case .paused:
+            onStateChange?(false, pos, dur)
+            syncMediaCenter(playing: false)
+        case .buffering:
+            if pos > 0.5 { lastGoodPos = max(lastGoodPos, pos) }
+        case .ended:
+            onStateChange?(false, dur, dur)
+            if !mpvEndedReported, Date() >= ignoreStaleUntil {
+                mpvEndedReported = true
+                onEnd?()
+            }
+        case .error:
+            diag("mpv error event pos=\(pos)", force: true)
+        }
+    }
+    private var mpvEndedReported = false
+
+    // MARK: - AVPlayer 内核（第二引擎，兜底）
 
     /// AVPlayer 起播：带头直链一律过本地中继（AVPlayer 不能带 Cookie/Referer/UA），
     /// B 站 DASH 双流已由同步层 apply 换成 mp4 合流直链。
@@ -866,10 +1023,11 @@ final class PlayerEngine: NSObject {
         lastAdvancePos = -1
         startMonitor()
         diag("av play url=\(spec.url.prefix(140)) start=\(spec.startSec) paused=\(spec.paused) rate=\(spec.speed) retry=\(retry)", force: true)
-        // 退役 VLC 实例：AV 与 VLC 绝不能同时活着——否则旧 VLC 仍挂在 surface 上继续播
+        // 退役 VLC / mpv 实例：AV 与其他内核绝不能同时活着——否则旧层仍挂在 surface 上继续播
         // （用户实测：切夸克后出现两个视频层，一层 AV 播夸克、一层 VLC 还在播之前的 B 站视频）
         watchdog?.cancel(); watchdog = nil
         if let t = stateObs { NotificationCenter.default.removeObserver(t); stateObs = nil }
+        mpv.teardown()
         let oldVlc = player
         if let cur = oldVlc.drawable as? UIView, cur === VlcDrawableHolder.shared.surface {
             oldVlc.drawable = nil
@@ -971,6 +1129,8 @@ final class PlayerEngine: NSObject {
         }
         spec.startSec = max(pos, 0)
         spec.paused = false
+        // 绕过 3s 同片源 dup 保护，否则刚起播就切内核会被忽略
+        lastPlayAt = Date.distantPast
         diag("engine switch -> \(kind.rawValue) at \(spec.startSec)", force: true)
         play(url: spec.url, audioUrl: spec.audioUrl, startSec: spec.startSec,
              paused: false, speed: spec.speed, cookie: spec.cookie,
@@ -979,13 +1139,13 @@ final class PlayerEngine: NSObject {
 
     /// 按当前实际加载的引擎重建续播（recoverRebuild / 复播看门狗共用）
     private func rebuildWithEngine(spec: PlaySpec, retry: Int) {
-        if loadedEngine == .avplayer {
-            avStart(spec: spec, retry: retry)
-        } else {
-            startFresh(spec: spec, retry: retry)
+        switch loadedEngine {
+        case .mpv: mpvStart(spec: spec, retry: retry)
+        case .avplayer: avStart(spec: spec, retry: retry)
+        case .vlc: startFresh(spec: spec, retry: retry)
         }
     }
-    var isPlaying: Bool { player.isPlaying }
+    var isPlaying: Bool { corePlaying }
 
     private func handleStateChange() {
         let state = player.state
