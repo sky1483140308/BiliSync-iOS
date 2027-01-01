@@ -7,6 +7,18 @@ extension Notification.Name {
     static let bilisyncFocusChatInput = Notification.Name("bilisyncFocusChatInput")
 }
 
+/// 播放器浮层/控制条专用固定深色板：直接覆盖在视频上，恒白字深底毛玻璃，
+/// 不跟随系统浅色主题（否则浅色系统下 Theme.text1 变深墨字，叠深色毛玻璃看不清）。
+private enum Film {
+    static let text1 = Color.white
+    static let text2 = Color(red: 0.76, green: 0.76, blue: 0.81)
+    static let text3 = Color(red: 0.63, green: 0.63, blue: 0.69)
+    static let accent = Color(red: 0.78, green: 0.80, blue: 0.88)
+    static let line = Color.white.opacity(0.10)
+    static let chip = Color.white.opacity(0.14)
+    static let rowOn = Color.white.opacity(0.16)
+}
+
 /**
  * 视频播放页（对齐 Android clean43 布局 + Material Symbols Rounded 纯白线性图标）
  * - 竖屏：上方 16:9 视频区（VLC 画面 + 弹幕 + 控件）+ 下方房间/聊天面板停靠
@@ -60,6 +72,14 @@ struct PlayerView: View {
             let landscape = geo.size.width > geo.size.height
             let pad = LayoutMetrics.isRegular(geo.size.width)
             let safeTop = max(geo.safeAreaInsets.top, systemStatusBarHeight())
+            // iPad 分栏态（未沉浸）：浮层/小窗统一锚定到左上视频区右缘，不覆盖右侧历史列；
+            // 沉浸态 / 横屏整屏 / 竖屏：anchor=nil 走整屏右侧悬浮。
+            let filmAnchor: CGRect? = {
+                guard pad && !padChatCollapsed else { return nil }
+                let availH = max(200, geo.size.height - safeTop)
+                let vw = min(geo.size.width * 0.62, max(180.0, availH * 0.60) * 16 / 9)
+                return CGRect(x: 0, y: safeTop, width: vw, height: vw * 9 / 16)
+            }()
             ZStack {
                 Theme.bg.ignoresSafeArea()
                 if pad {
@@ -75,9 +95,9 @@ struct PlayerView: View {
                     landscapeLayout(geo.size)
                         .ignoresSafeArea()
                 }
-                // 分 P 选择：顶部右侧按钮点开 → 右侧半透明悬浮框（上下滑动选集）
+                // 分 P 选择：右侧小窗（深色毛玻璃、不挡画面）
                 if showParts {
-                    partsPanel(size: geo.size, safeTop: safeTop)
+                    partsPanel(size: geo.size, safeTop: safeTop, anchor: filmAnchor)
                 }
                 // 4.1 房主离线等待横幅：成员端暂停播放后常驻顶部，房主回归自动消失并复播
                 if state.ownerOffline {
@@ -94,7 +114,7 @@ struct PlayerView: View {
                     .padding(.top, safeTop + 8)
                     .transition(.opacity)
                 }
-                // 更换视频 / 字幕：底部向上弹出（替代系统 sheet 在 iDroid 上从右侧滑出/卡顿的动画）
+                // 更换视频：右侧小窗（原底部大菜单太宽挡画面）
                 if showSwitch {
                     bottomMenuOverlay(
                         title: "更换视频",
@@ -103,24 +123,19 @@ struct PlayerView: View {
                             ("从夸克网盘选片 · 会员满速", { if guardOwnerSwitch() { showQuark = true } }),
                             ("粘贴 B 站链接换源", { if guardOwnerSwitch() { showSwitchInput = true } })
                         ],
-                        cancel: { withAnimation(Theme.Motion.ui) { showSwitch = false } }
+                        cancel: { withAnimation(Theme.Motion.ui) { showSwitch = false } },
+                        size: geo.size, safeTop: safeTop, anchor: filmAnchor
                     )
                 }
                 if showSubtitles {
-                    subtitlePanel(size: geo.size, safeTop: safeTop)
+                    subtitlePanel(size: geo.size, safeTop: safeTop, anchor: filmAnchor)
+                }
+                if showQuality {
+                    qualityPanel(size: geo.size, safeTop: safeTop, anchor: filmAnchor)
                 }
                 // 弹幕浮层：单浮层栈（入口/显示设置/搜索弹幕/选集），横屏+iPad 右侧悬浮、竖屏底部 sheet
                 if showDanmaku {
-                    // iPad 分栏态（未沉浸）：锚定到左上视频区右缘，不覆盖右侧历史列；
-                    // 沉浸态/横屏视频占满整屏，anchor=nil 走整屏右侧悬浮。
-                    let dmAnchor: CGRect? = {
-                        guard pad && !padChatCollapsed else { return nil }
-                        let availH = max(200, geo.size.height - safeTop)
-                        let vw = min(geo.size.width * 0.62, max(180.0, availH * 0.60) * 16 / 9)
-                        let vh = vw * 9 / 16
-                        return CGRect(x: 0, y: safeTop, width: vw, height: vh)
-                    }()
-                    DanmakuPanel(size: geo.size, safeTop: safeTop, anchor: dmAnchor) {
+                    DanmakuPanel(size: geo.size, safeTop: safeTop, anchor: filmAnchor) {
                         withAnimation(Theme.Motion.ui) { showDanmaku = false }
                     }
                 }
@@ -143,16 +158,6 @@ struct PlayerView: View {
         .sheet(isPresented: $showInvite) { RoomInviteSheet() }
         .sheet(isPresented: $showSwitchInput) { SwitchSourceSheet { input in
             handleSwitchSource(input)
-        } }
-        .sheet(isPresented: $showQuality) { QualityPanel { qn in
-            // 画质只有房主能切：此前缺这道门禁，成员点 B 站档位会先本地换档再被 publish 弹
-            // 「只有房主可以更换视频」——半生效的误导行为
-            guard sync.isOwner || state.currentRoom.isEmpty else {
-                state.toast("只有房主可以切换画质")
-                return
-            }
-            state.currentQn = qn
-            reloadQuality()
         } }
         .alert("解散房间？", isPresented: $showOwnerLeaveConfirm) {
             Button("取消", role: .cancel) {}
@@ -342,9 +347,9 @@ struct PlayerView: View {
                 .frame(width: size.width, height: vh)
             if !immersive {
                 historyStrip(width: size.width)
-                RoomChatDock(onPickParts: { withAnimation { showParts.toggle() } },
+                RoomChatDock(onPickParts: { togglePartsPanel() },
                              onInvite: { showInvite = true },
-                             onSwitchSource: { showSwitch = true })
+                             onSwitchSource: { openSwitchPanel() })
                     .frame(width: size.width)
                     .frame(maxHeight: .infinity)
                     .padding(.bottom, keyboardHeight)
@@ -395,9 +400,9 @@ struct PlayerView: View {
                     VStack(alignment: .leading, spacing: padBlockGap) {
                         playerStage(landscape: false)
                             .frame(width: vw, height: vh)
-                        RoomChatDock(onPickParts: { withAnimation { showParts.toggle() } },
+                        RoomChatDock(onPickParts: { togglePartsPanel() },
                                      onInvite: { showInvite = true },
-                                     onSwitchSource: { showSwitch = true })
+                                     onSwitchSource: { openSwitchPanel() })
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                             .frame(width: vw, alignment: .top)
                             .padding(.bottom, keyboardHeight)
@@ -435,9 +440,9 @@ struct PlayerView: View {
                          withAnimation(Theme.Motion.ui) { showChatOverlay = false }
                          BiliSyncApp.dismissKeyboard()
                      },
-                     onPickParts: { withAnimation { showParts.toggle() } },
+                     onPickParts: { togglePartsPanel() },
                      onInvite: { showInvite = true },
-                     onSwitchSource: { showSwitch = true },
+                     onSwitchSource: { openSwitchPanel() },
                      historyList: historyItems,
                      onPickHistory: { switchToHistory($0) })
             .frame(width: min(390, max(280, size.width * 0.34)))
@@ -543,7 +548,7 @@ struct PlayerView: View {
                     RoomChatDock(compact: true, onClose: {
                         withAnimation(Theme.Motion.ui) { showChatOverlay = false }
                         BiliSyncApp.dismissKeyboard()
-                    }, onPickParts: { withAnimation { showParts.toggle() } }, onInvite: { showInvite = true }, onSwitchSource: { showSwitch = true })
+                    }, onPickParts: { togglePartsPanel() }, onInvite: { showInvite = true }, onSwitchSource: { openSwitchPanel() })
                         .frame(width: min(330, size.width * 0.42))
                         .padding(.trailing, 10).padding(.top, 10).padding(.bottom, 10 + keyboardHeight)
                         .background(Theme.surface.opacity(0.96)).cornerRadius(18)
@@ -590,7 +595,7 @@ struct PlayerView: View {
                             .background(Color.black.opacity(0.55))
                             .cornerRadius(6)
                             .padding(.horizontal, 22)
-                            .padding(.bottom, controlsVisible ? 96 : 26)
+                            .padding(.bottom, controlsVisible ? 82 : 22)
                     }
                     .allowsHitTesting(false)
                 }
@@ -640,6 +645,98 @@ struct PlayerView: View {
         .clipped()
     }
 
+    // MARK: - 播放器控件浮层（单浮层栈：同一时刻只有一个右侧小窗/浮层）
+
+    /// 打开任一面板时关闭其余面板并暂停控件自动隐藏
+    private func openOnly(_ open: () -> Void) {
+        hideWork?.cancel(); hideWork = nil
+        withAnimation(Theme.Motion.ui) {
+            showQuality = false
+            showSubtitles = false
+            showParts = false
+            showSwitch = false
+            showDanmaku = false
+            open()
+        }
+    }
+    private func toggleQualityPanel() {
+        let v = !showQuality
+        openOnly { showQuality = v }
+    }
+    private func toggleSubtitlesPanel() {
+        let v = !showSubtitles
+        openOnly { showSubtitles = v }
+    }
+    private func togglePartsPanel() {
+        let v = !showParts
+        openOnly { showParts = v }
+    }
+    private func openSwitchPanel() {
+        openOnly { showSwitch = true }
+    }
+    private func openDanmakuPanel() {
+        openOnly { showDanmaku = true }
+    }
+
+    /// 右侧小窗容器：深色毛玻璃圆角卡片，贴屏幕/视频区右缘，不整屏压暗（不挡观看）；
+    /// 横屏 / iPad regular / 竖屏统一右侧悬浮小窗，尺寸随内容收窄（上限 width 260~340、height 由调用方计算）。
+    /// height 传 0 表示取可用高度上限（自适应内容高度由调用方给出更准）。
+    private func rightPanel<Content: View>(
+        size: CGSize, safeTop: CGFloat, anchor: CGRect?,
+        height: CGFloat, onClose: @escaping () -> Void,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        let box = anchor ?? CGRect(x: 0, y: 0, width: size.width, height: size.height)
+        let anchored = anchor != nil
+        let wide = box.width > box.height || LayoutMetrics.isRegular(size.width)
+        let panelW = wide ? min(max(box.width * 0.36, 264), 340) : min(size.width - 36, 320)
+        // 避让顶栏（约 52pt 高）与底栏（约 76pt 高）
+        let topInset: CGFloat = (anchored ? box.minY : (size.width > size.height ? 0 : safeTop)) + 56
+        let bottomInset: CGFloat = wide ? (anchored ? 56 : 84) : 96
+        let maxH = max(160, box.maxY - topInset - bottomInset)
+        let panelH = height > 0 ? min(maxH, height) : maxH
+        return ZStack {
+            // 透明背板：点窗外任意处关闭，不压暗画面
+            Color.black.opacity(0.001).ignoresSafeArea()
+                .onTapGesture { onClose() }
+            VStack(spacing: 0) { content() }
+                .frame(width: panelW, height: panelH, alignment: .top)
+                .background(
+                    RoundedRectangle(cornerRadius: 18, style: .continuous)
+                        .fill(.regularMaterial)
+                        .environment(\.colorScheme, .dark)
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.black.opacity(0.32)))
+                        .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.10), lineWidth: 0.5))
+                )
+                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                .environment(\.colorScheme, .dark)
+                .shadow(color: Color.black.opacity(0.45), radius: 16, y: 6)
+                .position(x: box.maxX - panelW / 2 - 10, y: topInset + panelH / 2)
+        }
+        .transition(.opacity)
+    }
+
+    /// 小窗标题栏：标题（可选副标题）+ 圆形 ✕ 关闭（40pt 点击区）
+    private func panelHeader(_ title: String, sub: String? = nil, onClose: @escaping () -> Void) -> some View {
+        HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: 1) {
+                Text(title).font(Theme.Typo.sub(.semibold)).foregroundColor(Film.text1).lineLimit(1)
+                if let s = sub, !s.isEmpty {
+                    Text(s).font(Theme.Typo.caption()).foregroundColor(Film.text3).lineLimit(1)
+                }
+            }
+            Spacer(minLength: 4)
+            Button { onClose() } label: {
+                Text("✕").font(Theme.Typo.caption(.semibold)).foregroundColor(Film.text2)
+                    .frame(width: 28, height: 28)
+                    .background(Film.chip).cornerRadius(14)
+            }
+            .frame(width: 40, height: 40)
+        }
+        .padding(.leading, 14).padding(.trailing, 4)
+        .frame(height: 46)
+    }
+
     // MARK: - 顶栏（对齐 Android clean43：纯白线性、无胶囊背景）
     // 返回 · 标题两行 · 观众人数 · 同步 · 弹幕；画质/评论/字幕/倍速/锁/全屏全部归底栏，
     // 换源在房间面板胶囊，设置从播放器移除并迁到「我的」页，iOS 小窗不可用已取消 PiP。
@@ -657,7 +754,7 @@ struct PlayerView: View {
             let epTag = res!.seasonEpisodes.isEmpty ? "P\(pg)/\(total)" : "第\(res!.seasonIndex)/\(res!.seasonEpisodes.count)集"
             return epTag + (part.isEmpty ? "" : " · \(part)") + syncTag
         }()
-        return HStack(spacing: 10) {
+        return HStack(spacing: 8) {
             // 返回二级识别（对齐安卓 onBackPressed）：横屏全屏第一次返回=退出全屏回竖屏，
             // 竖屏状态返回才是退出房间；用真实几何横屏判断，兼容物理旋转与点全屏按钮两种进入方式
             Button {
@@ -667,21 +764,21 @@ struct PlayerView: View {
                     closePlayer()
                 }
             } label: {
-                IconView(icon: .back, size: 22)
+                IconView(icon: .back, size: 20)
             }
             .accessibilityLabel("返回")
             // 标题两行：主标题 + 副标题（分P / 房间状态）
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 0) {
                 Text(res?.title ?? "BiliSync")
                     .font(Theme.Typo.sub(.semibold)).foregroundColor(.white).lineLimit(1)
                 Text(sub)
-                    .font(Theme.Typo.caption()).foregroundColor(.white.opacity(0.8)).lineLimit(1)
+                    .font(Theme.Typo.caption()).foregroundColor(.white.opacity(0.78)).lineLimit(1)
             }
             Spacer(minLength: 2)
             // 房间观众：纯线性图标 + 人数（无胶囊背景，对齐安卓 roomPill）
             if !state.currentRoom.isEmpty {
                 HStack(spacing: 3) {
-                    IconView(icon: .users, size: 18)
+                    IconView(icon: .users, size: 16)
                     Text("\(max(1, state.users.count))").font(Theme.Typo.caption(.semibold)).foregroundColor(.white)
                 }
             }
@@ -700,25 +797,27 @@ struct PlayerView: View {
                 let cur = PlayerEngine.shared.engineKind
                 Text(cur == .mpv ? "mpv" : (cur == .avplayer ? "AV" : "VLC"))
                     .font(Theme.Typo.caption(.bold)).foregroundColor(.white)
-                    .padding(.horizontal, 8).padding(.vertical, 5)
-                    .background(Color.white.opacity(0.18)).cornerRadius(8)
+                    .padding(.horizontal, 6).padding(.vertical, 3)
+                    .background(Color.white.opacity(0.16)).cornerRadius(7)
             }
             .accessibilityLabel("切换播放内核，当前 \(PlayerEngine.shared.engineKind == .mpv ? "mpv" : (PlayerEngine.shared.engineKind == .avplayer ? "AVPlayer" : "VLC"))")
             // 弹幕设置：纯白线性图标（无圆底）
-            Button { showDanmaku = true } label: {
-                IconView(icon: .danmaku, size: 21)
+            Button { openDanmakuPanel() } label: {
+                IconView(icon: .danmaku, size: 19)
             }
             .accessibilityLabel("弹幕设置")
         }
-        .padding(.horizontal, 16).padding(.top, 8).padding(.bottom, 16)
-        // HIG：富媒体上方的控件层用材质（暗色薄材质 + 渐变 scrim 保可读性）
-        .background {
-            ZStack {
-                Rectangle().fill(.ultraThinMaterial).environment(\.colorScheme, .dark)
-                LinearGradient(colors: [Color.black.opacity(0.55), Color.black.opacity(0)],
-                               startPoint: .top, endPoint: .bottom)
-            }
-        }
+        .padding(.horizontal, 12).padding(.vertical, 6)
+        // 悬浮胶囊毛玻璃条：不再通栏铺满，只占内容高度，少挡画面
+        .background(
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .environment(\.colorScheme, .dark)
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).fill(Color.black.opacity(0.24)))
+                .overlay(RoundedRectangle(cornerRadius: 16, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
+        )
+        .padding(.horizontal, 10)
+        .padding(.top, 6)
     }
 
     // MARK: - 底栏（对齐 Android clean43：进度条行 + 9 格等宽纯白无圆底按钮行）
@@ -733,11 +832,11 @@ struct PlayerView: View {
             }
             return BiliQuality.name(r.quality > 0 ? r.quality : state.currentQn)
         }()
-        return VStack(spacing: 4) {
+        return VStack(spacing: 0) {
             // 进度条行：当前时间 · 进度条 · 总时间
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Text(fmtTime(state.posSec)).font(Theme.Typo.caption(.medium))
-                    .foregroundColor(.white).frame(width: 46)
+                    .foregroundColor(.white).frame(width: 42)
                 Slider(value: $seekValue, in: 0...progressCeiling, onEditingChanged: { editing in
                     dragging = editing
                     dragWatchdog?.cancel(); dragWatchdog = nil
@@ -764,15 +863,16 @@ struct PlayerView: View {
                 .tint(.white)
                 Text(state.durationSec > 1.5 ? fmtTime(state.durationSec) : "--:--")
                     .font(Theme.Typo.caption(.medium))
-                    .foregroundColor(.white.opacity(0.8)).frame(width: 46)
+                    .foregroundColor(.white.opacity(0.75)).frame(width: 42)
             }
+            .padding(.top, 4)
             // 按钮行：等宽均分（与安卓 LinearLayout weight=1 完全一致），纯白线性无圆底
             HStack(spacing: 0) {
-                barBtn { showQuality = true } label: {
+                barBtn { toggleQualityPanel() } label: {
                     Text(qualityText).font(Theme.Typo.caption(.semibold)).foregroundColor(.white)
                 }
                 .accessibilityLabel("画质，当前 \(qualityText)")
-                barBtn { showSubtitles = true } label: {
+                barBtn { toggleSubtitlesPanel() } label: {
                     Text(subtitles.selectedLan.isEmpty ? "字幕" : "字幕·开")
                         .font(Theme.Typo.caption(.semibold))
                         .foregroundColor(subtitles.selectedLan.isEmpty ? .white : Theme.accent)
@@ -825,23 +925,26 @@ struct PlayerView: View {
                 }
                 .accessibilityLabel((landscape && !padRegular) ? "退出全屏" : "全屏")
             }
-            .frame(height: 46)
+            .frame(height: 40)
         }
-        .padding(.horizontal, 16).padding(.bottom, 8).padding(.top, 16)
-        .background {
-            ZStack {
-                Rectangle().fill(.ultraThinMaterial).environment(\.colorScheme, .dark)
-                LinearGradient(colors: [Color.black.opacity(0), Color.black.opacity(0.62)],
-                               startPoint: .top, endPoint: .bottom)
-            }
-        }
+        .padding(.horizontal, 8).padding(.bottom, 2)
+        // 悬浮胶囊毛玻璃条：只占内容高度（进度行 + 40pt 按钮行），不再通栏厚底挡画面
+        .background(
+            RoundedRectangle(cornerRadius: 18, style: .continuous)
+                .fill(.ultraThinMaterial)
+                .environment(\.colorScheme, .dark)
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Color.black.opacity(0.26)))
+                .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(Color.white.opacity(0.08), lineWidth: 0.5))
+        )
+        .padding(.horizontal, 10)
+        .padding(.bottom, 6)
     }
 
     /// 按钮行单格：等宽均分、无背景圆形（对齐安卓纯图标按钮，风格改用 iOS 轻触高亮）
     private func barBtn(action: @escaping () -> Void, @ViewBuilder label: () -> some View) -> some View {
         Button(action: action) {
             label()
-                .frame(maxWidth: .infinity, minHeight: 44)
+                .frame(maxWidth: .infinity, minHeight: 40)
                 .contentShape(Rectangle())
         }
     }
@@ -1034,64 +1137,55 @@ struct PlayerView: View {
 
     // MARK: - 底部上滑菜单 / 字幕选择
 
-    /// 通用底部弹出菜单（从下往上，带半透明遮罩；点空白/取消关闭）
+    /// 更换视频菜单：右侧小窗（替代原底部通栏大菜单，避免挡住画面）
     private func bottomMenuOverlay(title: String, subtitle: String? = nil,
                                    items: [(String, () -> Void)],
-                                   cancel: @escaping () -> Void) -> some View {
-        ZStack(alignment: .bottom) {
-            Color.black.opacity(0.35).ignoresSafeArea()
-                .onTapGesture { cancel() }
+                                   cancel: @escaping () -> Void,
+                                   size: CGSize, safeTop: CGFloat, anchor: CGRect?) -> some View {
+        let rows = items.count
+        let wantH = 46 + (subtitle == nil ? 0 : 4) + CGFloat(rows) * 44 + 46
+        return rightPanel(size: size, safeTop: safeTop, anchor: anchor, height: wantH, onClose: cancel) {
             VStack(spacing: 0) {
-                Text(title).font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text2)
-                    .frame(maxWidth: .infinity).padding(.top, 14).padding(.bottom, 4)
-                if let sub = subtitle {
-                    Text(sub).font(Theme.Typo.caption()).foregroundColor(Theme.text3)
-                        .frame(maxWidth: .infinity).padding(.bottom, 8)
-                }
-                Divider().background(Theme.surface2)
-                ForEach(Array(items.enumerated()), id: \.offset) { idx, it in
+                panelHeader(title, sub: subtitle, onClose: cancel)
+                Divider().background(Film.line)
+                ForEach(Array(items.enumerated()), id: \.offset) { _, it in
                     Button {
                         cancel()
                         it.1()
                     } label: {
-                        Text(it.0).font(Theme.Typo.sub()).foregroundColor(Theme.text1)
+                        Text(it.0).font(Theme.Typo.sub()).foregroundColor(Film.text1)
                             .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(.horizontal, 18).padding(.vertical, 14)
+                            .padding(.horizontal, 14).frame(height: 44)
+                            .contentShape(Rectangle())
                     }
-                    Divider().background(Theme.surface2).padding(.leading, 18)
+                    Divider().background(Film.line).padding(.leading, 14)
                 }
                 Button { cancel() } label: {
-                    Text("取消").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.accent)
-                        .frame(maxWidth: .infinity).padding(.vertical, 14)
+                    Text("取消").font(Theme.Typo.sub(.semibold)).foregroundColor(Film.accent)
+                        .frame(maxWidth: .infinity).frame(height: 44)
                 }
             }
-            .background(.regularMaterial)
-            .cornerRadius(18)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
-    /// 字幕选择：底部向上弹出的列表（关闭 / B 站 CC·AI / 网盘外挂 / 内嵌字幕），选中即时生效
-    private func subtitlePanel(size: CGSize, safeTop: CGFloat) -> some View {
-        let maxH = min(size.height * 0.62, 420)
+    /// 字幕选择：右侧小窗（关闭 / B 站 CC·AI / 网盘外挂 / 内嵌字幕）+ 字号调节，选中即时生效
+    private func subtitlePanel(size: CGSize, safeTop: CGFloat, anchor: CGRect?) -> some View {
         let entries = subtitles.entries()
-        return ZStack(alignment: .bottom) {
-            Color.black.opacity(0.35).ignoresSafeArea()
-                .onTapGesture { closeSubtitles() }
+        let rowsH = CGFloat(entries.count + 1) * 38
+        let emptyH: CGFloat = (!subtitles.loading && entries.isEmpty) ? 44 : 0
+        let embedH: CGFloat = subtitles.selectedLan.hasPrefix("emb:") ? 28 : 0
+        let wantH = 46 + 48 + rowsH + emptyH + embedH + 6
+        let limit = min(size.height * 0.62, 400)
+        return rightPanel(size: size, safeTop: safeTop, anchor: anchor,
+                          height: min(wantH, limit), onClose: { closeSubtitles() }) {
             VStack(spacing: 0) {
-                HStack {
-                    Text("字幕").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text1)
-                    Spacer()
-                    Text(subtitles.loading ? "加载中…" : (entries.isEmpty ? "暂无字幕" : "\(entries.count) 条"))
-                        .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
-                }
-                .padding(.horizontal, 18).padding(.vertical, 13)
-                Divider().background(Theme.surface2)
+                panelHeader("字幕",
+                            sub: subtitles.loading ? "加载中…" : (entries.isEmpty ? "暂无字幕" : "\(entries.count) 条"),
+                            onClose: { closeSubtitles() })
+                Divider().background(Film.line)
                 subtitleFontSizeRow()
-                Divider().background(Theme.surface2)
-                ScrollView {
+                Divider().background(Film.line)
+                ScrollView(showsIndicators: false) {
                     VStack(spacing: 0) {
                         subtitleRow(title: "关闭", selected: subtitles.selectedLan.isEmpty, sub: "") {
                             subtitles.select("")
@@ -1105,32 +1199,28 @@ struct PlayerView: View {
                         }
                         if !subtitles.loading, entries.isEmpty {
                             Text("该视频没有可用字幕（B 站 CC / 网盘同目录外挂 / 视频内嵌字幕）")
-                                .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
-                                .frame(maxWidth: .infinity).padding(.vertical, 18)
+                                .font(Theme.Typo.caption()).foregroundColor(Film.text3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 14).padding(.vertical, 10)
                         }
                     }
                 }
-                .frame(maxHeight: maxH)
             }
-            .background(.regularMaterial)
-            .cornerRadius(18)
-            .padding(.horizontal, 10)
-            .padding(.bottom, 10)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
 
     /// 字幕字号调节：单行紧凑布局「字号 · A− [滑杆] A+ · 16pt」，12~32pt 即时生效（对齐安卓 / IINA / Swiftfin）
     private func subtitleFontSizeRow() -> some View {
         let isEmbedded = subtitles.selectedLan.hasPrefix("emb:")
-        return VStack(spacing: 6) {
-            HStack(spacing: 8) {
-                Text("字号").font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text2)
+        return VStack(spacing: 4) {
+            HStack(spacing: 6) {
+                Text("字号").font(Theme.Typo.caption(.semibold)).foregroundColor(Film.text2)
                 Button {
                     subtitles.setFontSize(subtitles.fontSize - 2)
                 } label: {
-                    Text("A−").font(Theme.Typo.caption(.semibold)).foregroundColor(Theme.text1)
-                        .frame(width: 32, height: 28).background(Theme.surface2).cornerRadius(7)
+                    Text("A−").font(Theme.Typo.caption(.semibold)).foregroundColor(Film.text1)
+                        .frame(width: 28, height: 26).background(Film.chip).cornerRadius(7)
                 }
                 Slider(value: Binding(
                     get: { Double(subtitles.fontSize) },
@@ -1139,33 +1229,35 @@ struct PlayerView: View {
                 Button {
                     subtitles.setFontSize(subtitles.fontSize + 2)
                 } label: {
-                    Text("A+").font(Theme.Typo.caption(.semibold)).foregroundColor(Theme.text1)
-                        .frame(width: 32, height: 28).background(Theme.surface2).cornerRadius(7)
+                    Text("A+").font(Theme.Typo.caption(.semibold)).foregroundColor(Film.text1)
+                        .frame(width: 28, height: 26).background(Film.chip).cornerRadius(7)
                 }
                 Text("\(subtitles.fontSize)pt").font(Theme.Typo.caption(.semibold))
-                    .foregroundColor(Theme.accent).frame(width: 42, alignment: .trailing)
+                    .foregroundColor(Film.accent).frame(width: 32, alignment: .trailing)
             }
             if isEmbedded {
                 Text("内嵌字幕字号受当前环境限制，建议使用网盘外挂字幕")
-                    .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                    .font(Theme.Typo.caption()).foregroundColor(Film.text3)
                     .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
-        .padding(.horizontal, 18).padding(.vertical, 11)
+        .padding(.horizontal, 12).padding(.vertical, 8)
     }
 
     private func subtitleRow(title: String, selected: Bool, sub: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 8) {
-                Text(title).font(Theme.Typo.sub(selected ? .semibold : .regular))
-                    .foregroundColor(selected ? Theme.accent : Theme.text1)
+            HStack(spacing: 6) {
+                Text(title).font(Theme.Typo.caption(selected ? .semibold : .regular))
+                    .foregroundColor(selected ? Film.accent : Film.text1)
+                    .lineLimit(1)
                 if !sub.isEmpty, sub != title {
-                    Text(sub).font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                    Text(sub).font(Theme.Typo.caption()).foregroundColor(Film.text3).lineLimit(1)
                 }
-                Spacer()
-                if selected { Text("✓").font(Theme.Typo.sub(.bold)).foregroundColor(Theme.accent) }
+                Spacer(minLength: 4)
+                if selected { Text("✓").font(Theme.Typo.caption(.bold)).foregroundColor(Film.accent) }
             }
-            .padding(.horizontal, 18).padding(.vertical, 13)
+            .padding(.horizontal, 14).frame(height: 38)
+            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
@@ -1176,9 +1268,35 @@ struct PlayerView: View {
         scheduleAutoHide()
     }
 
-    // MARK: - 分P选择：右侧半透明悬浮框（可上下滑动）
+    // MARK: - 画质选择：右侧小窗（原系统 sheet 半屏/整屏太大挡画面）
 
-    private func partsPanel(size: CGSize, safeTop: CGFloat) -> some View {
+    private func qualityPanel(size: CGSize, safeTop: CGFloat, anchor: CGRect?) -> some View {
+        let wantH = min(size.height * 0.62, state.result?.isQuark == true ? 360 : 372)
+        return rightPanel(size: size, safeTop: safeTop, anchor: anchor,
+                          height: wantH, onClose: { closeQualityPanel() }) {
+            QualityPanel(
+                onClose: { closeQualityPanel() },
+                onSelect: { qn in
+                    // 画质只有房主能切：此前缺这道门禁，成员点 B 站档位会先本地换档再被 publish 弹
+                    guard sync.isOwner || state.currentRoom.isEmpty else {
+                        state.toast("只有房主可以切换画质")
+                        return
+                    }
+                    state.currentQn = qn
+                    reloadQuality()
+                }
+            )
+        }
+    }
+
+    private func closeQualityPanel() {
+        withAnimation(Theme.Motion.ui) { showQuality = false }
+        scheduleAutoHide()
+    }
+
+    // MARK: - 分P选择：右侧小窗（可上下滑动）
+
+    private func partsPanel(size: CGSize, safeTop: CGFloat, anchor: CGRect?) -> some View {
         let res = state.result
         let cur = res?.currentP ?? 1
         // 优先分P；仅单P且有 ugc_season 合集时展示合集选集（与安卓 showPartsPanel 一致）
@@ -1190,34 +1308,17 @@ struct PlayerView: View {
             let prefix = r.seasonTitle.isEmpty ? "合集" : r.seasonTitle
             return "\(prefix) \(seasonCur)/\(seasonEpisodes.count)"
         }()
-        let panelSubtitle = useSeason ? "共 \(seasonEpisodes.count) 集 · 视频将继续播放"
-            : "共 \(res?.pages.count ?? 0) P · 视频将继续播放"
-        let panelH = min(size.height - safeTop - 60, 430)
-        return ZStack(alignment: .bottom) {
-            Color.black.opacity(0.28).ignoresSafeArea()
-                .onTapGesture { closePartsPanel() }
+        let panelSubtitle = useSeason ? "共 \(seasonEpisodes.count) 集" : "共 \(res?.pages.count ?? 0) P"
+        let count = useSeason ? seasonEpisodes.count : (res?.pages.count ?? 0)
+        let wantH = 46 + CGFloat(max(count, 1)) * 40 + 6
+        let limit = min(size.height * 0.6, 400)
+        return rightPanel(size: size, safeTop: safeTop, anchor: anchor,
+                          height: min(wantH, limit), onClose: { closePartsPanel() }) {
             VStack(spacing: 0) {
-                RoundedRectangle(cornerRadius: 2)
-                    .fill(Theme.surface3)
-                    .frame(width: 36, height: 4)
-                    .padding(.top, 10)
-                    .frame(maxWidth: .infinity)
-                HStack(spacing: 8) {
-                    Text(panelTitle)
-                        .font(Theme.Typo.sub(.semibold)).foregroundColor(Theme.text1)
-                        .lineLimit(1)
-                    Text(panelSubtitle)
-                        .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
-                        .lineLimit(1)
-                    Spacer()
-                    Button { closePartsPanel() } label: {
-                        Text("关闭").font(Theme.Typo.caption(.semibold)).foregroundColor(Theme.text2)
-                    }
-                }
-                .padding(.horizontal, 16).padding(.vertical, 12)
-                Divider().background(Theme.surface3)
+                panelHeader(panelTitle, sub: panelSubtitle, onClose: { closePartsPanel() })
+                Divider().background(Film.line)
                 ScrollViewReader { proxy in
-                    ScrollView(showsIndicators: true) {
+                    ScrollView(showsIndicators: false) {
                         LazyVStack(spacing: 0) {
                             if useSeason {
                                 ForEach(seasonEpisodes, id: \.index) { ep in
@@ -1239,15 +1340,6 @@ struct PlayerView: View {
                     }
                 }
             }
-            .frame(maxHeight: panelH, alignment: .top)
-            .background(
-                RoundedRectangle(cornerRadius: 22)
-                    .fill(.regularMaterial)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 22))
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
-            .transition(.move(edge: .bottom).combined(with: .opacity))
         }
     }
     /// 换源/切P仅房主可用：成员点击提示无权（协议层 handleUsers 也只认房主片源）
@@ -1265,28 +1357,29 @@ struct PlayerView: View {
             closePartsPanel()
             if !on { switchPage(p.page) }
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Text("P\(p.page)")
                     .font(Theme.Typo.caption(.bold))
-                    .foregroundColor(on ? Theme.accent : Theme.text2)
-                    .frame(minWidth: 26, alignment: .leading)
+                    .foregroundColor(on ? Film.accent : Film.text2)
+                    .frame(minWidth: 24, alignment: .leading)
                 Text(p.part.isEmpty ? "第 \(p.page) P" : p.part)
                     .font(Theme.Typo.caption(on ? .semibold : .regular))
-                    .foregroundColor(on ? Theme.accent : Theme.text1)
+                    .foregroundColor(on ? Film.accent : Film.text1)
                     .lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 4)
                 if p.duration > 0 {
                     Text(partsDur(p.duration))
-                        .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                        .font(Theme.Typo.caption()).foregroundColor(Film.text3)
                 }
                 if on {
                     Text("播放中").font(Theme.Typo.caption(.semibold))
-                        .foregroundColor(Theme.accent)
+                        .foregroundColor(Film.accent)
                 }
             }
-            .padding(.horizontal, 14).padding(.vertical, 11)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(on ? Theme.accent.opacity(0.18) : Color.clear)
+            .background(on ? Film.rowOn : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
@@ -1299,28 +1392,29 @@ struct PlayerView: View {
             closePartsPanel()
             if !on { switchSeasonEpisode(ep.index) }
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: 6) {
                 Text("\(ep.index)")
                     .font(Theme.Typo.caption(.bold))
-                    .foregroundColor(on ? Theme.accent : Theme.text2)
-                    .frame(minWidth: 26, alignment: .leading)
+                    .foregroundColor(on ? Film.accent : Film.text2)
+                    .frame(minWidth: 24, alignment: .leading)
                 Text(ep.title.isEmpty ? (ep.part.isEmpty ? "第 \(ep.index) 集" : ep.part) : ep.title)
                     .font(Theme.Typo.caption(on ? .semibold : .regular))
-                    .foregroundColor(on ? Theme.accent : Theme.text1)
+                    .foregroundColor(on ? Film.accent : Film.text1)
                     .lineLimit(2).multilineTextAlignment(.leading)
                 Spacer(minLength: 4)
                 if ep.duration > 0 {
                     Text(partsDur(ep.duration))
-                        .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                        .font(Theme.Typo.caption()).foregroundColor(Film.text3)
                 }
                 if on {
                     Text("播放中").font(Theme.Typo.caption(.semibold))
-                        .foregroundColor(Theme.accent)
+                        .foregroundColor(Film.accent)
                 }
             }
-            .padding(.horizontal, 14).padding(.vertical, 11)
+            .padding(.horizontal, 12)
+            .frame(minHeight: 40)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(on ? Theme.accent.opacity(0.18) : Color.clear)
+            .background(on ? Film.rowOn : Color.clear)
             .contentShape(Rectangle())
         }
         .buttonStyle(.pressable)
@@ -1724,13 +1818,13 @@ struct VlcDrawableView: UIViewRepresentable {
     }
 }
 
-/** 画质选择面板：列出 B 站全部档位（不依赖登录态裁剪，iDroid 上显示稳定） */
+/** 画质选择面板：右侧小窗内容（深色毛玻璃内恒白字），列出 B 站全部档位或夸克已就绪档 */
 struct QualityPanel: View {
     @ObservedObject var state = AppState.shared
     @ObservedObject var sync = SyncController.shared
-    @Environment(\.dismiss) var dismiss
     @State private var quarkOpts: [(prefer: String, label: String)] = []
     @State private var quarkLoaded = false
+    let onClose: () -> Void
     let onSelect: (Int) -> Void
 
     private var isQuarkSource: Bool { state.result?.isQuark ?? false }
@@ -1755,22 +1849,26 @@ struct QualityPanel: View {
         let canPick = sync.isOwner
         Button {
             guard canPick else { state.toast("只有房主可以切换画质"); return }
-            dismiss()
+            onClose()
             sync.switchQuarkQuality(opt.prefer)
         } label: {
-            HStack {
-                Text(opt.label).font(Theme.Typo.sub(current ? .bold : .regular))
-                    .foregroundColor(canPick ? (current ? Theme.accent : Theme.text1) : Theme.text3)
+            HStack(spacing: 6) {
+                Text(opt.label).font(Theme.Typo.sub(current ? .semibold : .regular))
+                    .foregroundColor(canPick ? (current ? Film.accent : Film.text1) : Film.text3)
                 if opt.prefer == "raw" {
-                    Text("源码流").font(Theme.Typo.caption()).foregroundColor(Theme.text3)
-                        .padding(.horizontal, 6).padding(.vertical, 2)
-                        .background(Theme.surface2).cornerRadius(4)
+                    Text("源码流").font(Theme.Typo.caption()).foregroundColor(Film.text3)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Film.chip).cornerRadius(4)
                 }
-                Spacer()
-                if current { Text("✓").foregroundColor(Theme.accent).font(Theme.Typo.sub(.bold)) }
+                Spacer(minLength: 4)
+                if current { Text("✓").font(Theme.Typo.caption(.bold)).foregroundColor(Film.accent) }
             }
-            .padding(.horizontal, 14).padding(.vertical, 12)
-            .background(current ? Theme.surface2 : Theme.surface).cornerRadius(10)
+            .padding(.horizontal, 10)
+            .frame(height: 40)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(current ? Film.rowOn : Color.clear)
+            .cornerRadius(10)
+            .contentShape(Rectangle())
         }
         .disabled(!canPick)
     }
@@ -1787,27 +1885,35 @@ struct QualityPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
                     Text(isQuarkSource ? "夸克画质档位" : "选择画质")
-                        .font(Theme.Typo.title(.bold)).foregroundColor(Theme.text1)
+                        .font(Theme.Typo.sub(.semibold)).foregroundColor(Film.text1).lineLimit(1)
                     if isQuarkSource {
-                        Text("只列夸克已转码就绪的档；源码流即原文件直链；换档后从当前位置续播")
-                            .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                        Text("只列已转码就绪档 · 换档从当前位置续播")
+                            .font(Theme.Typo.caption()).foregroundColor(Film.text3).lineLimit(1)
                     }
                 }
-                Spacer()
-                Button("关闭") { dismiss() }.foregroundColor(Theme.accent)
-            }.padding(16)
-
-            ScrollView {
-                VStack(spacing: 8) {
+                Spacer(minLength: 4)
+                Button { onClose() } label: {
+                    Text("✕").font(Theme.Typo.caption(.semibold)).foregroundColor(Film.text2)
+                        .frame(width: 28, height: 28).background(Film.chip).cornerRadius(14)
+                }
+                .frame(width: 40, height: 40)
+            }
+            .padding(.leading, 14).padding(.trailing, 4)
+            .frame(height: 46)
+            Divider().background(Film.line)
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 4) {
                     if isQuarkSource {
                         if quarkOpts.isEmpty {
                             Text(quarkLoaded ? "没读到夸克可用档位（可能还没转码），可用源码流播放"
                                              : "正在读取夸克可用档位…")
-                                .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
-                                .frame(maxWidth: .infinity).padding(.vertical, 12)
+                                .font(Theme.Typo.caption()).foregroundColor(Film.text3)
+                                .fixedSize(horizontal: false, vertical: true)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8).padding(.vertical, 10)
                         } else {
                             ForEach(quarkOpts, id: \.prefer) { opt in quarkRow(opt) }
                         }
@@ -1817,33 +1923,37 @@ struct QualityPanel: View {
                         let current = (state.result?.quality ?? state.currentQn) == qn
                         Button {
                             if allowed {
-                                dismiss()
+                                onClose()
                                 onSelect(qn)
                             } else {
                                 state.toast(need == "VIP" ? "\(label) 需要 B 站大会员" : "\(label) 需要登录 B 站账号")
                             }
                         } label: {
-                            HStack {
-                                Text(label).font(Theme.Typo.sub(current ? .bold : .regular))
-                                    .foregroundColor(allowed ? (current ? Theme.accent : Theme.text1) : Theme.text3)
+                            HStack(spacing: 6) {
+                                Text(label).font(Theme.Typo.sub(current ? .semibold : .regular))
+                                    .foregroundColor(allowed ? (current ? Film.accent : Film.text1) : Film.text3)
                                 if !need.isEmpty {
-                                    Text(need).font(Theme.Typo.caption()).foregroundColor(Theme.text3)
-                                        .padding(.horizontal, 6).padding(.vertical, 2)
-                                        .background(Theme.surface2).cornerRadius(4)
+                                    Text(need).font(Theme.Typo.caption()).foregroundColor(Film.text3)
+                                        .padding(.horizontal, 5).padding(.vertical, 1)
+                                        .background(Film.chip).cornerRadius(4)
                                 }
-                                Spacer()
-                                if current { Text("✓").foregroundColor(Theme.accent).font(Theme.Typo.sub(.bold)) }
-                                else if !allowed { Text("锁定").font(Theme.Typo.caption()).foregroundColor(Theme.text3) }
+                                Spacer(minLength: 4)
+                                if current { Text("✓").font(Theme.Typo.caption(.bold)).foregroundColor(Film.accent) }
+                                else if !allowed { Text("锁定").font(Theme.Typo.caption()).foregroundColor(Film.text3) }
                             }
-                            .padding(.horizontal, 14).padding(.vertical, 12)
-                            .background(current ? Theme.surface2 : Theme.surface).cornerRadius(10)
+                            .padding(.horizontal, 10)
+                            .frame(height: 40)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(current ? Film.rowOn : Color.clear)
+                            .cornerRadius(10)
+                            .contentShape(Rectangle())
                         }
                     }
-                }.padding(.horizontal, 16).padding(.bottom, 16)
+                }
+                .padding(.horizontal, 8).padding(.vertical, 8)
             }
         }
         .onAppear { loadQuarkOptions() }
-        .background(Theme.bg)
     }
 }
 
