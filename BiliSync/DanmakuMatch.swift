@@ -25,8 +25,8 @@ enum DanmakuMatch {
         var name: String
         var url: String = ""
         var isBili: Bool { id == "bili" }
-        /// 内置兜底源：爱奇艺 / 腾讯视频 / 人人，仅在第一级无结果时启用
-        var isBuiltin: Bool { id == "iqiyi" || id == "tencent" || id == "renren" }
+        /// 内置兜底源：爱奇艺 / 腾讯视频 / 人人 / 优酷，仅在第一级无结果时启用
+        var isBuiltin: Bool { id == "iqiyi" || id == "tencent" || id == "renren" || id == "youku" }
     }
 
     struct SearchHit {
@@ -65,6 +65,7 @@ enum DanmakuMatch {
     static let builtinSources = [
         Source(id: "iqiyi", name: "爱奇艺"),
         Source(id: "tencent", name: "腾讯视频"),
+        Source(id: "youku", name: "优酷"),
         Source(id: "renren", name: "人人")
     ]
 
@@ -428,6 +429,7 @@ enum DanmakuMatch {
         switch source.id {
         case "iqiyi": return searchIqiyi(keyword)
         case "tencent": return searchTencent(keyword)
+        case "youku": return searchYouku(keyword)
         case "renren": return searchRenren(keyword)
         default: return []
         }
@@ -436,6 +438,7 @@ enum DanmakuMatch {
         switch source.id {
         case "iqiyi": return episodesIqiyi(hit)
         case "tencent": return episodesTencent(hit)
+        case "youku": return episodesYouku(hit)
         case "renren": return episodesRenren(hit)
         default: return []
         }
@@ -444,6 +447,7 @@ enum DanmakuMatch {
         switch source.id {
         case "iqiyi": return commentsIqiyi(ep.episodeId)
         case "tencent": return commentsTencent(ep.episodeId)
+        case "youku": return commentsYouku(ep.episodeId)
         case "renren": return commentsRenren(ep.episodeId)
         default: return []
         }
@@ -726,6 +730,137 @@ enum DanmakuMatch {
             if let item = parseP(normP, text) { out.append(item) }
         }
         out.sort { $0.timeMs < $1.timeMs }
+        return out
+    }
+
+    // MARK: - 优酷
+
+    private static let youkuUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/79.0.3945.88 Safari/537.36"
+
+    private static func searchYouku(_ keyword: String) -> [SearchHit] {
+        guard let root = parseJSON(rawText(DanmakuManifest.youkuSearchUrl(keyword, page: 1),
+                                           headers: ["User-Agent": youkuUA, "Referer": "https://www.youku.com/"])),
+              let comps = root["pageComponentList"] as? [[String: Any]] else { return [] }
+        var out: [SearchHit] = []
+        for c in comps {
+            guard let cd = c["commonData"] as? [String: Any] else { continue }
+            let isYouku = (cd["isYouku"] as? NSNumber)?.intValue ?? 0
+            let hasYouku = (cd["hasYouku"] as? NSNumber)?.intValue ?? 0
+            if isYouku != 1 && hasYouku != 1 { continue }
+            let sid = str(cd, "showId")
+            let title = stripEm(str(cd["titleDTO"] as? [String: Any] ?? [:], "displayName"))
+            if sid.isEmpty || title.isEmpty { continue }
+            if DanmakuManifest.youkuSkipTitleMarks.contains(where: { title.contains($0) }) { continue }
+            if DanmakuManifest.isClipOrUgc(title) { continue }
+            let feature = str(cd, "feature")
+            var sub = "优酷"
+            if !feature.isEmpty { sub += " · \(feature)" }
+            out.append(SearchHit(sourceId: "youku", sourceName: "优酷", animeId: sid,
+                                 title: title, subtitle: sub, kind: "youku"))
+        }
+        return Array(out.prefix(20))
+    }
+
+    private static func episodesYouku(_ hit: SearchHit) -> [EpisodeHit] {
+        var out: [EpisodeHit] = []
+        let pageSize = 100
+        var total = 0
+        for page in 1...10 {
+            guard let root = parseJSON(rawText(DanmakuManifest.youkuEpisodesUrl(hit.animeId, page: page, count: pageSize),
+                                               headers: ["User-Agent": youkuUA])),
+                  let vids = root["videos"] as? [[String: Any]] else { break }
+            if page == 1 { total = Int(str(root, "total")) ?? vids.count }
+            for o in vids {
+                let vid = str(o, "id")
+                if vid.isEmpty { continue }
+                let seq = Int(str(o, "seq")) ?? (out.count + 1)
+                let title = str(o, "title").isEmpty ? "第\(seq)集" : str(o, "title")
+                out.append(EpisodeHit(episodeId: vid, title: title, index: seq))
+            }
+            if out.count >= total || vids.isEmpty { break }
+        }
+        return out
+    }
+
+    private static func commentsYouku(_ vid: String) -> [BiliDanmaku.Item] {
+        guard !vid.isEmpty else { return [] }
+        let ua = youkuUA
+        guard let info = parseJSON(rawText(DanmakuManifest.youkuVideoInfoUrl(vid), headers: ["User-Agent": ua])),
+              let dur = Double(str(info, "duration")), dur > 0 else { return [] }
+        // MTOP 签名 token 由弱校验接口下发（_m_h5_tk / _m_h5_tk_enc）
+        let tkResp = Net.request(DanmakuManifest.youkuTokenUrl, headers: ["User-Agent": ua], timeout: 6)
+        let setCookie = tkResp.headers.first { $0.key.lowercased() == "set-cookie" }?.value.joined(separator: "; ") ?? ""
+        func cookie(_ name: String) -> String {
+            guard let r = setCookie.range(of: name + "=") else { return "" }
+            return String(setCookie[r.upperBound...].prefix { $0 != ";" && $0 != "," && !$0.isWhitespace })
+        }
+        let tk = cookie("_m_h5_tk"), tkEnc = cookie("_m_h5_tk_enc")
+        if tk.isEmpty || tkEnc.isEmpty { return [] }
+        // cna 仅作客户端标识，本地随机生成即可（不依赖 mmstat）
+        let alphabet = Array("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")
+        let cna = String((0..<24).map { _ in alphabet[Int.random(in: 0..<alphabet.count)] })
+        let mats = min(DanmakuManifest.youkuMaxMats, Int(ceil(dur / 60.0)))
+        if mats <= 0 { return [] }
+        var out: [BiliDanmaku.Item] = []
+        let lock = NSLock()
+        let queue = DispatchQueue.global(qos: .utility)
+        // 每 60 秒一个 mat，分批并发 4 路；单批失败不影响整体
+        var start = 0
+        while start < mats {
+            let end = min(start + 4, mats)
+            let group = DispatchGroup()
+            for m in start..<end {
+                group.enter()
+                queue.async {
+                    defer { group.leave() }
+                    let items = youkuFetchMat(vid: vid, mat: m, cna: cna, tk: tk, tkEnc: tkEnc)
+                    if !items.isEmpty { lock.lock(); out.append(contentsOf: items); lock.unlock() }
+                }
+            }
+            _ = group.wait(timeout: .now() + 20)
+            start = end
+        }
+        out.sort { $0.timeMs < $1.timeMs }
+        return out
+    }
+
+    private static func youkuFetchMat(vid: String, mat: Int, cna: String, tk: String, tkEnc: String) -> [BiliDanmaku.Item] {
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        let json = "{\"ctime\":\(now),\"ctype\":\(DanmakuManifest.youkuCtype),\"cver\":\"\(DanmakuManifest.youkuCver)\",\"guid\":\"\(cna)\",\"mat\":\(mat),\"mcount\":1,\"pid\":0,\"sver\":\"3.1.0\",\"type\":1,\"vid\":\"\(vid)\"}"
+        let b64 = Data(json.utf8).base64EncodedString()
+        let msgSign = md5(b64 + DanmakuManifest.youkuSalt)
+        let data = String(json.dropLast()) + ",\"msg\":\"\(b64)\",\"sign\":\"\(msgSign)\"}"
+        let t = Int64(Date().timeIntervalSince1970 * 1000)
+        let sign = md5(String(tk.prefix(32)) + "&\(t)&\(DanmakuManifest.youkuAppKey)&\(data)")
+        let q = "jsv=\(DanmakuManifest.youkuJsv)&appKey=\(DanmakuManifest.youkuAppKey)&t=\(t)&sign=\(sign)&api=mopen.youku.danmu.list&v=1.0&type=originaljson&dataType=jsonp&timeout=20000&jsonpIncPrefix=utility"
+        let headers = [
+            "User-Agent": youkuUA,
+            "Referer": "https://v.youku.com",
+            "Content-Type": "application/x-www-form-urlencoded",
+            "Cookie": "_m_h5_tk=\(tk); _m_h5_tk_enc=\(tkEnc);"
+        ]
+        let resp = Net.request(DanmakuManifest.youkuCommentsUrl + "?" + q, method: "POST", headers: headers,
+                               body: ("data=" + enc(data)).data(using: .utf8), timeout: 8)
+        guard let outer = parseJSON(resp.body),
+              let outerData = outer["data"] as? [String: Any],
+              let innerText = outerData["result"] as? String,
+              let inner = parseJSON(innerText),
+              let innerData = inner["data"] as? [String: Any],
+              let list = innerData["result"] as? [[String: Any]] else { return [] }
+        var out: [BiliDanmaku.Item] = []
+        for o in list {
+            let text = str(o, "content").trimmingCharacters(in: .whitespacesAndNewlines)
+            if text.isEmpty { continue }
+            let ms = Int64(str(o, "playat")) ?? 0
+            var color = 0xFFFFFF
+            var mode = 1
+            if let pj = parseJSON(str(o, "propertis")) {
+                if let c = pj["color"] as? NSNumber { color = c.intValue & 0xFFFFFF }
+                let pos = (pj["pos"] as? NSNumber)?.intValue ?? 0
+                if pos == 1 { mode = 5 } else if pos == 2 { mode = 4 }
+            }
+            out.append(BiliDanmaku.Item(timeMs: ms, mode: mode, color: 0xFF000000 | color, fontSize: 25, text: text))
+        }
         return out
     }
 

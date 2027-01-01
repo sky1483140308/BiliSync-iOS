@@ -85,7 +85,7 @@ struct DanmakuSourcesSheet: View {
                         }
                         .background(Theme.surface).cornerRadius(16)
 
-                        Text("内置兜底源（爱奇艺 / 腾讯视频 / 人人）默认启用，仅当 B站与自建源都没有匹配结果时才会启用，无需配置。自建源填御坂 / 弹弹play 兼容地址（到 /api/v1/<Token> 这一层）。")
+                        Text("内置兜底源（爱奇艺 / 腾讯视频 / 优酷 / 人人）默认启用，仅当 B站与自建源都没有匹配结果时才会启用，无需配置。自建源填御坂 / 弹弹play 兼容地址（到 /api/v1/<Token> 这一层）。")
                             .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
                             .padding(.horizontal, 16)
                     }

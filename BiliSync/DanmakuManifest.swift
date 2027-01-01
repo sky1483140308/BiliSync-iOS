@@ -8,7 +8,7 @@ import Foundation
 enum DanmakuManifest {
     static let builtinJson = """
     {
-      "version": 1,
+      "version": 3,
       "updated": "2027-01-01",
       "endpoints": {
         "iqiyi": {
@@ -27,12 +27,22 @@ enum DanmakuManifest {
           "apiBase": "https://api.gorafie.com",
           "dmBase": "https://static-dm.qwdjapp.com",
           "salt": "cf65GPholnICgyw1xbrpA79XVkizOdMq"
+        },
+        "youku": {
+          "search": "https://search.youku.com/api/search?keyword={kw}&site=1&categories=0&ftype=0&ob=0&pg={pg}",
+          "episodes": "https://openapi.youku.com/v2/shows/videos.json?client_id=53e6cc67237fc59a&package=com.huawei.hwvplayer.youku&ext=show&show_id={sid}&page={page}&count={count}",
+          "videoInfo": "https://openapi.youku.com/v2/videos/show.json?client_id=53e6cc67237fc59a&package=com.huawei.hwvplayer.youku&ext=show&video_id={vid}",
+          "token": "https://acs.youku.com/h5/mtop.com.youku.aplatform.weakget/1.0/?jsv=2.5.1&appKey=24679788",
+          "comments": "https://acs.youku.com/h5/mopen.youku.danmu.list/1.0/",
+          "appKey": "24679788", "salt": "MkmC9SoIw6xCkSKHhJ7b5D2r51kBiREr",
+          "ctype": "10004", "cver": "v1.0", "jsv": "2.5.6", "maxMats": "120"
         }
       },
       "filter": {
         "ugcTitleMarks": ["解锁","一口气看完","精讲","高光片段","深度解读","深度解析","解说","吐槽","盘点","混剪","名场面","片花","预告","花絮","#","鹅滴神片"],
         "iqiyiValidChannels": ["电视剧","电影","纪录片","动漫","综艺","剧集","少儿","戏曲","动画片","剧场"],
-        "renrenValidClassify": ["电视剧","剧集","电影","纪录片","综艺","动漫","动画","短剧","微短剧","戏曲","少儿"]
+        "renrenValidClassify": ["电视剧","剧集","电影","纪录片","综艺","动漫","动画","短剧","微短剧","戏曲","少儿"],
+        "youkuSkipTitleMarks": ["中配版","抢先看","非正片","解读","揭秘","赏析","《"]
       }
     }
     """
@@ -149,6 +159,33 @@ enum DanmakuManifest {
     static var renrenApiBase: String { ep("renren", "apiBase", "https://api.gorafie.com") }
     static var renrenDmBase: String { ep("renren", "dmBase", "https://static-dm.qwdjapp.com") }
     static var renrenSalt: String { ep("renren", "salt", "cf65GPholnICgyw1xbrpA79XVkizOdMq") }
+
+    // ===== 优酷 =====
+    static let defaultYoukuSkipMarks = ["中配版","抢先看","非正片","解读","揭秘","赏析","《"]
+    static func youkuSearchUrl(_ kw: String, page: Int = 1) -> String {
+        ep("youku", "search", "https://search.youku.com/api/search?keyword={kw}&site=1&categories=0&ftype=0&ob=0&pg={pg}")
+            .replacingOccurrences(of: "{kw}", with: enc(kw))
+            .replacingOccurrences(of: "{pg}", with: "\(page)")
+    }
+    static func youkuEpisodesUrl(_ sid: String, page: Int = 1, count: Int = 100) -> String {
+        ep("youku", "episodes", "https://openapi.youku.com/v2/shows/videos.json?client_id=53e6cc67237fc59a&package=com.huawei.hwvplayer.youku&ext=show&show_id={sid}&page={page}&count={count}")
+            .replacingOccurrences(of: "{sid}", with: enc(sid))
+            .replacingOccurrences(of: "{page}", with: "\(page)")
+            .replacingOccurrences(of: "{count}", with: "\(count)")
+    }
+    static func youkuVideoInfoUrl(_ vid: String) -> String {
+        ep("youku", "videoInfo", "https://openapi.youku.com/v2/videos/show.json?client_id=53e6cc67237fc59a&package=com.huawei.hwvplayer.youku&ext=show&video_id={vid}")
+            .replacingOccurrences(of: "{vid}", with: enc(vid))
+    }
+    static var youkuTokenUrl: String { ep("youku", "token", "https://acs.youku.com/h5/mtop.com.youku.aplatform.weakget/1.0/?jsv=2.5.1&appKey=24679788") }
+    static var youkuCommentsUrl: String { ep("youku", "comments", "https://acs.youku.com/h5/mopen.youku.danmu.list/1.0/") }
+    static var youkuAppKey: String { ep("youku", "appKey", "24679788") }
+    static var youkuSalt: String { ep("youku", "salt", "MkmC9SoIw6xCkSKHhJ7b5D2r51kBiREr") }
+    static var youkuCtype: String { ep("youku", "ctype", "10004") }
+    static var youkuCver: String { ep("youku", "cver", "v1.0") }
+    static var youkuJsv: String { ep("youku", "jsv", "2.5.6") }
+    static var youkuMaxMats: Int { Int(ep("youku", "maxMats", "120")) ?? 120 }
+    static var youkuSkipTitleMarks: [String] { strArr("youkuSkipTitleMarks", defaultYoukuSkipMarks) }
 
     static var ugcTitleMarks: [String] { strArr("ugcTitleMarks", defaultUgcMarks) }
     static var iqiyiValidChannels: Set<String> { Set(strArr("iqiyiValidChannels", defaultIqiyiChannels)) }
