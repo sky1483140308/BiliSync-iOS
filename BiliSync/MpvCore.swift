@@ -38,11 +38,17 @@ final class MpvCore: NSObject {
     private let lifeLock = NSLock()
     /// eventLoop 退出信号：teardown 先 mpv_wakeup 唤醒 wait_event，等该信号后再销毁
     private var doneSem: DispatchSemaphore?
-    /// mpv 销毁串行队列：不得在主线程同步 mpv_terminate_destroy —— vo_avfoundation 的 uninit()
-    /// 在非 composite 模式下会 dispatch_sync(main_queue)，主线程若正阻塞在销毁调用上会死锁。
-    /// 异步销毁同时保留旧 displayLayer 生命周期到销毁完成，避免 vo 访问已释放图层。
-    private let destroyQueue = DispatchQueue(label: "MpvCore.destroy", qos: .utility)
+    /// mpv 命令/销毁串行队列：主线程绝不调用任何同步 mpv_get/set_property 或 mpv_command。
+    /// 原因：vo=avfoundation 在 EOF/销毁时会 dispatch_sync(main_queue)；若主线程正同步阻塞在
+    /// mpv_get_property(time-pos/duration) 等待 core，core 又等主线程 → 循环等待死锁（触屏全无响应）。
+    /// 把所有对 handle 的同步调用串行化到本队列后，主线程始终空闲可服务 main_queue，死锁不成立。
+    /// 同时保留旧 displayLayer 生命周期到销毁完成，避免 vo 访问已释放图层。
+    private let cmdQueue = DispatchQueue(label: "MpvCore.cmd", qos: .userInteractive)
     private var displayLayer: AVSampleBufferDisplayLayer?
+    /// 位置/时长缓存：由事件线程从 MPV_EVENT_PROPERTY_CHANGE 写入，主线程只读，彻底去掉同步 mpv_get_property
+    private let posLock = NSLock()
+    private var cachedPos: Double = 0
+    private var cachedDur: Double = 0
     private weak var layerView: UIView?
     /// DASH 独立音频轨：mpv 的 audio-file 是 CLI 别名（OPT_CLI_ALIAS），libmpv API 设置不生效，
     /// 必须在 MPV_EVENT_FILE_LOADED 后用 audio-add 命令挂载（与安卓 MpvView 对齐）。
@@ -71,21 +77,25 @@ final class MpvCore: NSObject {
     private var pausedIntent = false
     private var rateIntent: Float = 1.0
 
+    /// 主线程只读缓存，不做任何同步 mpv 调用（详见 cmdQueue 注释）
     var position: Double {
-        guard let h = handle else { return lastPos }
-        var t: Double = 0
-        if mpv_get_property(h, "time-pos", MPV_FORMAT_DOUBLE, &t) == 0 {
-            return sanitized(t)
-        }
-        return lastPos
+        posLock.lock()
+        let t = cachedPos
+        posLock.unlock()
+        return sanitized(t)
     }
     var duration: Double {
-        guard let h = handle else { return lastDur }
-        var d: Double = 0
-        if mpv_get_property(h, "duration", MPV_FORMAT_DOUBLE, &d) == 0, d.isFinite, d > 0 {
-            lastDur = d
-        }
+        posLock.lock()
+        let d = cachedDur
+        posLock.unlock()
+        if d.isFinite, d > 0 { lastDur = d }
         return lastDur
+    }
+    private func setCachedPos(_ t: Double) {
+        posLock.lock(); cachedPos = t; posLock.unlock()
+    }
+    private func setCachedDur(_ d: Double) {
+        posLock.lock(); cachedDur = d; posLock.unlock()
     }
     var playingNow: Bool { !mpvIdle && !mpvPaused && !mpvEnded && !mpvFailed }
     var isBufferingNow: Bool { mpvSeeking || (mpvIdle && !mpvPaused && !mpvEnded && !mpvFailed) }
@@ -121,6 +131,8 @@ final class MpvCore: NSObject {
         rateIntent = rate
         lastPos = startSec > 0.5 ? startSec : 0
         lastDur = 0
+        setCachedPos(lastPos)
+        setCachedDur(0)
         anchorPos = startSec > 0.5 ? startSec : 0
         mpvPaused = paused
         mpvIdle = true
@@ -205,11 +217,13 @@ final class MpvCore: NSObject {
         _ = mpv_set_option_string(handle, "pause", paused ? "yes" : "no")
         _ = mpv_set_option_string(handle, "speed", "\(rate)")
         mpv_request_log_messages(handle, "warn")
-        // 观察状态属性（position 由 PlayerEngine 的 tickTimer 主动读，避免高频事件）
+        // 观察状态属性：time-pos/duration 在事件线程写缓存，主线程只读缓存，
+        // 彻底避免同步 mpv_get_property 与 vo uninit 的 dispatch_sync(main_queue) 形成循环等待
         for prop in ["pause", "core-idle", "seeking", "eof-reached"] {
             _ = mpv_observe_property(handle, 0, prop, MPV_FORMAT_FLAG)
         }
         _ = mpv_observe_property(handle, 0, "duration", MPV_FORMAT_DOUBLE)
+        _ = mpv_observe_property(handle, 0, "time-pos", MPV_FORMAT_DOUBLE)
         let initRc = mpv_initialize(handle)
         mpvLog("mpv init rc=\(initRc) url=\(url.absoluteString.prefix(90)) headers=[\(headers.keys.joined(separator: ","))] start=\(startSec) softOnly=\(softOnly) isQuark=\(isQuark)")
         if initRc < 0 {
@@ -272,6 +286,7 @@ final class MpvCore: NSObject {
             }
             var propName = ""
             var propFlag: Int32 = 0
+            var propDouble: Double = 0
             var isEof = false
             var endError = 0
             var logLine = ""
@@ -280,6 +295,7 @@ final class MpvCore: NSObject {
                 if let name = p.name { propName = String(cString: name) }
                 // MPV_FORMAT_FLAG 的 C 基础类型是 int（32 位）
                 if p.format == MPV_FORMAT_FLAG, let pd = p.data { propFlag = pd.load(as: Int32.self) }
+                if p.format == MPV_FORMAT_DOUBLE, let pd = p.data { propDouble = pd.load(as: Double.self) }
             } else if id == MPV_EVENT_END_FILE, let data = e.data {
                 let ef = data.load(as: mpv_event_end_file.self)
                 isEof = (ef.reason == MPV_END_FILE_REASON_EOF)
@@ -291,6 +307,15 @@ final class MpvCore: NSObject {
                 logLine = "[\(prefix)] \(text.trimmingCharacters(in: .whitespacesAndNewlines))"
             }
             guard !token.isStopped else { break }
+            // 位置/时长在事件线程直接写缓存，不派发主线程（高频 time-pos 会刷爆主队列），
+            // 主线程读取 position/duration 时也从缓存取，实现零同步 mpv 调用。
+            if id == MPV_EVENT_PROPERTY_CHANGE && propName == "time-pos" {
+                self.setCachedPos(propDouble)
+                continue
+            }
+            if id == MPV_EVENT_PROPERTY_CHANGE && propName == "duration" {
+                self.setCachedDur(propDouble)
+            }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.handle == h else { return }
                 self.processEvent(id: id, propName: propName, propFlag: propFlag,
@@ -373,87 +398,113 @@ final class MpvCore: NSObject {
         }
     }
 
+    /// 在 cmdQueue 上串行执行同步 mpv 调用，主线程立即返回，绝不等待 mpv core。
+    /// handle 在队列执行时通过 lifeLock 读取：若 teardown 已排队在前面，则拿到 nil 直接跳过。
+    private func onCmdQueue(_ body: @escaping (OpaquePointer) -> Void) {
+        cmdQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.lifeLock.lock()
+            let h = self.handle
+            self.lifeLock.unlock()
+            guard let h = h else { return }
+            body(h)
+        }
+    }
+
     func play() {
         pausedIntent = false
-        guard let h = handle else { return }
-        var flag: Int32 = 0
-        _ = mpv_set_property(h, "pause", MPV_FORMAT_FLAG, &flag)
-        var rate = Double(rateIntent)
-        _ = mpv_set_property(h, "speed", MPV_FORMAT_DOUBLE, &rate)
+        let r = rateIntent
+        onCmdQueue { h in
+            var flag: Int32 = 0
+            _ = mpv_set_property(h, "pause", MPV_FORMAT_FLAG, &flag)
+            var rate = Double(r)
+            _ = mpv_set_property(h, "speed", MPV_FORMAT_DOUBLE, &rate)
+        }
     }
 
     func pause() {
         pausedIntent = true
-        guard let h = handle else { return }
-        var flag: Int32 = 1
-        _ = mpv_set_property(h, "pause", MPV_FORMAT_FLAG, &flag)
+        onCmdQueue { h in
+            var flag: Int32 = 1
+            _ = mpv_set_property(h, "pause", MPV_FORMAT_FLAG, &flag)
+        }
     }
 
     func seek(to sec: Double) {
-        guard sec >= 0, let h = handle else { return }
-        // 主动 seek 放行合法下降（同步抬高锚点，避免被误判为归零）
+        guard sec >= 0 else { return }
+        // 主动 seek 放行合法下降（同步抬高锚点，避免被误判为归零）；缓存同步推进，UI 立即读到目标位置
         anchorPos = max(0, sec)
         lastPos = sec
-        var target = sec
-        _ = mpv_set_property(h, "time-pos", MPV_FORMAT_DOUBLE, &target)
+        setCachedPos(sec)
+        onCmdQueue { h in
+            var target = sec
+            _ = mpv_set_property(h, "time-pos", MPV_FORMAT_DOUBLE, &target)
+        }
     }
 
     func setRate(_ r: Float) {
+        let prev = rateIntent
         rateIntent = r
-        guard let h = handle, !pausedIntent else { return }
-        if abs(currentRate(h) - r) < 0.01 { return }
-        var rate = Double(r)
-        _ = mpv_set_property(h, "speed", MPV_FORMAT_DOUBLE, &rate)
-    }
-
-    private func currentRate(_ h: OpaquePointer) -> Float {
-        var d: Double = 0
-        if mpv_get_property(h, "speed", MPV_FORMAT_DOUBLE, &d) == 0 { return Float(d) }
-        return rateIntent
-    }
-
-    /// 内嵌字幕轨（供 PlayerEngine.reportEmbeddedSubtitles 枚举，避免与本地叠加重复）
-    func embeddedSubtitleTracks() -> [(id: Int, name: String)] {
-        guard let h = handle,
-              let cntCStr = mpv_get_property_string(h, "track-list/count") else { return [] }
-        let cnt = Int(String(cString: cntCStr)) ?? 0
-        mpv_free(UnsafeMutableRawPointer(cntCStr))
-        var out: [(Int, String)] = []
-        for i in 0..<cnt {
-            guard let tCStr = mpv_get_property_string(h, "track-list/\(i)/type") else { continue }
-            let type = String(cString: tCStr)
-            mpv_free(UnsafeMutableRawPointer(tCStr))
-            guard type == "sub" else { continue }
-            var sidStr: String?
-            if let p = mpv_get_property_string(h, "track-list/\(i)/id") {
-                sidStr = String(cString: p); mpv_free(UnsafeMutableRawPointer(p))
-            }
-            var titleStr: String?
-            if let p = mpv_get_property_string(h, "track-list/\(i)/title") {
-                titleStr = String(cString: p); mpv_free(UnsafeMutableRawPointer(p))
-            }
-            let id = sidStr.flatMap { Int($0) } ?? i
-            let name = (titleStr?.isEmpty == false ? titleStr : "字幕 \(id)") ?? "字幕 \(id)"
-            out.append((id, name))
+        guard !pausedIntent, abs(prev - r) >= 0.01 else { return }
+        onCmdQueue { h in
+            var rate = Double(r)
+            _ = mpv_set_property(h, "speed", MPV_FORMAT_DOUBLE, &rate)
         }
-        return out
+    }
+
+    /// 内嵌字幕轨（供 PlayerEngine.reportEmbeddedSubtitles 枚举，避免与本地叠加重复）。
+    /// 在 cmdQueue 执行同步 mpv_get_property_string，结果回主线程，避免主线程阻塞等 core。
+    func embeddedSubtitleTracks(completion: @escaping ([(id: Int, name: String)]) -> Void) {
+        cmdQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.lifeLock.lock()
+            let h = self.handle
+            self.lifeLock.unlock()
+            var out: [(Int, String)] = []
+            if let h = h, let cntCStr = mpv_get_property_string(h, "track-list/count") {
+                let cnt = Int(String(cString: cntCStr)) ?? 0
+                mpv_free(UnsafeMutableRawPointer(cntCStr))
+                for i in 0..<cnt {
+                    guard let tCStr = mpv_get_property_string(h, "track-list/\(i)/type") else { continue }
+                    let type = String(cString: tCStr)
+                    mpv_free(UnsafeMutableRawPointer(tCStr))
+                    guard type == "sub" else { continue }
+                    var sidStr: String?
+                    if let p = mpv_get_property_string(h, "track-list/\(i)/id") {
+                        sidStr = String(cString: p); mpv_free(UnsafeMutableRawPointer(p))
+                    }
+                    var titleStr: String?
+                    if let p = mpv_get_property_string(h, "track-list/\(i)/title") {
+                        titleStr = String(cString: p); mpv_free(UnsafeMutableRawPointer(p))
+                    }
+                    let id = sidStr.flatMap { Int($0) } ?? i
+                    let name = (titleStr?.isEmpty == false ? titleStr : "字幕 \(id)") ?? "字幕 \(id)"
+                    out.append((id, name))
+                }
+            }
+            DispatchQueue.main.async { completion(out) }
+        }
     }
 
     func setEmbeddedSubtitle(_ id: Int?) {
-        guard let h = handle else { return }
-        _ = mpv_set_property_string(h, "sid", id.map { "\($0)" } ?? "no")
+        let sid = id.map { "\($0)" } ?? "no"
+        onCmdQueue { h in
+            _ = mpv_set_property_string(h, "sid", sid)
+        }
     }
 
     /// DASH 独立音轨挂载：audio-file 仅为 CLI 别名，libmpv 无效；FILE_LOADED 后 audio-add（对齐安卓）
     private func addPendingAudioIfNeeded() {
-        guard let audio = pendingAudio, !audio.isEmpty, !audioAdded, let h = handle else { return }
+        guard let audio = pendingAudio, !audio.isEmpty, !audioAdded else { return }
         audioAdded = true
-        let a0 = strdup("audio-add")
-        let a1 = strdup(audio)
-        var args: [UnsafePointer<CChar>?] = [UnsafePointer(a0), UnsafePointer(a1), nil]
-        let rc = mpv_command(h, &args)
-        free(a0); free(a1)
-        mpvLog("mpv audio-add rc=\(rc) url=\(audio.prefix(80))")
+        onCmdQueue { h in
+            let a0 = strdup("audio-add")
+            let a1 = strdup(audio)
+            var args: [UnsafePointer<CChar>?] = [UnsafePointer(a0), UnsafePointer(a1), nil]
+            let rc = mpv_command(h, &args)
+            free(a0); free(a1)
+            self.mpvLog("mpv audio-add rc=\(rc) url=\(audio.prefix(80))")
+        }
     }
 
     func teardown() {
@@ -473,9 +524,9 @@ final class MpvCore: NSObject {
         // 立即从视图摘除旧层，但保留强引用到 mpv 销毁完成（vo 仍持有该指针）
         oldLayer?.removeFromSuperlayer()
         if let h = h {
-            // 异步销毁：mpv core 线程退出时 vo uninit 会 dispatch_sync(main_queue)，
-            // 若主线程正同步阻塞在 mpv_terminate_destroy 上必死锁；放后台队列 + 等事件线程退出后销毁
-            destroyQueue.async { [weak self] in
+            // 销毁与所有命令串行在同一 cmdQueue：保证销毁前排队的控制命令已执行完，
+            // 且绝不在主线程同步调用 mpv_terminate_destroy（vo uninit 会 dispatch_sync(main_queue) 死锁）。
+            cmdQueue.async { [weak self] in
                 if let sem = sem {
                     mpv_wakeup(h)
                     if sem.wait(timeout: .now() + 2.0) == .timedOut {

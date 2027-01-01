@@ -590,19 +590,21 @@ final class PlayerEngine: NSObject {
         diag("set embedded subtitle (mpv) sid=\(index.map(String.init) ?? "no")", force: true)
     }
 
-    private func reportEmbeddedSubtitles() -> Bool {
-        guard loadedEngine == .mpv else { return false }
-        let tracks = mpv.embeddedSubtitleTracks()
-        let list = tracks.map { EmbeddedSubtitle(id: $0.id, name: $0.name) }
-        SubtitleStore.shared.updateEmbedded(list)
-        let lan = SubtitleStore.shared.selectedLan
-        if lan.hasPrefix("emb:"), let idx = Int(lan.dropFirst(4)), list.contains(where: { $0.id == idx }) {
-            setEmbeddedSubtitle(idx)
-        } else {
-            setEmbeddedSubtitle(nil)
+    private func reportEmbeddedSubtitles(completion: @escaping (Bool) -> Void) {
+        guard loadedEngine == .mpv else { completion(false); return }
+        mpv.embeddedSubtitleTracks { [weak self] tracks in
+            guard let self = self else { return }
+            let list = tracks.map { EmbeddedSubtitle(id: $0.id, name: $0.name) }
+            SubtitleStore.shared.updateEmbedded(list)
+            let lan = SubtitleStore.shared.selectedLan
+            if lan.hasPrefix("emb:"), let idx = Int(lan.dropFirst(4)), list.contains(where: { $0.id == idx }) {
+                self.setEmbeddedSubtitle(idx)
+            } else {
+                self.setEmbeddedSubtitle(nil)
+            }
+            self.diag("embedded subtitle tracks (mpv)=\(list.map { "\($0.id):\($0.name)" }.joined(separator: ","))", force: true)
+            completion(!list.isEmpty)
         }
-        diag("embedded subtitle tracks (mpv)=\(list.map { "\($0.id):\($0.name)" }.joined(separator: ","))", force: true)
-        return !list.isEmpty
     }
 
     var position: Double {
@@ -712,18 +714,21 @@ final class PlayerEngine: NSObject {
     }
     private var mpvEndedReported = false
 
-    /// 首次进入 playing 后枚举内嵌字幕轨（VLC / mpv 共用）：多次固定延迟重试，拿到轨即停，最多 8 秒。
+    /// 首次进入 playing 后枚举内嵌字幕轨：每个播放实例只排程一轮，拿到轨即停，最多 8 秒。
+    /// 旧实现每次 .playing 事件都可能重排一轮（日志实证 9 组重复 sid=no / track-list 同步读），
+    /// 既浪费主线程又在片尾放大阻塞风险；用 subtitleProbeScheduledGen 保证每实例只排一次。
+    private var subtitleProbeScheduledGen: Int = -1
     private func scheduleEmbeddedSubtitleProbe() {
-        if embeddedReportedGen != playGeneration {
-            let gen = playGeneration
-            setEmbeddedSubtitle(nil)
-            var done = false
-            for delay in [0.4, 1.0, 1.8, 2.8, 4.0, 6.0, 8.0] {
-                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                    guard let self = self, !done, self.playGeneration == gen, !self.suspended else { return }
-                    let got = self.reportEmbeddedSubtitles()
+        guard subtitleProbeScheduledGen != playGeneration else { return }
+        subtitleProbeScheduledGen = playGeneration
+        let gen = playGeneration
+        setEmbeddedSubtitle(nil)
+        for delay in [0.4, 1.0, 1.8, 2.8, 4.0, 6.0, 8.0] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self = self, self.embeddedReportedGen != gen,
+                      self.playGeneration == gen, !self.suspended else { return }
+                self.reportEmbeddedSubtitles { got in
                     if got || delay >= 8.0 {
-                        done = true
                         self.embeddedReportedGen = gen
                     }
                 }

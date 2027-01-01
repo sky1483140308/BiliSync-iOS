@@ -1378,7 +1378,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         //   所以暂停/复播标志跟随任意非自己回显的来源；位置纠偏 / doSeek 仍只认房主，防止成员互拽进度。
         // 必须有明确成员来源（nil 占位状态保持忽略，不触发跟随）
         if let sb = setBy, sb != state.roomOwner {
-            let t = max(0, position + (paused ? 0 : messageAge))
+            let t = cappedRoomTarget(position + (paused ? 0 : messageAge))
             let now = Date()
             let localPos = reportPosition()
             if paused {
@@ -1422,7 +1422,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 房主进度 = 唯一事实来源
         recordOwnerState(position, paused: paused, messageAge: messageAge)
         let localPos = reportPosition()
-        let target = max(0, position + (paused ? 0 : messageAge))
+        let target = cappedRoomTarget(position + (paused ? 0 : messageAge))
         let now = Date()
 
         // 进房首次跟随的预览态：先对齐房主进度，房主在播则自动起播
@@ -1629,6 +1629,16 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private func reportPosition() -> Double {
         let p = PlayerEngine.shared.position
         return p.isFinite && p >= 0 ? p : state.posSec
+    }
+
+    /// 房间位置经 messageAge 补偿后可能越过片尾（现场实锤 202.989+补偿→203.403 直接 seek 到 EOF），
+    /// 使成员先于房主进入片尾处理流程。上限压到 duration-0.5，避免补偿把本机推过 EOF。
+    private func cappedRoomTarget(_ raw: Double) -> Double {
+        let dur = PlayerEngine.shared.duration
+        if dur.isFinite, dur > 1.0 {
+            return min(max(0, raw), dur - 0.5)
+        }
+        return max(0, raw)
     }
 
     func getLocalState() -> (position: Double, paused: Bool, doSeek: Bool)? {
