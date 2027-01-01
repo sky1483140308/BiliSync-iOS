@@ -23,14 +23,33 @@ final class MpvCore: NSObject {
     enum Ev { case playing, paused, buffering, ended, error }
     var onEvent: ((Ev, Double, Double) -> Void)?
 
+    /// 每次 load 独立的运行令牌：teardown 只停止本轮事件线程，避免旧线程误读新一轮的
+    /// running=true 而永不退出（曾导致销毁旧 handle 时与旧事件线程竞争）
+    private final class RunToken {
+        private let lock = NSLock()
+        private var stopped = false
+        func stop() { lock.lock(); stopped = true; lock.unlock() }
+        var isStopped: Bool { lock.lock(); defer { lock.unlock() }; return stopped }
+    }
+
     private var handle: OpaquePointer?
-    private var running = false
+    private var runToken: RunToken?
     /// 保护 handle / eventThread / teardown 的串行化，避免 load 与 deinit 并发销毁
     private let lifeLock = NSLock()
-    /// eventLoop 退出信号：teardown 先 mpv_terminate 唤醒 wait_event，等该信号后再 mpv_destroy
+    /// eventLoop 退出信号：teardown 先 mpv_wakeup 唤醒 wait_event，等该信号后再销毁
     private var doneSem: DispatchSemaphore?
+    /// mpv 销毁串行队列：不得在主线程同步 mpv_terminate_destroy —— vo_avfoundation 的 uninit()
+    /// 在非 composite 模式下会 dispatch_sync(main_queue)，主线程若正阻塞在销毁调用上会死锁。
+    /// 异步销毁同时保留旧 displayLayer 生命周期到销毁完成，避免 vo 访问已释放图层。
+    private let destroyQueue = DispatchQueue(label: "MpvCore.destroy", qos: .utility)
     private var displayLayer: AVSampleBufferDisplayLayer?
     private weak var layerView: UIView?
+    /// DASH 独立音频轨：mpv 的 audio-file 是 CLI 别名（OPT_CLI_ALIAS），libmpv API 设置不生效，
+    /// 必须在 MPV_EVENT_FILE_LOADED 后用 audio-add 命令挂载（与安卓 MpvView 对齐）。
+    private var pendingAudio: String?
+    private var audioAdded = false
+    /// 最近一次 mpv 失败原因（init/loadfile/end_file 错误码），供 player_i.log 诊断
+    private(set) var lastError: String = ""
 
     private(set) var lastPos: Double = 0
     private(set) var lastDur: Double = 0
@@ -104,6 +123,9 @@ final class MpvCore: NSObject {
         mpvSeeking = false
         mpvEnded = false
         mpvFailed = false
+        lastError = ""
+        pendingAudio = (audioUrl?.isEmpty == false) ? audioUrl : nil
+        audioAdded = false
         layerView = view
 
         // 创建 AVSampleBufferDisplayLayer 作为 vo=avfoundation 的绘制目标
@@ -114,12 +136,15 @@ final class MpvCore: NSObject {
         displayLayer = layer
 
         guard let handle = mpv_create() else {
+            lastError = "mpv_create failed"
             mpvLog("mpv_create FAILED")
             mpvFailed = true
             DispatchQueue.main.async { self.onEvent?(.error, self.lastPos, self.lastDur) }
             return
         }
+        lifeLock.lock()
         self.handle = handle
+        lifeLock.unlock()
         _ = mpv_set_option_string(handle, "config", "no")
         // wid 必须是 AVSampleBufferDisplayLayer 对象指针（mpv vo_avfoundation 协议）
         var wid = Int64(bitPattern: UInt64(UInt(bitPattern: Unmanaged.passUnretained(layer).toOpaque())))
@@ -158,7 +183,9 @@ final class MpvCore: NSObject {
             _ = mpv_set_option_string(handle, "http-header-fields", hdrFields)
         }
         if let audio = audioUrl, !audio.isEmpty {
-            _ = mpv_set_option_string(handle, "audio-file", audio)
+            // 注意：不能在这里设 audio-file —— 它是 CLI 别名（OPT_CLI_ALIAS）libmpv 无效；
+            // 已记入 pendingAudio，等 FILE_LOADED 后由 audio-add 命令挂载
+            mpvLog("mpv pending audio url=\(audio.prefix(80))")
         }
         // start 让 mpv 打开流时直接定位，避免起播后 seek 被吞
         if startSec > 0.5 {
@@ -176,6 +203,8 @@ final class MpvCore: NSObject {
         mpvLog("mpv init rc=\(initRc) url=\(url.absoluteString.prefix(90)) headers=[\(headers.keys.joined(separator: ","))] start=\(startSec) softOnly=\(softOnly) isQuark=\(isQuark)")
         if initRc < 0 {
             mpvFailed = true
+            lastError = "mpv_initialize rc=\(initRc)"
+            mpvLog("mpv initialize FAILED rc=\(initRc)")
             DispatchQueue.main.async { self.onEvent?(.error, self.lastPos, self.lastDur) }
             return
         }
@@ -187,13 +216,15 @@ final class MpvCore: NSObject {
         mpvLog("mpv loadfile rc=\(loadRc)")
         if loadRc < 0 {
             mpvFailed = true
+            lastError = "loadfile rc=\(loadRc)"
             DispatchQueue.main.async { self.onEvent?(.error, self.lastPos, self.lastDur) }
             return
         }
         let sem = DispatchSemaphore(value: 0)
+        let token = RunToken()
         doneSem = sem
-        running = true
-        let th = Thread { [weak self] in self?.runEventLoop(handle, done: sem) }
+        runToken = token
+        let th = Thread { [weak self] in self?.runEventLoop(handle, done: sem, token: token) }
         th.name = "MpvCore.events"
         th.stackSize = 512 * 1024
         eventThread = th
@@ -207,16 +238,27 @@ final class MpvCore: NSObject {
          .replacingOccurrences(of: ",", with: "\\,")
     }
 
-    private func runEventLoop(_ h: OpaquePointer, done: DispatchSemaphore) {
-        // 结束时发信号：teardown 会先 mpv_terminate 唤醒 wait_event，等本线程彻底退出后
-        // 才 mpv_destroy(h)，杜绝「事件线程还在 mpv_wait_event(h) 时 h 已被释放」的 use-after-free 崩溃
+    private func runEventLoop(_ h: OpaquePointer, done: DispatchSemaphore, token: RunToken) {
+        // 结束时发信号：teardown 会先 mpv_wakeup 唤醒 wait_event，等本线程彻底退出后
+        // 才 mpv_terminate_destroy(h)，杜绝「事件线程还在 mpv_wait_event(h) 时 h 已被释放」的 use-after-free 崩溃
         defer { done.signal() }
-        while running {
+        while !token.isStopped {
             guard let ev = mpv_wait_event(h, 0.2) else { continue }
             let e = ev.pointee
             let id = e.event_id
             if id == MPV_EVENT_NONE { continue }
-            if id == MPV_EVENT_SHUTDOWN { break }
+            if id == MPV_EVENT_SHUTDOWN {
+                // 非主动 teardown 时收到 SHUTDOWN（token 未停）→ 视为播放错误
+                if !token.isStopped {
+                    DispatchQueue.main.async { [weak self] in
+                        guard let self = self, self.handle == h else { return }
+                        self.mpvFailed = true
+                        self.lastError = "unexpected shutdown"
+                        self.onEvent?(.error, self.position, self.duration)
+                    }
+                }
+                break
+            }
             var propName = ""
             var propFlag: Int32 = 0
             var isEof = false
@@ -237,7 +279,7 @@ final class MpvCore: NSObject {
                 let text = m.text.map { String(cString: $0) } ?? ""
                 logLine = "[\(prefix)] \(text.trimmingCharacters(in: .whitespacesAndNewlines))"
             }
-            guard running else { break }
+            guard !token.isStopped else { break }
             DispatchQueue.main.async { [weak self] in
                 guard let self = self, self.handle == h else { return }
                 self.processEvent(id: id, propName: propName, propFlag: propFlag,
@@ -250,7 +292,12 @@ final class MpvCore: NSObject {
                               isEof: Bool, endError: Int, logLine: String) {
         if !logLine.isEmpty { mpvLog("mpv " + logLine) }
         switch id {
-        case MPV_EVENT_FILE_LOADED, MPV_EVENT_PLAYBACK_RESTART:
+        case MPV_EVENT_FILE_LOADED:
+            mpvEnded = false
+            mpvFailed = false
+            addPendingAudioIfNeeded()
+            emitCurrent()
+        case MPV_EVENT_PLAYBACK_RESTART:
             mpvEnded = false
             mpvFailed = false
             emitCurrent()
@@ -271,14 +318,10 @@ final class MpvCore: NSObject {
                 onEvent?(.ended, position, duration)
             } else if endError != 0 {
                 mpvFailed = true
-                mpvLog("mpv end_file error=\(endError)")
-                onEvent?(.error, position, duration)
-            }
-        case MPV_EVENT_SHUTDOWN:
-            // 非主动 teardown 时收到 shutdown = mpv 意外退出，视为播放错误
-            if running {
-                mpvFailed = true
-                mpvLog("mpv unexpected shutdown")
+                var msg = ""
+                if let c = mpv_error_string(Int32(endError)) { msg = String(cString: c) }
+                lastError = "end_file error=\(endError) \(msg)"
+                mpvLog("mpv end_file error=\(endError) \(msg)")
                 onEvent?(.error, position, duration)
             }
         default:
@@ -371,31 +414,50 @@ final class MpvCore: NSObject {
         _ = mpv_set_property_string(h, "sid", id.map { "\($0)" } ?? "no")
     }
 
+    /// DASH 独立音轨挂载：audio-file 仅为 CLI 别名，libmpv 无效；FILE_LOADED 后 audio-add（对齐安卓）
+    private func addPendingAudioIfNeeded() {
+        guard let audio = pendingAudio, !audio.isEmpty, !audioAdded, let h = handle else { return }
+        audioAdded = true
+        let a0 = strdup("audio-add")
+        let a1 = strdup(audio)
+        var args: [UnsafePointer<CChar>?] = [UnsafePointer(a0), UnsafePointer(a1), nil]
+        let rc = mpv_command(h, &args)
+        free(a0); free(a1)
+        mpvLog("mpv audio-add rc=\(rc) url=\(audio.prefix(80))")
+    }
+
     func teardown() {
         lifeLock.lock()
-        running = false
+        let token = runToken
         let h = handle
         let sem = doneSem
+        let oldLayer = displayLayer
+        token?.stop()
+        runToken = nil
         handle = nil
         doneSem = nil
+        eventThread = nil
+        displayLayer = nil
         lifeLock.unlock()
 
+        // 立即从视图摘除旧层，但保留强引用到 mpv 销毁完成（vo 仍持有该指针）
+        oldLayer?.removeFromSuperlayer()
         if let h = h {
-            if let sem = sem {
-                // mpv_wakeup 立即唤醒阻塞在 mpv_wait_event 的事件线程（running 已置 false，
-                // 事件线程退出循环并 signal），等它彻底退出后再销毁 h，避免后台线程仍持有
-                // 悬垂句柄而崩溃（iPad 切 mpv 闪退根因）
-                mpv_wakeup(h)
-                _ = sem.wait(timeout: .now() + 2.0)
-                mpv_terminate_destroy(h)
-            } else {
-                // 尚未启动事件线程（mpv_initialize / loadfile 失败直接返回）
-                mpv_terminate_destroy(h)
+            // 异步销毁：mpv core 线程退出时 vo uninit 会 dispatch_sync(main_queue)，
+            // 若主线程正同步阻塞在 mpv_terminate_destroy 上必死锁；放后台队列 + 等事件线程退出后销毁
+            destroyQueue.async { [weak self] in
+                if let sem = sem {
+                    mpv_wakeup(h)
+                    if sem.wait(timeout: .now() + 2.0) == .timedOut {
+                        self?.mpvLog("mpv teardown wait eventThread timeout")
+                    }
+                }
+                // oldLayer 强引用保持到 mpv 完全销毁（vo 持有其裸指针，提前释放会野指针）
+                withExtendedLifetime(oldLayer) {
+                    mpv_terminate_destroy(h)
+                }
             }
         }
-        eventThread = nil
-        displayLayer?.removeFromSuperlayer()
-        displayLayer = nil
         layerView = nil
         lastPos = 0
         lastDur = 0
@@ -405,6 +467,8 @@ final class MpvCore: NSObject {
         mpvSeeking = false
         mpvEnded = false
         mpvFailed = false
+        pendingAudio = nil
+        audioAdded = false
     }
 
     private let mpvLogURL: URL? = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)

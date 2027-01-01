@@ -1005,6 +1005,7 @@ final class PlayerEngine: NSObject {
         case .playing:
             hasStarted = true
             if pos > 0.5 { lastGoodPos = pos }
+            scheduleEmbeddedSubtitleProbe()
             if intendedPaused {
                 mpv.pause()
             } else {
@@ -1019,15 +1020,35 @@ final class PlayerEngine: NSObject {
             if pos > 0.5 { lastGoodPos = max(lastGoodPos, pos) }
         case .ended:
             onStateChange?(false, dur, dur)
+            syncMediaCenter(playing: false)
             if !mpvEndedReported, Date() >= ignoreStaleUntil {
                 mpvEndedReported = true
                 onEnd?()
             }
         case .error:
-            diag("mpv error event pos=\(pos)", force: true)
+            diag("mpv error event pos=\(pos) err=\(mpv.lastError)", force: true)
         }
     }
     private var mpvEndedReported = false
+
+    /// 首次进入 playing 后枚举内嵌字幕轨（VLC / mpv 共用）：多次固定延迟重试，拿到轨即停，最多 8 秒。
+    private func scheduleEmbeddedSubtitleProbe() {
+        if embeddedReportedGen != playGeneration {
+            let gen = playGeneration
+            setEmbeddedSubtitle(nil)
+            var done = false
+            for delay in [0.4, 1.0, 1.8, 2.8, 4.0, 6.0, 8.0] {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                    guard let self = self, !done, self.playGeneration == gen, !self.suspended else { return }
+                    let got = self.reportEmbeddedSubtitles()
+                    if got || delay >= 8.0 {
+                        done = true
+                        self.embeddedReportedGen = gen
+                    }
+                }
+            }
+        }
+    }
 
     // MARK: - AVPlayer 内核（第二引擎，兜底）
 
@@ -1187,24 +1208,8 @@ final class PlayerEngine: NSObject {
             hasStarted = true
             watchdog?.cancel(); watchdog = nil
             applyPendingSeekIfNeeded()
-            // 首次进入 playing 后枚举内嵌字幕轨；夸克起播常长时间 buffering，固定 0.4/1.5s 两次
-            // 可能都撞上 buffering 而跳过，导致这一代永远识别不到内嵌轨。改为多次固定延迟重试，
-            // 且 buffering 期间也尝试（VLC 此时轨道信息通常已就绪）；拿到轨即停，最多 8 秒。
-            if embeddedReportedGen != playGeneration {
-                let gen = playGeneration
-                setEmbeddedSubtitle(nil)
-                var done = false
-                for delay in [0.4, 1.0, 1.8, 2.8, 4.0, 6.0, 8.0] {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-                        guard let self = self, !done, self.playGeneration == gen, !self.suspended else { return }
-                        let got = self.reportEmbeddedSubtitles()
-                        if got || delay >= 8.0 {
-                            done = true
-                            self.embeddedReportedGen = gen
-                        }
-                    }
-                }
-            }
+            // 首次进入 playing 后枚举内嵌字幕轨（与 mpv 共用的多次延迟探测）
+            scheduleEmbeddedSubtitleProbe()
             // 远端暂停/缓冲期暂停意图都应生效，不能只依赖起播时的 lastSpec.paused
             if intendedPaused {
                 player.pause()
