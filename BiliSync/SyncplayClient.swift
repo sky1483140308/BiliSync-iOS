@@ -8,7 +8,7 @@ import Darwin
  * - 收到 State 立即回显一次 State（带 latencyCalculation）
  * - ignoringOnTheFly 状态机、{"List":null} 原样发送、12.5s 保活
  * - Chat 私有前缀：SYNCSPEED|（倍速）、SYNCLINK|（直链分片 ≤148 字符）、
- *   SYNCOWNER|（房主昵称）、SYNCDESTROY|（房主解散房间）
+ *   SYNCOWNER|（房主昵称）、SYNCDESTROY|（房主解散房间）、SYNCMKVREQ|（MKV 缺口补发请求）
  */
 final class SyncplayClient {
     static let speedPrefix = "\u{0001}SYNCSPEED|"
@@ -16,6 +16,7 @@ final class SyncplayClient {
     static let ownerPrefix = "\u{0001}SYNCOWNER|"
     static let destroyPrefix = "\u{0001}SYNCDESTROY|"
     static let requestPlayPrefix = "\u{0001}SYNCREQPLAY|"
+    static let mkvReqPrefix = "\u{0001}SYNCMKVREQ|"
 
     protocol Callbacks: AnyObject {
         func onStatus(_ text: String)
@@ -32,6 +33,8 @@ final class SyncplayClient {
         func onRoomDestroy()
         /// 新成员已对齐房主进度，请求房主自动启播（SYNCREQPLAY|）：仅房主响应，统一发播放态
         func onRequestOwnerPlay()
+        /// 成员检测到 MKV 元数据缺口/过期，请求房主补发直链（SYNCMKVREQ|）：仅房主响应
+        func onMkvRepublishRequest(_ fileId: String)
         func getLocalState() -> (position: Double, paused: Bool, doSeek: Bool)?
     }
 
@@ -194,6 +197,14 @@ final class SyncplayClient {
     func sendRequestOwnerPlay() {
         guard logged else { return }
         let payload = SyncplayClient.requestPlayPrefix + room.trimmingCharacters(in: .whitespaces)
+        guard payload.count <= 148 else { return }
+        DispatchQueue.main.async { [weak self] in self?.send(["Chat": payload]) }
+    }
+
+    /// 成员检测到 MKV 直链缺口/过期，请求房主补发（带 fileId，仅房主响应，800ms 节流）
+    func sendMkvRepublishRequest(_ fileId: String) {
+        guard logged else { return }
+        let payload = SyncplayClient.mkvReqPrefix + fileId
         guard payload.count <= 148 else { return }
         DispatchQueue.main.async { [weak self] in self?.send(["Chat": payload]) }
     }
@@ -565,6 +576,14 @@ final class SyncplayClient {
                                 guard let self = self, self.running.value else { return }
                                 self.callbacks?.onRequestOwnerPlay()
                             }
+                        }
+                    } else if m.hasPrefix(SyncplayClient.mkvReqPrefix) {
+                        // MKV 缺口补发请求：忽略自身回显；上层仅房主响应，800ms 节流
+                        if u == self.username { continue }
+                        let fid = String(m.dropFirst(SyncplayClient.mkvReqPrefix.count)).trimmingCharacters(in: .whitespacesAndNewlines)
+                        DispatchQueue.main.async { [weak self] in
+                            guard let self = self, self.running.value else { return }
+                            self.callbacks?.onMkvRepublishRequest(fid)
                         }
                     } else {
                         // Syncplay 会把普通 Chat 广播回发送者自身：自己的消息已在 sendChat 本地插入

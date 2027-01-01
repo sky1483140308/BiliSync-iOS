@@ -775,6 +775,13 @@ struct PlayerView: View {
                     .font(Theme.Typo.caption()).foregroundColor(.white.opacity(0.78)).lineLimit(1)
             }
             Spacer(minLength: 2)
+            // 全屏「选P」：点击打开右侧小窗（partsPanel）选集，与安卓 btnParts 一致；仅全屏横屏可见
+            if landscape && !padRegular {
+                Button { togglePartsPanel() } label: {
+                    Text("选P").font(Theme.Typo.sub(.semibold)).foregroundColor(.white)
+                }
+                .accessibilityLabel("选P：打开分P列表")
+            }
             // 房间观众：纯线性图标 + 人数（无胶囊背景，对齐安卓 roomPill）
             if !state.currentRoom.isEmpty {
                 HStack(spacing: 3) {

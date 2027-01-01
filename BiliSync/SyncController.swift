@@ -57,6 +57,22 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var lastAppliedAt: Date = Date.distantPast
     private var lastFollowedFileId: String = ""
     private var lastFollowedAt: Date = Date.distantPast
+    // MKV 三端同步状态机（重复判定 / 冲突保护 / 失败重试 / 最终一致性）
+    private var lastMkvInfo: MkvSync.MkvInfo? = nil
+    private var mkvState = MkvSync.State.idle
+    private var lastMkvRepublishAt: Date = Date.distantPast
+    private var lastMkvReqAt: Date = Date.distantPast
+    private func requestMkvRepublish(_ fileId: String) {
+        let now = Date()
+        if now.timeIntervalSince(lastMkvReqAt) < 1.2 { return }
+        lastMkvReqAt = now
+        let from = mkvState
+        mkvState = .retry
+        let info = lastMkvInfo ?? MkvSync.MkvInfo(fileId: fileId, fileName: "", fileFormat: MkvSync.formatMkv,
+                                                  durationSec: 0, resolution: "", page: 1, subFid: "", sentAt: 0, isMkv: true)
+        MkvSync.log(from, mkvState, info, "request republish")
+        client?.sendMkvRepublishRequest(fileId)
+    }
     // 对齐安卓 onRoomUsers：检测新成员加入，房主补发直链与房间倍速
     private var lastUsers: [String] = []
     private var roomUsersKnown = false
@@ -290,6 +306,22 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         state.roomOwner = nickname
         client?.roomOwner = nickname
         SyncplayClient.sdiag("onRoomOwner \(nickname) my=\(state.nickname) isOwner=\(isOwner)")
+    }
+
+    func onMkvRepublishRequest(_ fileId: String) {
+        // 仅房主响应成员 MKV 缺口补发（失败重试），800ms 节流防风暴
+        guard isOwner else { return }
+        let now = Date()
+        if now.timeIntervalSince(lastMkvRepublishAt) < 0.8 { return }
+        guard let last = state.lastPublishedLink else { return }
+        if !fileId.isEmpty && last.fileId != fileId { return }
+        lastMkvRepublishAt = now
+        MkvSync.log(.waiting, .retry,
+                    MkvSync.MkvInfo(fileId: last.fileId, fileName: last.fileName, fileFormat: last.fileFormat,
+                                    durationSec: last.durationSec, resolution: last.resolution, page: last.page,
+                                    subFid: last.subFid, sentAt: last.sentAt, isMkv: MkvSync.isMkv(last.title, last.fileFormat)),
+                    "republish on MKVREQ")
+        sendDirectLink(last)
     }
 
     func onRoomDestroy() {
@@ -911,7 +943,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             // 空合集序列化为省略字段（Gson/安卓端 seasonEpisodes 为 null 时同样省略）。
             seasonTitle: res.seasonTitle,
             seasonEpisodes: res.seasonEpisodes.isEmpty ? nil : res.seasonEpisodes,
-            seasonIndex: res.seasonIndex
+            seasonIndex: res.seasonIndex,
+            // MKV 三端同步契约：格式与规范化文件名由房主单一权威下发，成员据此做重复/冲突判定
+            fileFormat: MkvSync.isMkv(res.title, nil) ? MkvSync.formatMkv : "",
+            fileName: MkvSync.canonicalFileName(res.title)
         )
     }
 
@@ -1224,6 +1259,18 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     }
 
     func onRemoteDirectLink(_ json: String) {
+        // 仅对 MKV 启用一致性保障：重复文件判定 + 冲突（同 sentAt 不同元数据拒绝）
+        let mkv = MkvSync.fromJson(json)
+        if let m = mkv, m.isMkv {
+            if !MkvSync.shouldAccept(prev: lastMkvInfo, incoming: m) {
+                MkvSync.log(mkvState, mkvState, m, "dup-or-conflict ignored")
+                return
+            }
+            let from = mkvState
+            mkvState = .applied
+            lastMkvInfo = m
+            MkvSync.log(from, mkvState, m)
+        }
         guard let d = json.data(using: .utf8) else { return }
         let decoded: DirectLink
         do {
@@ -1235,7 +1282,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         let dl = decoded
         guard dl.fresh() else {
             SyncplayClient.sdiag("onRemoteDirectLink stale file=\(dl.fileId) sentAt=\(dl.sentAt)")
+            // MKV 直链过期：请求房主补发（失败重试）
+            if let m = mkv, m.isMkv { requestMkvRepublish(m.fileId) }
             return
+        }
+        // MKV 缺口检测（缺 fileName/fileFormat 字段或 fileId 不一致）：请求房主补发
+        if let m = mkv, m.isMkv, (m.fileName.isEmpty || m.fileFormat.isEmpty), !isOwner {
+            requestMkvRepublish(m.fileId)
         }
         SyncplayClient.sdiag("onRemoteDirectLink file=\(dl.fileId) pending=\(state.pendingRoomFileId) cur=\(state.result?.roomFileId ?? "") publisher=\(isPublisher)")
         // 先缓存（只保留 sentAt 更新的直链，避免晚到的旧片源直链覆盖新直链）。
@@ -1243,6 +1296,11 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 不能丢弃缓存，否则随后 Set.file 到达时找不到新片源直链只能重新解析。
         if state.directLink == nil || dl.sentAt >= (state.directLink?.sentAt ?? 0) {
             state.directLink = dl
+        }
+        if let m = mkv, m.isMkv {
+            let from = mkvState
+            mkvState = .converged
+            MkvSync.log(from, mkvState, m)
         }
         let expected = state.pendingRoomFileId
         if !expected.isEmpty, !sameFileId(expected, dl.fileId) {

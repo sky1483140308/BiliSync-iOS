@@ -122,12 +122,16 @@ struct DirectLink: Codable {
     var seasonTitle: String = ""
     var seasonEpisodes: [SeasonEpisode]? = nil
     var seasonIndex: Int = 0
+    /// MKV 三端同步契约：格式与规范化文件名，由房主 DirectLink 单一权威下发，成员据此做重复/冲突判定
+    var fileFormat: String = ""
+    var fileName: String = ""
 
     enum CodingKeys: String, CodingKey {
         case fileId, videoUrl, audioUrl, playUrl, isDash, quality, durationSec
         case title, sentAt, cookie, referrer, userAgent, sourceKind, pages
         case subFid, subName, cover, resolution, page
         case seasonTitle, seasonEpisodes, seasonIndex
+        case fileFormat, fileName
     }
 
     static let ttlMs: Int64 = 20 * 60 * 1000
@@ -167,6 +171,9 @@ extension DirectLink {
         seasonTitle = try c.decodeIfPresent(String.self, forKey: .seasonTitle) ?? ""
         seasonEpisodes = try c.decodeIfPresent([SeasonEpisode].self, forKey: .seasonEpisodes)
         seasonIndex = try c.decodeIfPresent(Int.self, forKey: .seasonIndex) ?? 0
+        // MKV 三端同步契约：旧版 JSON 缺字段时按空值兼容
+        fileFormat = try c.decodeIfPresent(String.self, forKey: .fileFormat) ?? ""
+        fileName = try c.decodeIfPresent(String.self, forKey: .fileName) ?? ""
     }
 }
 
