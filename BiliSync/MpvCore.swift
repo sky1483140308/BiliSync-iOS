@@ -146,6 +146,11 @@ final class MpvCore: NSObject {
         self.handle = handle
         lifeLock.unlock()
         _ = mpv_set_option_string(handle, "config", "no")
+        // MPVKit 这个分支删掉了上游「默认关闭 TLS 校验」补丁，tls-verify 默认 true；
+        // 但内嵌 GnuTLS 无 iOS 系统根证书库，连 B站/夸克 HTTPS 直链全部报
+        // 「Peer certificate failed verification」(-13)。必须显式关闭校验
+        // （对齐 Streamyfin：每个播放器都要自行设置 tls-verify/tls-ca-file）。
+        _ = mpv_set_option_string(handle, "tls-verify", "no")
         // wid 必须是 AVSampleBufferDisplayLayer 对象指针（mpv vo_avfoundation 协议）
         var wid = Int64(bitPattern: UInt64(UInt(bitPattern: Unmanaged.passUnretained(layer).toOpaque())))
         _ = mpv_set_option(handle, "wid", MPV_FORMAT_INT64, &wid)
