@@ -1345,10 +1345,10 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         joinPreviewTarget = max(joinPreviewTarget, position)
     }
 
-    /// 成员=纯跟随房主（SyncWe 式权限模型，大扫除版）：
-    ///  · 只处理 setBy==roomOwner 的状态；无主占位/其他成员状态一律无视
-    ///  · 房主拖动(doSeek)立即跟随；暂停/复播无条件跟随
-    ///  · 位置纠偏双向跟随房主（成员拖动已禁用，不存在互相拉扯）
+    /// 成员=跟随房间（SyncWe 式权限模型，与安卓 173de31 对齐）：
+    ///  · 位置纠偏/房主拖动(doSeek)只认 setBy==roomOwner；无主占位无视
+    ///  · 暂停/复播标志跟随任意非自己回显的房间 playstate（任何成员都能暂停房间，不能只认房主 setBy）
+    ///  · 暂停/复播瞬间若本机与房间位置差 >2~2.5s 先 seekWhenReady 对齐，避免恢复后长期错位
     ///  · 之前叠的切源窗口/sync-hold/风暴暂停/nosetby/接近豁免等守卫全部删除——
     ///    它们层层叠加互相打架，正是「同步失效」的根源
     func onGlobalState(_ position: Double, _ paused: Bool, _ doSeek: Bool, _ setBy: String?, _ messageAge: Double) {
@@ -1368,8 +1368,53 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             }
             return
         }
-        // ③ 本机是成员：只认房主。房主未确立（刚进房/独立播放）时先不处理，等 OWNER 广播后自动开始跟随
-        guard !state.roomOwner.isEmpty, setBy == state.roomOwner else { return }
+        // ③ 本机是成员：房主未确立（刚进房/独立播放）时先不处理，等 OWNER 广播后自动开始跟随
+        guard !state.roomOwner.isEmpty else { return }
+
+        // ③-a 非房主来源的房间 playstate（例如其他成员 二桥 暂停/复播）：
+        //   Syncplay 的 playstate 是「房间级」权威，任何成员暂停都会把房间置 paused=true（setBy=该成员）；
+        //   旧实现直接 return 忽略 → 本机继续播并上报 paused=false，把服务端房间态顶回播放中，
+        //   暂停方再发 paused=true……全房 paused 每 0.5s 乒乓（安卓日志实锤：二桥 paused@400.57 ↔ 三更 playing@406）。
+        //   所以暂停/复播标志跟随任意非自己回显的来源；位置纠偏 / doSeek 仍只认房主，防止成员互拽进度。
+        if setBy != state.roomOwner {
+            let t = max(0, position + (paused ? 0 : messageAge))
+            let now = Date()
+            let localPos = reportPosition()
+            if paused {
+                if !PlayerEngine.shared.pauseIntended {
+                    // 暂停前偏差过大先对齐房间位置再停，避免恢复后差几秒
+                    if t > 1.0, abs(localPos - t) > 2.5 {
+                        PlayerEngine.shared.seekWhenReady(t)
+                        state.posSec = t
+                        stableUntil = now.addingTimeInterval(0.8)
+                    }
+                    cancelAutoNext()
+                    PlayerEngine.shared.setPaused(true)
+                    state.paused = true
+                    globalPaused = true
+                    localPauseAck = true
+                    state.toast("\(setBy ?? "成员") 暂停了播放")
+                    SyncplayClient.sdiag("member \(setBy ?? "?") paused -> follow")
+                }
+                return
+            }
+            // 本机刚暂停、房主还没确认（在途的 playing 状态）：不恢复也不纠偏
+            if PlayerEngine.shared.pauseIntended && !localPauseAck { return }
+            if PlayerEngine.shared.pauseIntended {
+                PlayerEngine.shared.setPaused(false)
+                state.paused = false
+                if t > 1.0, abs(localPos - t) > 2.0 {
+                    PlayerEngine.shared.seekWhenReady(t)
+                    state.posSec = t
+                    stableUntil = now.addingTimeInterval(0.8)
+                }
+                state.toast("继续播放")
+                SyncplayClient.sdiag("member \(setBy ?? "?") resumed -> follow")
+            }
+            globalPaused = false
+            localPauseAck = false
+            return
+        }
 
         // 房主进度 = 唯一事实来源
         recordOwnerState(position, paused: paused, messageAge: messageAge)
@@ -1451,6 +1496,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         // 判断用播放器真实暂停意图 pauseIntended（而非可能滞后的 globalPaused 镜像）。
         if paused {
             if !PlayerEngine.shared.pauseIntended {
+                // 暂停前若本机与房主位置差异过大（暂停命令被缓冲/延迟），先对齐再停，
+                // 否则会停在和房主差几秒的位置，恢复后整段错位
+                if target > 1.0, abs(localPos - target) > 2.5 {
+                    PlayerEngine.shared.seekWhenReady(target)
+                    state.posSec = target
+                    stableUntil = now.addingTimeInterval(0.8)
+                }
                 PlayerEngine.shared.setPaused(true)
                 state.paused = true
             }
@@ -1468,6 +1520,13 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         if PlayerEngine.shared.pauseIntended {
             PlayerEngine.shared.setPaused(false)
             state.paused = false
+            // 恢复瞬间对齐：暂停期间双方进度可能错开，差 >2s 直接整跳；
+            // 不能只靠后面的 0.95x 慢追（5s 差距要追 ~100s，安卓日志实锤恢复后一直领先 5s）
+            if target > 1.0, abs(localPos - target) > 2.0 {
+                PlayerEngine.shared.seekWhenReady(target)
+                state.posSec = target
+                stableUntil = now.addingTimeInterval(0.8)
+            }
         }
         globalPaused = false
         localPauseAck = false
