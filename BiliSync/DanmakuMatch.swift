@@ -872,6 +872,10 @@ enum DanmakuMatch {
         let keyword = cleanKeyword(keyTitle.count >= 2 ? keyTitle : pagePart)
         if keyword.count < 2 { return nil }
         let epNo = extractEpisodeNo(pagePart) ?? extractEpisodeNo(keyTitle) ?? pageIndex
+        let seasonNo = {
+            let s = extractSeasonNo(pagePart)
+            return s > 0 ? s : extractSeasonNo(keyTitle)
+        }()
         let sources = enabledSources()
         if sources.isEmpty { return nil }
 
@@ -891,7 +895,7 @@ enum DanmakuMatch {
         // 2) 第一级：B站 + 自建源，择优
         var t1: [AutoResult] = []
         for src in sources where !src.isBuiltin {
-            if let r = matchOne(src, keyword: keyword, epNo: epNo, durationSec: durationSec) { t1.append(r) }
+            if let r = matchOne(src, keyword: keyword, epNo: epNo, seasonNo: seasonNo, durationSec: durationSec) { t1.append(r) }
         }
         if !t1.isEmpty {
             let bili = t1.first { $0.state.sourceId == "bili" }
@@ -913,7 +917,7 @@ enum DanmakuMatch {
             group.enter()
             queue.async {
                 defer { group.leave() }
-                if let r = matchOne(src, keyword: keyword, epNo: epNo, durationSec: durationSec) {
+                if let r = matchOne(src, keyword: keyword, epNo: epNo, seasonNo: seasonNo, durationSec: durationSec) {
                     lock.lock(); t2.append(r); lock.unlock()
                 }
             }
@@ -933,10 +937,16 @@ enum DanmakuMatch {
     }
 
     /// 单个源走完整三段式 + 相似度/集号/时长校验
-    private static func matchOne(_ src: Source, keyword: String, epNo: Int, durationSec: Int) -> AutoResult? {
+    private static func matchOne(_ src: Source, keyword: String, epNo: Int, seasonNo: Int, durationSec: Int) -> AutoResult? {
         let hits = search(src, keyword: keyword)
         if hits.isEmpty { return nil }
-        guard let bestHit = hits.max(by: { similarity(keyword, $0.title) < similarity(keyword, $1.title) }) else { return nil }
+        // 季号加权：Emby 命名 S02E05 时，同季作品 +0.35、明确错季 -0.35、标题无季号不惩罚
+        let score: (SearchHit) -> Double = { h in
+            let hs = extractSeasonNo(h.title)
+            let bonus = seasonNo > 0 ? (hs == seasonNo ? 0.35 : (hs > 0 ? -0.35 : 0)) : 0
+            return similarity(keyword, h.title) + bonus
+        }
+        guard let bestHit = hits.max(by: { score($0) < score($1) }) else { return nil }
         let sim = similarity(keyword, bestHit.title)
         if sim < 0.32 { return nil }
         let eps = episodes(src, hit: bestHit)
@@ -992,6 +1002,29 @@ enum DanmakuMatch {
         return s.replacingOccurrences(of: "[._\\-+]+", with: " ", options: .regularExpression)
             .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    /// 提取季号（1-based）；0 表示无季号。支持 S02E05 / s2 e5 / 2x05 / Season 2 / 第2季 / 第二季
+    static func extractSeasonNo(_ raw: String) -> Int {
+        let s = (raw as NSString).lastPathComponent
+        func firstPos(_ pattern: String) -> Int {
+            guard let m = regexFirst(pattern, s), let n = Int(m[1]), n > 0 else { return 0 }
+            return n
+        }
+        let v = firstPos("(?i)[Ss](\\d{1,2})[\\s._\\-]*[Ee]\\d{1,3}")
+        if v > 0 { return v }
+        let v2 = firstPos("(?i)\\bSeason\\s*(\\d{1,2})\\b")
+        if v2 > 0 { return v2 }
+        let v3 = firstPos("(?<!\\d)(\\d{1,2})x\\d{2,3}(?!\\d)")
+        if v3 > 0 { return v3 }
+        let v4 = firstPos("第\\s*(\\d{1,2})\\s*季")
+        if v4 > 0 { return v4 }
+        let cn = ["", "一", "二", "三", "四", "五", "六", "七", "八", "九", "十"]
+        if let m = regexFirst("第([一二三四五六七八九十])\\s*季", s) {
+            let idx = cn.firstIndex(of: m[1]) ?? 0
+            if idx > 0 { return idx }
+        }
+        return 0
     }
 
     /// 提取集号（1-based）
