@@ -1315,6 +1315,31 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                 SyncplayClient.sdiag("OPENSUB/quark normalize stale sentAt=\(sentAt) fid=\(fid)")
             }
         }
+        guard let d = json.data(using: .utf8) else { return }
+        let dl: DirectLink
+        do {
+            dl = try JSONDecoder().decode(DirectLink.self, from: d)
+        } catch {
+            SyncplayClient.sdiag("onRemoteDirectLink decode failed: \(error) jsonHead=\(json.prefix(180))")
+            return
+        }
+        // 房主下发的在线字幕：必须在 MkvSync.shouldAccept / fresh() 门禁「之前」提取并激活。
+        // 同一片源仅补字幕时，房主补发直链的 sentAt 可能未递增或超 TTL，若放在门禁之后会被
+        // 「dup-or-conflict ignored」/「stale」整条丢弃，连带 onlineSubFileId/onlineSubKey 一起丢失
+        // → 安卓成员能收到在线字幕，iOS 成员却收不到。这里只针对「当前片源」（或本机尚无片源）激活，
+        // 避免换源后迟到的旧链字幕覆盖新片源；已在播同一片源立即下载，否则存 pending 待 apply 后消费。
+        var handledRemoteOnline = false
+        if !isOwner && !dl.onlineSubFileId.isEmpty &&
+            ((state.result?.roomFileId ?? "").isEmpty || state.result?.roomFileId == dl.fileId) {
+            if state.result?.roomFileId == dl.fileId {
+                SubtitleStore.shared.loadRemoteOnline(fileId: dl.onlineSubFileId, key: dl.onlineSubKey,
+                    lang: dl.onlineSubLang, name: dl.onlineSubName)
+                _ = consumeJoinPreview()
+                handledRemoteOnline = true
+            } else {
+                pendingRemoteOnlineSub = dl
+            }
+        }
         // 仅对 MKV 启用一致性保障：重复文件判定 + 冲突（同 sentAt 不同元数据拒绝）
         let mkv = MkvSync.fromJson(json)
         if let m = mkv, m.isMkv {
@@ -1327,32 +1352,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             lastMkvInfo = m
             MkvSync.log(from, mkvState, m)
         }
-        guard let d = json.data(using: .utf8) else { return }
-        let decoded: DirectLink
-        do {
-            decoded = try JSONDecoder().decode(DirectLink.self, from: d)
-        } catch {
-            SyncplayClient.sdiag("onRemoteDirectLink decode failed: \(error) jsonHead=\(json.prefix(180))")
-            return
-        }
-        let dl = decoded
         guard dl.fresh() else {
             SyncplayClient.sdiag("onRemoteDirectLink stale file=\(dl.fileId) sentAt=\(dl.sentAt)")
             // MKV 直链过期：请求房主补发（失败重试）
             if let m = mkv, m.isMkv { requestMkvRepublish(m.fileId) }
             return
         }
-        // 房主下发的在线字幕：成员直接用房主 key 下载同一 file_id，免配 key / 免各自匹配。
-        // 同一片源仅补字幕时绕过 MKV 去重与「已应用同片源」短路，不重起播、不打断同步。
-        if !isOwner && !dl.onlineSubFileId.isEmpty {
-            if dl.fileId == state.result?.roomFileId {
-                SubtitleStore.shared.loadRemoteOnline(fileId: dl.onlineSubFileId, key: dl.onlineSubKey,
-                    lang: dl.onlineSubLang, name: dl.onlineSubName)
-                _ = consumeJoinPreview()
-                return
-            }
-            pendingRemoteOnlineSub = dl
-        }
+        // 仅补字幕的直链：已在上面激活，不重起播、不打断同步
+        if handledRemoteOnline { return }
         // MKV 缺口检测（缺 fileName/fileFormat 字段或 fileId 不一致）：请求房主补发
         if let m = mkv, m.isMkv, (m.fileName.isEmpty || m.fileFormat.isEmpty), !isOwner {
             requestMkvRepublish(m.fileId)

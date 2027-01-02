@@ -26,19 +26,37 @@ enum FeedbackHelper {
         sb += "--- 最近日志(已脱敏) ---\n"
 
         let doc = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+        // sync_i.log 每秒都有多条 RX State，纯取末尾 25 行会把直链/字幕/补发等关键诊断行全挤掉
+        // （曾导致「 iOS 有没有收到房主下发在线字幕」无法从反馈码判断）。这里在末尾行之外，
+        // 额外从全文按关键事件筛选，保证字幕/直链链路可见。
+        let keywords = ["OPENSUB", "onRemoteDirectLink", "recvDirectLink", "emitDirectLink",
+                        "sendDirectLink", "decode failed", "stale", "MkvSync", "normalize",
+                        "补发", "SYNCMKVREQ", "SYNCLINK", "SYNCOWNER", "sub-add", "字幕"]
         var lines: [String] = []
         for name in ["sync_i.log", "player_i.log", "mpv_i.log", "proxy_i.log"] {
             if let url = doc?.appendingPathComponent(name),
                let text = try? String(contentsOf: url, encoding: .utf8) {
-                for l in text.split(separator: "\n").suffix(25) {
-                    lines.append("\(name): \(sanitize(String(l)))")
+                let all = text.split(separator: "\n").map(String.init)
+                var picked: [String] = []
+                var seen = Set<String>()
+                func add(_ s: String) {
+                    let clean = sanitize(s)
+                    if seen.insert(clean).inserted { picked.append("\(name): \(clean)") }
                 }
+                // 关键事件行（最多 30 条，取最近）
+                for l in all.reversed() where keywords.contains(where: { l.contains($0) }) {
+                    add(l)
+                    if picked.count >= 30 { break }
+                }
+                // 再补末尾 15 行上下文
+                for l in all.suffix(15) { add(l) }
+                lines.append(contentsOf: picked)
             }
         }
         if lines.isEmpty {
             sb += "(暂无日志文件)\n"
         } else {
-            lines.suffix(70).forEach { sb += "\($0)\n" }
+            lines.suffix(90).forEach { sb += "\($0)\n" }
         }
         sb += "--- END ---"
         return sb
