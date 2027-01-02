@@ -303,6 +303,10 @@ final class LocalStore {
     var quarkCookie: String { (defs.string(forKey: "quark_cookie") ?? "").trimmingCharacters(in: .whitespaces) }
     func setQuarkCookie(_ c: String) { defs.set(QuarkParser.cleanCookie(c), forKey: "quark_cookie") }
 
+    // MARK: OpenSubtitles 免费 Api-Key（端侧能力，仅本机保存；夸克 PGS 位图字幕片的在线中文字幕自动匹配）
+    var openSubtitlesApiKey: String { (defs.string(forKey: "opensubtitles_api_key") ?? "").trimmingCharacters(in: .whitespaces) }
+    func setOpenSubtitlesApiKey(_ k: String) { defs.set(k.trimmingCharacters(in: .whitespaces), forKey: "opensubtitles_api_key") }
+
     // MARK: 播放器偏好
     var danmakuCoverage: Float { defs.object(forKey: "danmaku_coverage") as? Float ?? 1.0 }
     func setDanmakuCoverage(_ v: Float) { defs.set(v, forKey: "danmaku_coverage") }

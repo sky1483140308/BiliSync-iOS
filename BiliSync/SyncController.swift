@@ -675,7 +675,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         quarkBusyDeadline = Date().addingTimeInterval(20)
         quarkSwitchGen &+= 1
         let gen = quarkSwitchGen
-        state.toast("正在切换到 \(prefer == "raw" ? "原文件" : QuarkParser.resolutionLabel(prefer))…")
+        state.toast("正在切换到 \(QuarkParser.resolutionLabel(prefer))…")
         let ck = res.httpCookie.isEmpty ? state.quarkCookie : res.httpCookie
         let keepPos = state.posSec
         let pausedNow = state.paused
@@ -708,9 +708,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
                     self.quarkBusyDeadline = Date.distantPast
                     self.apply(nres, autoPlay: !pausedNow, startPos: keepPos)
                     self.publish(nres)
-                    self.state.toast(link.resolution.lowercased() == "raw"
-                        ? "已用原文件（源码流）播放"
-                        : "已切到 \(QuarkParser.resolutionLabel(link.resolution))")
+                    self.state.toast("已切到 \(QuarkParser.resolutionLabel(link.resolution))")
                 }
             } catch {
                 let msg = error.localizedDescription
@@ -2082,6 +2080,8 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             seasonIndex: dl.seasonIndex
         )
         res.currentP = hitPage
+        // 成员端夸克画质：直链 resolution 是房主命中的转码档，回填到 BiliResult 供画质面板/顶栏高亮
+        if parsed.isQuark && !dl.resolution.isEmpty { res.quarkResolution = dl.resolution }
         appliedRemoteLinkFor = dl.fileId
         // 已处于新用户预览暂停态时，后续重复跟随同一片源不得把预览状态清掉变成自动播放
         let pv = previewPause || previewPaused

@@ -493,6 +493,57 @@ final class MpvCore: NSObject {
         }
     }
 
+    /// 音轨列表 + 当前 aid（track-list/n/... 标量属性展开），供音轨面板选择。
+    func audioTracks(completion: @escaping ([(id: Int, label: String, trail: String)], String) -> Void) {
+        cmdQueue.async { [weak self] in
+            guard let self = self else { return }
+            self.lifeLock.lock()
+            let h = self.handle
+            self.lifeLock.unlock()
+            func prop(_ key: String) -> String? {
+                guard let h = h, let p = mpv_get_property_string(h, key) else { return nil }
+                let s = String(cString: p); mpv_free(UnsafeMutableRawPointer(p)); return s
+            }
+            var out: [(Int, String, String)] = []
+            var aid = prop("aid") ?? ""
+            if let h = h, let cntStr = prop("track-list/count"), let cnt = Int(cntStr) {
+                for i in 0..<cnt {
+                    if prop("track-list/\(i)/type") != "audio" { continue }
+                    let id = Int(prop("track-list/\(i)/id") ?? "") ?? i
+                    let lang = prop("track-list/\(i)/lang") ?? ""
+                    let title = prop("track-list/\(i)/title") ?? ""
+                    let codec = prop("track-list/\(i)/codec") ?? ""
+                    let ch = Int(prop("track-list/\(i)/demux-channel-count") ?? "") ?? 0
+                    let langCn: String
+                    switch lang.lowercased() {
+                    case "chi", "zho", "zh", "chs", "cht": langCn = "中文"
+                    case "yue": langCn = "粤语"
+                    case "eng", "en": langCn = "英语"
+                    case "jpn", "ja": langCn = "日语"
+                    case "kor", "ko": langCn = "韩语"
+                    case "und", "": langCn = ""
+                    default: langCn = lang.uppercased()
+                    }
+                    var bits: [String] = []
+                    if !langCn.isEmpty { bits.append(langCn) }
+                    if !title.isEmpty { bits.append(title) }
+                    let label = bits.isEmpty ? "音轨 \(id)" : bits.joined(separator: " · ")
+                    let chStr = ch >= 6 ? " 5.1" : (ch == 2 ? " 2.0" : (ch == 1 ? " 1.0" : ""))
+                    let trail = (codec.uppercased() + chStr).trimmingCharacters(in: .whitespaces)
+                    out.append((id, label, trail))
+                }
+            }
+            DispatchQueue.main.async { completion(out, aid) }
+        }
+    }
+
+    /// 切换音轨 aid（轨道 id 字符串或 "no" 关闭）
+    func setAudioTrack(_ aid: String) {
+        onCmdQueue { h in
+            _ = mpv_set_property_string(h, "aid", aid)
+        }
+    }
+
     /// DASH 独立音轨挂载：audio-file 仅为 CLI 别名，libmpv 无效；FILE_LOADED 后 audio-add（对齐安卓）
     private func addPendingAudioIfNeeded() {
         guard let audio = pendingAudio, !audio.isEmpty, !audioAdded else { return }

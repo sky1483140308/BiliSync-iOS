@@ -20,6 +20,11 @@ final class SubtitleStore: ObservableObject {
     private(set) var extFid: String = ""
     private(set) var extName: String = ""
     private var extCues: [SubtitleCue] = []
+    // OpenSubtitles 在线字幕候选（按 .nfo IMDb ID 精确匹配 + 简中优先 + 时长校验）
+    @Published var onlineItems: [OpenSubtitlesService.Item] = []
+    private var onlineCues: [SubtitleCue] = []
+    private var onlineTargetDur: Int = 0
+    private var onlineKey: String = ""
     private var currentKey: String = ""
     private var cueCache: [String: [SubtitleCue]] = [:]
     private let prefKey = "bilisync_subtitle_lan"
@@ -48,8 +53,11 @@ final class SubtitleStore: ObservableObject {
         extFid = ""
         extName = ""
         extCues = []
+        onlineItems = []
+        onlineCues = []
+        onlineKey = ""
         loading = false
-        if selectedLan == "ext" || selectedLan.hasPrefix("emb:") {
+        if selectedLan == "ext" || selectedLan.hasPrefix("emb:") || selectedLan.hasPrefix("os:") {
             selectedLan = ""
         }
         PlayerEngine.shared.setEmbeddedSubtitle(nil)
@@ -66,9 +74,12 @@ final class SubtitleStore: ObservableObject {
         extName = ""
         extCues = []
         embeddedTracks = []
+        onlineItems = []
+        onlineCues = []
+        onlineKey = ""
         statusText = ""
         PlayerEngine.shared.setEmbeddedSubtitle(nil)
-        if selectedLan == "ext" || selectedLan.hasPrefix("emb:") {
+        if selectedLan == "ext" || selectedLan.hasPrefix("emb:") || selectedLan.hasPrefix("os:") {
             selectedLan = ""
         }
         if selectedLan.isEmpty {
@@ -107,6 +118,9 @@ final class SubtitleStore: ObservableObject {
         extName = ""
         extCues = []
         embeddedTracks = []
+        onlineItems = []
+        onlineCues = []
+        onlineKey = ""
         statusText = ""
         loading = false
         selectedLan = ""
@@ -142,6 +156,78 @@ final class SubtitleStore: ObservableObject {
                     self.statusText = "外挂字幕 · \(parsed.count) 条"
                     SyncplayClient.sdiag("ext subtitle loaded fid=\(fid) cues=\(parsed.count) name=\(name)")
                 }
+            }
+        }
+    }
+
+    /// 夸克片无同目录外挂时，按 .nfo IMDb ID 精确匹配 OpenSubtitles 在线中文字幕（简中优先 + 时长校验）
+    func loadOnline(cookie: String, fid: String, title: String, videoDuration: Int) {
+        let key = LocalStore.shared.openSubtitlesApiKey
+        guard !key.isEmpty, !fid.isEmpty else { return }
+        let tag = fid
+        if onlineKey == tag || currentKey == "ext|\(fid)" { return }
+        onlineKey = tag
+        loading = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            let nfo = QuarkParser.readNfo(cookie, fid: fid)
+            let year = nfo.year > 1900 ? nfo.year : OpenSubtitlesService.yearOf(title)
+            let found = OpenSubtitlesService.search(key: key, title: title, year: year, imdbId: nfo.imdbId)
+            let target = nfo.durationSec > 0 ? nfo.durationSec : videoDuration
+            let cache = FileManager.default.temporaryDirectory.appendingPathComponent("BiliSync/ossubs", isDirectory: true)
+            var items = found
+            var picked: OpenSubtitlesService.Item?
+            var pickedCues: [SubtitleCue] = []
+            for idx in items.indices {
+                guard let f = OpenSubtitlesService.download(key: key, fileId: items[idx].fileId, cacheDir: cache),
+                      let text = try? String(contentsOf: f, encoding: .utf8) else { continue }
+                let end = OpenSubtitlesService.lastEndSec(text)
+                items[idx].subEnd = end
+                let cues = SubtitleParser.parse(text, hintName: f.lastPathComponent)
+                if picked == nil && items[idx].isSimplified && OpenSubtitlesService.durationOk(end, target) {
+                    picked = items[idx]
+                    pickedCues = cues
+                    break
+                }
+            }
+            if picked == nil, let fallback = items.first(where: { $0.isSimplified }) ?? items.first,
+               let f = OpenSubtitlesService.download(key: key, fileId: fallback.fileId, cacheDir: cache),
+               let text = try? String(contentsOf: f, encoding: .utf8) {
+                picked = fallback
+                pickedCues = SubtitleParser.parse(text, hintName: f.lastPathComponent)
+            }
+            DispatchQueue.main.async {
+                guard let self = self, self.onlineKey == tag else { return }
+                self.loading = false
+                self.onlineItems = items
+                self.onlineTargetDur = target
+                if let p = picked, !pickedCues.isEmpty, self.selectedLan.isEmpty, self.extFid.isEmpty {
+                    self.onlineCues = pickedCues
+                    self.selectedLan = "os:\(p.fileId)"
+                    self.cues = pickedCues
+                    self.statusText = "在线字幕 \(p.langTag) · \(pickedCues.count) 条"
+                    SyncplayClient.sdiag("OPENSUB auto applied fid=\(p.fileId) cues=\(pickedCues.count) end=\(p.subEnd) imdb=\(nfo.imdbId)")
+                }
+            }
+        }
+    }
+
+    private func activateOnline(_ item: OpenSubtitlesService.Item) {
+        let key = LocalStore.shared.openSubtitlesApiKey
+        guard !key.isEmpty else { statusText = "请先在「我的」配置 OpenSubtitles Api-Key"; return }
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent("BiliSync/ossubs", isDirectory: true)
+        loading = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let f = OpenSubtitlesService.download(key: key, fileId: item.fileId, cacheDir: cache),
+                  let text = try? String(contentsOf: f, encoding: .utf8) else {
+                DispatchQueue.main.async { self?.loading = false; self?.statusText = "在线字幕下载失败" }
+                return
+            }
+            let cues = SubtitleParser.parse(text, hintName: f.lastPathComponent)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.loading = false
+                self.onlineCues = cues
+                self.select("os:\(item.fileId)")
             }
         }
     }
@@ -199,13 +285,21 @@ final class SubtitleStore: ObservableObject {
         for e in embeddedTracks {
             out.append(Entry(id: "emb:\(e.id)", title: "内嵌 · \(e.name)", detail: "视频自带"))
         }
+        let target = onlineTargetDur > 0 ? onlineTargetDur : 0
+        for it in onlineItems {
+            var nm = it.release.isEmpty ? "在线字幕" : it.release
+            if nm.count > 18 { nm = String(nm.prefix(18)) + "…" }
+            let durTag = (it.subEnd > 0 && target > 0)
+                ? (OpenSubtitlesService.durationOk(it.subEnd, target) ? " ✓时长匹配" : " ⚠时长不符") : ""
+            out.append(Entry(id: "os:\(it.fileId)", title: "在线 \(it.langTag) \(nm)\(durTag)", detail: "OpenSubtitles"))
+        }
         return out
     }
 
     func select(_ key: String) {
         selectedLan = key
-        // 只持久化 B 站语言偏好；网盘外挂/内嵌为片源级临时选择，不覆盖偏好
-        if key != "ext" && !key.hasPrefix("emb:") {
+        // 只持久化 B 站语言偏好；网盘外挂/内嵌/在线为片源级临时选择，不覆盖偏好
+        if key != "ext" && !key.hasPrefix("emb:") && !key.hasPrefix("os:") {
             UserDefaults.standard.set(key, forKey: prefKey)
         }
         if key.hasPrefix("emb:") {
@@ -218,6 +312,15 @@ final class SubtitleStore: ObservableObject {
         if key.isEmpty { cues = []; return }
         if key == "ext" {
             cues = extCues
+            return
+        }
+        if key.hasPrefix("os:") {
+            let fid = Int(key.dropFirst(3))
+            if let it = onlineItems.first(where: { $0.fileId == fid }), onlineCues.isEmpty {
+                activateOnline(it)
+            } else {
+                cues = onlineCues
+            }
             return
         }
         if let t = tracks.first(where: { $0.lan == key }) { applyTrack(t) } else { cues = [] }

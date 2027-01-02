@@ -369,7 +369,7 @@ struct QuarkBrowserSheet: View {
                                                                      bvid: res.roomFileId, page: res.currentP, ts: now))
                     LocalStore.shared.setRoomSource(state.currentRoom, bvid: res.roomFileId,
                                                     page: res.currentP, title: title)
-                    state.toast("夸克取链：\(link.resolution) \(link.isHls ? "会员HLS" : "原文件兜底")\(parts.isEmpty ? "" : " · 共 \(parts.count) P")")
+                    state.toast("夸克取链：\(QuarkParser.resolutionLabel(link.resolution)) 转码 MP4\(parts.isEmpty ? "" : " · 共 \(parts.count) P")")
                 }
             } catch {
                 let msg = error.localizedDescription

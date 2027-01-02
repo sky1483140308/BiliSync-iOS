@@ -51,6 +51,9 @@ struct PlayerView: View {
     // 顶部右侧「选集 P」右侧半透明悬浮框（可上下滑动选 P）
     @State private var showParts = false
     @State private var showSubtitles = false
+    @State private var showAudio = false
+    /// 当前音轨数（>1 时音轨按钮高亮并标数字，对齐安卓 btnAudio）
+    @State private var audioTrackCount = 0
     @State private var seekValue: Double = 0
     @State private var dragging = false
     // 拖动保护保险丝：「抬手」回调如果因为控件被卸载/手势截断而没送到，超时强制解除
@@ -130,6 +133,9 @@ struct PlayerView: View {
                 }
                 if showSubtitles {
                     subtitlePanel(size: geo.size, safeTop: safeTop, anchor: filmAnchor)
+                }
+                if showAudio {
+                    audioPanel(size: geo.size, safeTop: safeTop, anchor: filmAnchor)
                 }
                 if showQuality {
                     qualityPanel(size: geo.size, safeTop: safeTop, anchor: filmAnchor)
@@ -657,6 +663,7 @@ struct PlayerView: View {
         withAnimation(Theme.Motion.ui) {
             showQuality = false
             showSubtitles = false
+            showAudio = false
             showParts = false
             showSwitch = false
             showDanmaku = false
@@ -667,6 +674,10 @@ struct PlayerView: View {
     private func toggleQualityPanel() {
         let v = !showQuality
         openOnly { showQuality = v }
+    }
+    private func toggleAudioPanel() {
+        let v = !showAudio
+        openOnly { showAudio = v }
     }
     private func toggleSubtitlesPanel() {
         let v = !showSubtitles
@@ -892,6 +903,12 @@ struct PlayerView: View {
                         .foregroundColor(subtitles.selectedLan.isEmpty ? .white : Theme.accent)
                 }
                 .accessibilityLabel(subtitles.selectedLan.isEmpty ? "字幕" : "字幕已开启")
+                barBtn { toggleAudioPanel() } label: {
+                    Text(audioTrackCount > 1 ? "音轨·\(audioTrackCount)" : "音轨")
+                        .font(Theme.Typo.caption(.semibold))
+                        .foregroundColor(audioTrackCount > 1 ? Theme.accent : .white)
+                }
+                .accessibilityLabel("音轨选择")
                 barBtn { cycleSpeed() } label: {
                     Text("\(fmtSpeed(state.userSpeed))x").font(Theme.Typo.caption(.semibold))
                         .foregroundColor(abs(state.userSpeed - 1.0) < 0.01 ? .white : Theme.accent)
@@ -1309,6 +1326,32 @@ struct PlayerView: View {
         scheduleAutoHide()
     }
 
+    // MARK: - 音轨选择：右侧小窗（原声/国语/粤语等，切换 mpv aid）
+
+    private func audioPanel(size: CGSize, safeTop: CGFloat, anchor: CGRect?) -> some View {
+        let wantH = min(size.height * 0.52, 300)
+        return rightPanel(size: size, safeTop: safeTop, anchor: anchor,
+                          height: wantH, onClose: { closeAudioPanel() }) {
+            AudioPanel(onClose: { closeAudioPanel() })
+        }
+    }
+
+    private func closeAudioPanel() {
+        withAnimation(Theme.Motion.ui) { showAudio = false }
+        scheduleAutoHide()
+    }
+
+    /// 音轨数随片源/分P切换刷新（mpv FILE_LOADED 略晚于 roomFileId 变化，延迟读取）
+    private func refreshAudioTrackCount() {
+        audioTrackCount = 0
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
+            guard let self = self else { return }
+            PlayerEngine.shared.audioTracks { tracks, _ in
+                self.audioTrackCount = tracks.count
+            }
+        }
+    }
+
     // MARK: - 分享房间：右侧小窗（原系统 sheet 几乎整屏，改为紧凑上浮小窗）
 
     private func invitePanel(size: CGSize, safeTop: CGFloat, anchor: CGRect?) -> some View {
@@ -1487,6 +1530,7 @@ struct PlayerView: View {
 
     /// 字幕列表随片源/分P切换重新加载
     private func reloadSubtitles() {
+        refreshAudioTrackCount()
         guard let r = state.result else {
             SubtitleStore.shared.clear()
             return
@@ -1496,6 +1540,13 @@ struct PlayerView: View {
                 SubtitleStore.shared.loadExternal(cookie: r.httpCookie, fid: r.subFid, name: r.subName)
             } else {
                 SubtitleStore.shared.clear()
+                // 无同目录外挂时自动匹配 OpenSubtitles 在线中文字幕（nfo IMDb 精确 + 简中优先 + 时长校验）
+                SubtitleStore.shared.loadOnline(
+                    cookie: r.httpCookie.isEmpty ? state.quarkCookie : r.httpCookie,
+                    fid: r.sourceFid,
+                    title: r.title,
+                    videoDuration: r.durationSec
+                )
             }
             return
         }
@@ -1852,6 +1903,88 @@ struct VlcDrawableView: UIViewRepresentable {
     }
 }
 
+/** 音轨选择面板：右侧小窗内容（深色毛玻璃内恒白字），列出 mpv 音轨，切换 aid */
+struct AudioPanel: View {
+    @State private var tracks: [(id: Int, label: String, trail: String)] = []
+    @State private var curAid: String = ""
+    @State private var loaded = false
+    let onClose: () -> Void
+
+    private func load() {
+        PlayerEngine.shared.audioTracks { list, aid in
+            tracks = list
+            curAid = aid
+            loaded = true
+        }
+    }
+
+    private func row(_ id: String, label: String, trail: String) -> some View {
+        let current = curAid == id
+        return Button {
+            onClose()
+            PlayerEngine.shared.setAudioTrack(id)
+        } label: {
+            HStack(spacing: 6) {
+                Text(label).font(Theme.Typo.sub(current ? .semibold : .regular))
+                    .foregroundColor(current ? Film.accent : Film.text1).lineLimit(1)
+                if !trail.isEmpty {
+                    Text(trail).font(Theme.Typo.caption()).foregroundColor(Film.text3)
+                        .padding(.horizontal, 5).padding(.vertical, 1)
+                        .background(Film.chip).cornerRadius(4)
+                }
+                Spacer(minLength: 4)
+                if current { Text("✓").font(Theme.Typo.caption(.bold)).foregroundColor(Film.accent) }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 40)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(current ? Film.rowOn : Color.clear)
+            .cornerRadius(10)
+            .contentShape(Rectangle())
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("选择音轨").font(Theme.Typo.sub(.semibold))
+                        .foregroundColor(Film.text1).lineLimit(1)
+                    Text("原声 / 国语 / 粤语等 · 切换立即生效")
+                        .font(Theme.Typo.caption()).foregroundColor(Film.text3).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button { onClose() } label: {
+                    Text("✕").font(Theme.Typo.caption(.semibold)).foregroundColor(Film.text2)
+                        .frame(width: 28, height: 28).background(Film.chip).cornerRadius(14)
+                }
+                .frame(width: 40, height: 40)
+            }
+            .padding(.leading, 14).padding(.trailing, 4)
+            .frame(height: 46)
+            Divider().background(Film.line)
+            ScrollView(showsIndicators: false) {
+                VStack(spacing: 4) {
+                    if tracks.isEmpty {
+                        Text(loaded ? "当前片源没有可选音轨" : "正在读取音轨…")
+                            .font(Theme.Typo.caption()).foregroundColor(Film.text3)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.horizontal, 8).padding(.vertical, 10)
+                    } else {
+                        ForEach(tracks, id: \.id) { t in
+                            row(String(t.id), label: t.label, trail: t.trail)
+                        }
+                        Divider().background(Film.line).padding(.vertical, 4)
+                        row("no", label: "关闭音轨", trail: "")
+                    }
+                }
+                .padding(.horizontal, 6).padding(.vertical, 6)
+            }
+        }
+        .onAppear { load() }
+    }
+}
+
 /** 画质选择面板：右侧小窗内容（深色毛玻璃内恒白字），列出 B 站全部档位或夸克已就绪档 */
 struct QualityPanel: View {
     @ObservedObject var state = AppState.shared
@@ -1889,11 +2022,6 @@ struct QualityPanel: View {
             HStack(spacing: 6) {
                 Text(opt.label).font(Theme.Typo.sub(current ? .semibold : .regular))
                     .foregroundColor(canPick ? (current ? Film.accent : Film.text1) : Film.text3)
-                if opt.prefer == "raw" {
-                    Text("源码流").font(Theme.Typo.caption()).foregroundColor(Film.text3)
-                        .padding(.horizontal, 5).padding(.vertical, 1)
-                        .background(Film.chip).cornerRadius(4)
-                }
                 Spacer(minLength: 4)
                 if current { Text("✓").font(Theme.Typo.caption(.bold)).foregroundColor(Film.accent) }
             }
@@ -1942,7 +2070,7 @@ struct QualityPanel: View {
                 VStack(spacing: 4) {
                     if isQuarkSource {
                         if quarkOpts.isEmpty {
-                            Text(quarkLoaded ? "没读到夸克可用档位（可能还没转码），可用源码流播放"
+                            Text(quarkLoaded ? "没读到夸克可用转码档（可能还在转码中），请稍后再试"
                                              : "正在读取夸克可用档位…")
                                 .font(Theme.Typo.caption()).foregroundColor(Film.text3)
                                 .fixedSize(horizontal: false, vertical: true)

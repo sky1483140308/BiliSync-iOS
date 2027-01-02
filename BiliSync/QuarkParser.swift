@@ -6,7 +6,7 @@ import UIKit
  * - 列目录：GET  https://drive-pc.quark.cn/1/clouddrive/file/sort?pr=ucpro&fr=pc&pdir_fid=<fid>&_page=1&_size=50
  * - 会员播放：POST https://drive-pc.quark.cn/1/clouddrive/file/v2/play?pr=ucpro&fr=pc
  *   → SVIP 转码 HLS（m3u8，H.264，满速，这才是会员权益真正生效的线路）
- * - 兜底下载：POST .../download → 仅当 v2/play 无就绪转码档时才退回原文件直链
+ * - 一律 v2/play 转码 faststart MP4（秒开），不再回退网络原文件直链
  */
 enum QuarkParser {
     static let ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) quark-cloud-drive/3.20.0 Chrome/112.0.0.0 Safari/537.36 Channel/pckk_other_ch"
@@ -292,6 +292,13 @@ enum QuarkParser {
         var cookie: String = ""
     }
 
+    /// 同目录 .nfo 刮削元数据，用于 OpenSubtitles 按 IMDb ID 精确匹配影片与时长校验
+    struct NfoInfo {
+        var imdbId: String = ""
+        var durationSec: Int = 0
+        var year: Int = 0
+    }
+
     /// 夸克播放 CDN（video-play-h-zb.drive.quark.cn）除登录态外强制校验 `Video-Auth`，
     /// 该字段是 POST /v2/play 时由服务端通过 Set-Cookie 动态下发的（不在浏览器复制的 Cookie 里，
     /// 也不在扫码登录的 account/info 里）。缺失时播放 m3u8 一律 HTTP 412（X-Auth-Msg: 005）。
@@ -459,13 +466,13 @@ enum QuarkParser {
         case "high": return "720P"
         case "normal", "medium": return "480P"
         case "low": return "360P"
-        case "raw", "": return "原文件"
+        case "raw", "": return "转码"
         default: return r.uppercased()
         }
     }
 
     /// 列出该文件在夸克侧「已转码就绪」的档位，供播放页画质面板使用（不是假菜单，点了就能取到链）。
-    /// raw（源文件直链）始终作为最后一档附上：会员没转好 4K 时仍可走原文件。
+    /// 一律 v2/play 转码 faststart MP4（秒开），不再附 raw 原文件直链（会拖垮房间同步）。
     static func playOptions(_ cookie: String, fid: String) throws -> [(prefer: String, label: String)] {
         let ck = cleanCookie(cookie)
         if ck.isEmpty { throw NSError(domain: "Quark", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先填写夸克 Cookie"]) }
@@ -485,18 +492,51 @@ enum QuarkParser {
         let rank = ["4k": 0, "2k": 1, "super": 2, "high": 3, "normal": 4, "low": 5]
         var seen = Set<String>(); var out: [(String, String)] = []
         let ordered = ready.sorted { (rank[$0.lowercased()] ?? 9) < (rank[$1.lowercased()] ?? 9) }
-        for k in ordered where !k.isEmpty && !seen.contains(k.lowercased()) {
+        for k in ordered where !k.isEmpty && !seen.contains(k.lowercased()) && k.lowercased() != "raw" {
             seen.insert(k.lowercased()); out.append((k.lowercased(), resolutionLabel(k)))
         }
-        out.append(("raw", "原文件"))
         return out
     }
 
-    static func getDownloadUrl(_ cookie: String, fid: String, prefer: String = "4k") throws -> PlayLink {
+    /// 一律走 v2/play 转码 faststart MP4（秒开）；兼容旧 "raw" 回落最高可用转码档；无可用档明确报错，不回退网络原文件直链
+    static func getDownloadUrl(_ cookie: String, fid: String, prefer: String = "auto") throws -> PlayLink {
         let ck = cleanCookie(cookie)
         if ck.isEmpty { throw NSError(domain: "Quark", code: 1, userInfo: [NSLocalizedDescriptionKey: "请先填写夸克网盘 Cookie"]) }
-        if let hls = try? tryV2Play(ck, fid: fid, prefer: prefer) { return hls }
-        return try downloadRaw(ck, fid: fid)
+        let want = prefer.lowercased() == "raw" ? "auto" : prefer
+        if let link = try? tryV2Play(ck, fid: fid, prefer: want) { return link }
+        throw NSError(domain: "Quark", code: 7, userInfo: [NSLocalizedDescriptionKey: "夸克暂无可用转码档（可能正在转码中），请稍后再试"])
+    }
+
+    /// 读视频同目录 .nfo 刮削元数据（imdbid / durationinseconds / year），供 OpenSubtitles 按 IMDb ID 精确匹配。
+    /// file/info 取 pdir_fid → 列同目录筛 .nfo → fetchSubtitleText 下载文本 → 正则提标签。失败静默返回空。
+    static func readNfo(_ cookie: String, fid: String) -> NfoInfo {
+        let ck = cleanCookie(cookie)
+        if ck.isEmpty || fid.isEmpty { return NfoInfo() }
+        do {
+            let info = Net.request("\(base)/info?pr=ucpro&fr=pc&fid=\(fid)", headers: baseHeaders(ck))
+            guard let json = try? JSONSerialization.jsonObject(with: info.data) as? [String: Any],
+                  let pdir = (json["data"] as? [String: Any])?["pdir_fid"] as? String, !pdir.isEmpty else {
+                return NfoInfo()
+            }
+            let folder = try listFolder(ck, pdirFid: pdir, page: 1, size: 100)
+            guard let nfo = folder.files.first(where: { $0.name.lowercased().hasSuffix(".nfo") }) else {
+                return NfoInfo()
+            }
+            let text = try fetchSubtitleText(cookie: ck, fid: nfo.fid)
+            func capture(_ pattern: String) -> String {
+                guard let rx = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]),
+                      let m = rx.firstMatch(in: text, range: NSRange(text.startIndex..., in: text)),
+                      m.numberOfRanges > 1,
+                      let r = Range(m.range(at: 1), in: text) else { return "" }
+                return String(text[r])
+            }
+            let imdb = capture("<imdbid>\\s*(tt\\d+)\\s*</imdbid>")
+            let dur = Int(capture("<durationinseconds>\\s*(\\d+)\\s*</durationinseconds>")) ?? 0
+            let year = Int(capture("<(?:year|releasedate)>\\s*(\\d{4})")) ?? 0
+            return NfoInfo(imdbId: imdb, durationSec: dur, year: year)
+        } catch {
+            return NfoInfo()
+        }
     }
 
     /** 会员转码 HLS：POST /1/clouddrive/file/v2/play */
@@ -516,31 +556,13 @@ enum QuarkParser {
                 return (item["resolution"] as? String ?? "", vi)
             }
         guard !candidates.isEmpty else { return nil }
-        let order = [prefer, "4k", "super", "high", "low", "normal"]
-        let chosen: (String, [String: Any]) = order.compactMap { r in candidates.first(where: { $0.0 == r }) }.first ?? candidates[0]
+        let order = prefer == "auto" ? ["4k", "2k", "super", "high", "normal", "low"]
+                                     : [prefer, "4k", "2k", "super", "high", "normal", "low"]
+        let chosen: (String, [String: Any]) = order.compactMap { r in candidates.first(where: { $0.0.lowercased() == r }) }.first ?? candidates[0]
         let dur = (chosen.1["duration"] as? NSNumber)?.intValue ?? 0
         let fullCookie = cookieWithPlayAuth(ck, from: r)
         return PlayLink(url: chosen.1["url"] as? String ?? "", durationSec: dur,
                         resolution: chosen.0, isHls: true, cookie: fullCookie)
-    }
-
-    /** 兜底：原文件下载直链 */
-    private static func downloadRaw(_ ck: String, fid: String) throws -> PlayLink {
-        let url = "\(base)/download?pr=ucpro&fr=pc"
-        let r = Net.postJSON(url, obj: ["fids": [fid]], headers: baseHeaders(ck))
-        guard let json = try? JSONSerialization.jsonObject(with: r.data) as? [String: Any] else {
-            throw NSError(domain: "Quark", code: 5, userInfo: [NSLocalizedDescriptionKey: "夸克返回空响应"])
-        }
-        try ensureOk(json, "取直链", httpCode: r.code, body: r.body)
-        let first: [String: Any]?
-        if let arr = json["data"] as? [[String: Any]] { first = arr.first }
-        else if let obj = json["data"] as? [String: Any] { first = obj }
-        else { first = nil }
-        guard let dl = first?["download_url"] as? String, !dl.isEmpty else {
-            throw NSError(domain: "Quark", code: 6, userInfo: [NSLocalizedDescriptionKey: "未取到下载直链（\(json["message"] as? String ?? "未知")）"])
-        }
-        return PlayLink(url: dl, durationSec: 0, resolution: "raw", isHls: false,
-                        cookie: cookieWithPlayAuth(ck, from: r))
     }
 
     private static func ensureOk(_ root: [String: Any], _ action: String, httpCode: Int, body: String) throws {

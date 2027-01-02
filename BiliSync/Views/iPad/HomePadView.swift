@@ -26,6 +26,7 @@ struct HomePadView: View {
     @State private var showDanmakuSources = false
     @State private var showBlockWords = false
     @State private var showConvertPicker = false
+    @State private var showOpenSubtitles = false
     @State private var showOwnerExitConfirm = false
     @State private var showFeedback = false
     @State private var showUpdate = false
@@ -70,6 +71,7 @@ struct HomePadView: View {
         .sheet(isPresented: $showDanmakuSources) { DanmakuSourcesSheet() }
         .sheet(isPresented: $showBlockWords) { DanmakuBlockWordsSheet() }
         .sheet(isPresented: $showConvertPicker) { DanmakuConvertPicker() }
+        .sheet(isPresented: $showOpenSubtitles) { OpenSubtitlesSheet() }
         .sheet(isPresented: $showFeedback) { FeedbackSheet() }
         .sheet(isPresented: $showUpdate) { UpdateSheet() }
         .alert("解散房间？", isPresented: $showOwnerExitConfirm) {
@@ -827,6 +829,10 @@ struct HomePadView: View {
                     SettingRow(title: "屏蔽关键词", subtitle: blockWords.isEmpty ? "未设置" : "\(blockWords.count) 个关键词") { showBlockWords = true }
                     padMeDivider()
                     SettingRow(title: "中文简繁转换", subtitle: "当前：\(convertLabel)") { showConvertPicker = true }
+                    padMeDivider()
+                    SettingRow(title: "在线字幕", subtitle: state.openSubtitlesApiKey.isEmpty
+                        ? "未配置 · OpenSubtitles 中文字幕自动匹配"
+                        : "已配置 Api-Key · 夸克中文字幕自动匹配") { showOpenSubtitles = true }
                 }
 
                 // 账号与更多

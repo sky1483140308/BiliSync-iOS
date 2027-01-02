@@ -343,6 +343,8 @@ final class AppState: ObservableObject {
 
     // 夸克 Cookie
     @Published var quarkCookie: String = LocalStore.shared.quarkCookie
+    // OpenSubtitles 免费 Api-Key
+    @Published var openSubtitlesApiKey: String = LocalStore.shared.openSubtitlesApiKey
 
     // 当前播放器进度（供 SyncplayClient 读取）
     var localPosition: Double { posSec }
@@ -365,6 +367,7 @@ final class AppState: ObservableObject {
         shareDirectLink = LocalStore.shared.shareDirectLink
         ownerExitConfirm = LocalStore.shared.ownerExitConfirm
         quarkCookie = LocalStore.shared.quarkCookie
+        openSubtitlesApiKey = LocalStore.shared.openSubtitlesApiKey
         nickname = LocalStore.shared.nickname
         danmakuCoverage = LocalStore.shared.danmakuCoverage
         danmakuBottomReserve = LocalStore.shared.danmakuBottomReserve

@@ -320,3 +320,65 @@ struct MoreSettingsSheet: View {
         }
     }
 }
+
+/** 在线字幕 Api-Key 设置：夸克 PGS 位图字幕片自动匹配 OpenSubtitles 简中字幕 */
+struct OpenSubtitlesSheet: View {
+    @ObservedObject var state = AppState.shared
+    @Environment(\.dismiss) var dismiss
+    @State private var key = LocalStore.shared.openSubtitlesApiKey
+    @State private var testing = false
+    @State private var resultText = ""
+
+    var body: some View {
+        NavigationView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text("在线字幕").font(Theme.Typo.title(.bold)).foregroundColor(Theme.text1)
+                Text("夸克网盘 PGS 位图字幕无法直接读取时，自动按影片 IMDb / 片名匹配 OpenSubtitles 简体中文字幕并校验时长。免费 Api-Key 可在 opensubtitles.com 注册获取，直连可用无需梯子。")
+                    .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                TextField("粘贴 OpenSubtitles Api-Key", text: $key)
+                    .foregroundColor(Theme.text1).padding(12).background(Theme.surface2).cornerRadius(12)
+                    .disableAutocorrection(true).autocapitalization(.none)
+                HStack(spacing: 10) {
+                    Button {
+                        let k = key.trimmingCharacters(in: .whitespaces)
+                        guard !k.isEmpty else { resultText = "请先填写 Api-Key"; return }
+                        testing = true; resultText = ""
+                        DispatchQueue.global(qos: .utility).async {
+                            let r = OpenSubtitlesService.test(k)
+                            DispatchQueue.main.async {
+                                testing = false
+                                resultText = r.1
+                                if r.0 {
+                                    LocalStore.shared.setOpenSubtitlesApiKey(k)
+                                    state.openSubtitlesApiKey = k
+                                    state.toast("Api-Key 已保存")
+                                }
+                            }
+                        }
+                    } label: {
+                        Text(testing ? "测试中…" : "测试并保存")
+                            .font(Theme.Typo.body(.semibold)).foregroundColor(Theme.onPrimary)
+                            .frame(maxWidth: .infinity, minHeight: 52).background(Theme.primary).cornerRadius(16)
+                    }
+                    if !LocalStore.shared.openSubtitlesApiKey.isEmpty {
+                        Button {
+                            key = ""
+                            LocalStore.shared.setOpenSubtitlesApiKey("")
+                            state.openSubtitlesApiKey = ""
+                            resultText = "已清空"
+                        } label: {
+                            Text("清空").font(Theme.Typo.body(.semibold)).foregroundColor(Theme.text1)
+                                .frame(maxWidth: .infinity, minHeight: 52).background(Theme.surface2).cornerRadius(16)
+                        }
+                    }
+                }
+                if !resultText.isEmpty {
+                    Text(resultText).font(Theme.Typo.caption()).foregroundColor(Theme.text2)
+                }
+                Spacer()
+            }.padding(20).background(Theme.bg)
+            .navigationTitle("在线字幕").navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .navigationBarTrailing) { Button("关闭") { dismiss() } } }
+        }
+    }
+}

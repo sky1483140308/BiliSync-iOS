@@ -607,6 +607,18 @@ final class PlayerEngine: NSObject {
         }
     }
 
+    // MARK: - 音轨（mpv track-list audio + aid）
+    func audioTracks(completion: @escaping ([(id: Int, label: String, trail: String)], String) -> Void) {
+        guard loadedEngine == .mpv else { completion([], ""); return }
+        mpv.audioTracks(completion: completion)
+    }
+
+    func setAudioTrack(_ aid: String) {
+        guard loadedEngine == .mpv else { return }
+        mpv.setAudioTrack(aid)
+        diag("set audio track aid=\(aid)", force: true)
+    }
+
     var position: Double {
         switch loadedEngine {
         case .mpv: return mpv.position
