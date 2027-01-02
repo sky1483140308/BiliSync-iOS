@@ -196,15 +196,36 @@ enum BiliQuality {
         switch q {
         case 127: return "8K"
         case 126: return "杜比视界"
+        case 125: return "HDR"
         case 120: return "4K"
         case 116: return "1080P60"
         case 112: return "1080P+"
+        case 100: return "智能修复"
         case 80: return "1080P"
+        case 74: return "720P60"
         case 64: return "720P"
         case 32: return "480P"
         case 16: return "360P"
         default: return "q=\(q)"
         }
+    }
+
+    /// 把画质名称/档位描述解析成 qn（用于房主直链 resolution 字段，如 PC 端 "1080P 高清"/"4K 超清"）
+    static func parse(_ text: String) -> Int? {
+        let t = text.uppercased()
+        if t.isEmpty { return nil }
+        if t.contains("8K") { return 127 }
+        if t.contains("杜比") { return 126 }
+        if t.contains("HDR") { return 125 }
+        if t.contains("4K") { return 120 }
+        if t.contains("1080P60") || t.contains("1080P 60") { return 116 }
+        if t.contains("1080P+") || t.contains("高码率") || t.contains("大会员") { return 112 }
+        if t.contains("1080P") { return 80 }
+        if t.contains("720P60") || t.contains("720P 60") { return 74 }
+        if t.contains("720P") { return 64 }
+        if t.contains("480P") { return 32 }
+        if t.contains("360P") { return 16 }
+        return nil
     }
 
     static func options(loggedIn: Bool, isVip: Bool = false) -> [(Int, String)] {
@@ -243,6 +264,14 @@ final class AppState: ObservableObject {
     @Published var vipLabel: String = ""
     @Published var biliCookie: String = ""
     @Published var currentQn: Int = BiliQuality.q720
+
+    /// 界面显示的「真实画质」：优先用当前片源实际解析/收到的档位（result.quality），
+    /// 只有片源还没回来时才退回期望档 currentQn。底部画质按钮与画质面板高亮统一用它，
+    /// 避免「选了 1080P 但服务端降级到 720P / 成员端跟房主直链」时按钮仍显示旧档。
+    var effectiveQn: Int {
+        if let r = result, !r.isQuark, r.quality > 0 { return r.quality }
+        return currentQn
+    }
 
     // 房间与同步
     @Published var currentRoom: String = ""

@@ -836,7 +836,7 @@ struct PlayerView: View {
             if r.isQuark {
                 return r.quarkResolution.isEmpty ? "夸克" : QuarkParser.resolutionLabel(r.quarkResolution)
             }
-            return BiliQuality.name(r.quality > 0 ? r.quality : state.currentQn)
+            return BiliQuality.name(state.effectiveQn)
         }()
         return VStack(spacing: 0) {
             // 进度条行：当前时间 · 进度条 · 总时间
@@ -1056,6 +1056,7 @@ struct PlayerView: View {
         let next = !state.paused
         PlayerEngine.shared.setPaused(next)
         state.paused = next
+        sync.noteLocalPauseToggle(next)
         sync.noteLocalAction()
         if !next { scheduleAutoHide() } else { hideWork?.cancel() }
     }
@@ -1485,6 +1486,9 @@ struct PlayerView: View {
                                                cookie: state.biliCookie,
                                                maxAllowedQn: BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip))
                 DispatchQueue.main.async {
+                    // 服务端可能降级（如未登录/风控拿不到所选档）：把期望档同步成实际档，
+                    // 画质按钮与面板高亮才能反映真实画质，后续切P也按实际可用档请求
+                    if new.quality > 0 { state.currentQn = new.quality }
                     sync.apply(new, autoPlay: !state.paused, startPos: state.posSec)
                     sync.publish(new)
                 }
@@ -1926,7 +1930,7 @@ struct QualityPanel: View {
                     }
                     ForEach(biliRows, id: \.0) { qn, label, need in
                         let allowed = qn <= BiliQuality.maxQn(loggedIn: state.isLoggedIn, isVip: state.isVip)
-                        let current = (state.result?.quality ?? state.currentQn) == qn
+                        let current = state.effectiveQn == qn
                         Button {
                             if allowed {
                                 onClose()
