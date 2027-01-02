@@ -64,7 +64,7 @@ enum MkvSync {
               let o = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return nil }
         func str(_ k: String) -> String { o[k] as? String ?? "" }
         func int(_ k: String) -> Int { (o[k] as? NSNumber)?.intValue ?? 0 }
-        func lng(_ k: String) -> Int64 { (o[k] as? NSNumber)?.longLongValue ?? 0 }
+        func lng(_ k: String) -> Int64 { (o[k] as? NSNumber)?.int64Value ?? 0 }
         let fileId = str("fileId")
         let title = str("title")
         var fileName = str("fileName")
