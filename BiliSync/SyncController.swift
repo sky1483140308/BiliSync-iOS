@@ -1294,7 +1294,27 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         PlayerEngine.shared.setSpeed(speed)
     }
 
-    func onRemoteDirectLink(_ json: String) {
+    func onRemoteDirectLink(_ rawJson: String) {
+        // 夸克私有文件兜底（对齐安卓 MainActivity.onRemoteDirectLink）：成员无法各自解析夸克私有文件，
+        // 只能靠房主下发；房主响应补发时若沿用首次发布的旧 sentAt（PC/旧版房主补发未刷新），
+        // 超过 20 分钟 TTL 会被 fresh() 判过期整条丢弃，连带 onlineSubFileId / onlineSubKey 一起丢失
+        // → 没填 Api-Key 的成员收不到房主下发的在线字幕。夸克 URL 自带 auth_key 时效，不该用协议层
+        // sentAt 拒收：对「当前片源」的夸克直链归一化过期 sentAt 为当前时间，避免换源后迟到旧链覆盖新片源。
+        var json = rawJson
+        if rawJson.contains("\"sourceKind\":\"quark\""),
+           let obj = try? JSONSerialization.jsonObject(with: Data(rawJson.utf8)) as? [String: Any],
+           let sentAt = (obj["sentAt"] as? NSNumber)?.int64Value,
+           Int64(Date().timeIntervalSince1970 * 1000) - sentAt > DirectLink.ttlMs,
+           let fid = obj["fileId"] as? String,
+           (state.result?.roomFileId ?? "").isEmpty || state.result?.roomFileId == fid {
+            var m = obj
+            m["sentAt"] = Int64(Date().timeIntervalSince1970 * 1000)
+            if let data = try? JSONSerialization.data(withJSONObject: m),
+               let s = String(data: data, encoding: .utf8) {
+                json = s
+                SyncplayClient.sdiag("OPENSUB/quark normalize stale sentAt=\(sentAt) fid=\(fid)")
+            }
+        }
         // 仅对 MKV 启用一致性保障：重复文件判定 + 冲突（同 sentAt 不同元数据拒绝）
         let mkv = MkvSync.fromJson(json)
         if let m = mkv, m.isMkv {
