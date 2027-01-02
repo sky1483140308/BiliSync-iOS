@@ -8,6 +8,21 @@ import UIKit
  */
 final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     static let shared = SyncController()
+    private init() {
+        // 房主匹配到在线字幕后补发直链：成员直接用同一 file_id + 房主 Api-Key 下载，免配 key / 免各自匹配
+        SubtitleStore.shared.onOnlineSubtitleActivated = { [weak self] item in
+            guard let self = self, self.isOwner, let last = self.state.lastPublishedLink,
+                  last.fileId == self.state.result?.roomFileId else { return }
+            var dl = last
+            dl.sentAt = Int64(Date().timeIntervalSince1970 * 1000)
+            dl.onlineSubFileId = String(item.fileId)
+            dl.onlineSubKey = LocalStore.shared.openSubtitlesApiKey
+            dl.onlineSubLang = item.language
+            dl.onlineSubName = item.release
+            self.state.lastPublishedLink = dl
+            self.sendDirectLink(dl)
+        }
+    }
     private var client: SyncplayClient?
     private let state = AppState.shared
     private var stateTimer: Timer?
@@ -23,6 +38,7 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
     private var lastLocalChatText: String = ""
     private var lastLocalChatAt: Date = Date.distantPast
     private var appliedRemoteLinkFor: String = ""
+    private var pendingRemoteOnlineSub: DirectLink? = nil
     private var followWork: DispatchWorkItem?
     private var lastWaitToastRoom: String = ""
     private var lastCorrectAt: Date = Date.distantPast
@@ -958,7 +974,12 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             seasonIndex: res.seasonIndex,
             // MKV 三端同步契约：格式与规范化文件名由房主单一权威下发，成员据此做重复/冲突判定
             fileFormat: MkvSync.isMkv(res.title, nil) ? MkvSync.formatMkv : "",
-            fileName: MkvSync.canonicalFileName(res.title)
+            fileName: MkvSync.canonicalFileName(res.title),
+            // 房主匹配到的在线字幕随直链下发：成员用同一 file_id + 房主 Api-Key 直接下载，免配 key / 免各自匹配
+            onlineSubFileId: SubtitleStore.shared.activeOnlineSub.map { String($0.fileId) } ?? "",
+            onlineSubKey: SubtitleStore.shared.activeOnlineSub != nil ? LocalStore.shared.openSubtitlesApiKey : "",
+            onlineSubLang: SubtitleStore.shared.activeOnlineSub?.language ?? "",
+            onlineSubName: SubtitleStore.shared.activeOnlineSub?.release ?? ""
         )
     }
 
@@ -1300,6 +1321,17 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             // MKV 直链过期：请求房主补发（失败重试）
             if let m = mkv, m.isMkv { requestMkvRepublish(m.fileId) }
             return
+        }
+        // 房主下发的在线字幕：成员直接用房主 key 下载同一 file_id，免配 key / 免各自匹配。
+        // 同一片源仅补字幕时绕过 MKV 去重与「已应用同片源」短路，不重起播、不打断同步。
+        if !isOwner && !dl.onlineSubFileId.isEmpty {
+            if dl.fileId == state.result?.roomFileId {
+                SubtitleStore.shared.loadRemoteOnline(fileId: dl.onlineSubFileId, key: dl.onlineSubKey,
+                    lang: dl.onlineSubLang, name: dl.onlineSubName)
+                _ = consumeJoinPreview()
+                return
+            }
+            pendingRemoteOnlineSub = dl
         }
         // MKV 缺口检测（缺 fileName/fileFormat 字段或 fileId 不一致）：请求房主补发
         if let m = mkv, m.isMkv, (m.fileName.isEmpty || m.fileFormat.isEmpty), !isOwner {
@@ -2090,6 +2122,14 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
         let isPartSwitch = state.result != nil && !pv
         apply(res, autoPlay: !pv, startPos: preferredStartPos(fileId: dl.fileId, isPartSwitch: isPartSwitch),
               previewPause: pv)
+        // 若房主直链同时带了在线字幕（如成员晚进房），等 apply 的子幕初始化跑完后再激活，避免被 clear 覆盖
+        if let pending = pendingRemoteOnlineSub, pending.fileId == dl.fileId, !pending.onlineSubFileId.isEmpty {
+            pendingRemoteOnlineSub = nil
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                SubtitleStore.shared.loadRemoteOnline(fileId: pending.onlineSubFileId, key: pending.onlineSubKey,
+                    lang: pending.onlineSubLang, name: pending.onlineSubName)
+            }
+        }
     }
 
     /// 应用到播放器（VLC）

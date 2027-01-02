@@ -25,6 +25,12 @@ final class SubtitleStore: ObservableObject {
     private var onlineCues: [SubtitleCue] = []
     private var onlineTargetDur: Int = 0
     private var onlineKey: String = ""
+    /// 房主当前激活的在线字幕（发布直链时随 DirectLink 下发）；成员用 loadRemoteOnline 直接激活
+    private(set) var activeOnlineSub: OpenSubtitlesService.Item? = nil
+    /// 成员已收到房主下发在线字幕：阻止本机 loadOnline 各自匹配把房主字幕覆盖掉
+    private var remoteOnlineRequested = false
+    /// 房主激活在线字幕后回调（SyncController 据此补发带在线字幕字段的直链）
+    var onOnlineSubtitleActivated: ((OpenSubtitlesService.Item) -> Void)? = nil
     private var currentKey: String = ""
     private var cueCache: [String: [SubtitleCue]] = [:]
     private let prefKey = "bilisync_subtitle_lan"
@@ -56,6 +62,8 @@ final class SubtitleStore: ObservableObject {
         onlineItems = []
         onlineCues = []
         onlineKey = ""
+        activeOnlineSub = nil
+        remoteOnlineRequested = false
         loading = false
         if selectedLan == "ext" || selectedLan.hasPrefix("emb:") || selectedLan.hasPrefix("os:") {
             selectedLan = ""
@@ -77,6 +85,8 @@ final class SubtitleStore: ObservableObject {
         onlineItems = []
         onlineCues = []
         onlineKey = ""
+        activeOnlineSub = nil
+        remoteOnlineRequested = false
         statusText = ""
         PlayerEngine.shared.setEmbeddedSubtitle(nil)
         if selectedLan == "ext" || selectedLan.hasPrefix("emb:") || selectedLan.hasPrefix("os:") {
@@ -121,6 +131,8 @@ final class SubtitleStore: ObservableObject {
         onlineItems = []
         onlineCues = []
         onlineKey = ""
+        activeOnlineSub = nil
+        remoteOnlineRequested = false
         statusText = ""
         loading = false
         selectedLan = ""
@@ -164,12 +176,15 @@ final class SubtitleStore: ObservableObject {
     func loadOnline(cookie: String, fid: String, title: String, videoDuration: Int) {
         let key = LocalStore.shared.openSubtitlesApiKey
         guard !key.isEmpty, !fid.isEmpty else { return }
+        if remoteOnlineRequested || selectedLan.hasPrefix("os:") { return } // 已由房主下发在线字幕激活，无需各自匹配
         let tag = fid
         if onlineKey == tag || currentKey == "ext|\(fid)" { return }
         onlineKey = tag
+        // 读 .nfo 需网盘登录态（本地 quark_cookie）；跟随直链时 cookie 是 v2/play 播放鉴权 cookie，调网盘接口会失败
+        let nfoCookie = LocalStore.shared.quarkCookie.isEmpty ? cookie : LocalStore.shared.quarkCookie
         loading = true
         DispatchQueue.global(qos: .utility).async { [weak self] in
-            let nfo = QuarkParser.readNfo(cookie, fid: fid)
+            let nfo = QuarkParser.readNfo(nfoCookie, fid: fid)
             let year = nfo.year > 1900 ? nfo.year : OpenSubtitlesService.yearOf(title)
             let found = OpenSubtitlesService.search(key: key, title: title, year: year, imdbId: nfo.imdbId)
             let target = nfo.durationSec > 0 ? nfo.durationSec : videoDuration
@@ -204,8 +219,10 @@ final class SubtitleStore: ObservableObject {
                     self.onlineCues = pickedCues
                     self.selectedLan = "os:\(p.fileId)"
                     self.cues = pickedCues
+                    self.activeOnlineSub = p
                     self.statusText = "在线字幕 \(p.langTag) · \(pickedCues.count) 条"
                     SyncplayClient.sdiag("OPENSUB auto applied fid=\(p.fileId) cues=\(pickedCues.count) end=\(p.subEnd) imdb=\(nfo.imdbId)")
+                    self.onOnlineSubtitleActivated?(p)
                 }
             }
         }
@@ -227,7 +244,43 @@ final class SubtitleStore: ObservableObject {
                 guard let self = self else { return }
                 self.loading = false
                 self.onlineCues = cues
+                self.activeOnlineSub = item
+                self.onOnlineSubtitleActivated?(item)
                 self.select("os:\(item.fileId)")
+            }
+        }
+    }
+
+    /// 成员收到房主下发的在线字幕：直接用房主 Api-Key 下载同一 file_id，免配 key / 免各自匹配
+    func loadRemoteOnline(fileId: String, key: String, lang: String, name: String) {
+        guard let fid = Int(fileId), fid > 0 else { return }
+        remoteOnlineRequested = true
+        let useKey = key.isEmpty ? LocalStore.shared.openSubtitlesApiKey : key
+        guard !useKey.isEmpty else {
+            SyncplayClient.sdiag("OPENSUB remote skip: no key fid=\(fid)")
+            return
+        }
+        let cache = FileManager.default.temporaryDirectory.appendingPathComponent("BiliSync/ossubs", isDirectory: true)
+        loading = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let f = OpenSubtitlesService.download(key: useKey, fileId: fid, cacheDir: cache),
+                  let text = try? String(contentsOf: f, encoding: .utf8) else {
+                DispatchQueue.main.async { self?.loading = false; self?.statusText = "房主在线字幕下载失败" }
+                return
+            }
+            let cues = SubtitleParser.parse(text, hintName: f.lastPathComponent)
+            let item = OpenSubtitlesService.Item(fileId: fid, language: lang,
+                release: name.isEmpty ? "在线字幕" : name, downloadCount: 0, score: 0, subEnd: 0)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.loading = false
+                self.onlineItems = [item]
+                self.onlineCues = cues
+                self.activeOnlineSub = item
+                self.selectedLan = "os:\(fid)"
+                self.cues = cues
+                self.statusText = "已同步房主在线字幕 · \(cues.count) 条"
+                SyncplayClient.sdiag("OPENSUB remote applied fid=\(fid) cues=\(cues.count) name=\(name)")
             }
         }
     }
@@ -365,7 +418,30 @@ final class SubtitleStore: ObservableObject {
             if c.from < sec - 3.0 { break }
             i -= 1
         }
-        return lines.joined(separator: "\n")
+        return Self.stripPunctuation(lines.joined(separator: "\n"))
+    }
+
+    /// 匹配字幕渲染时去掉标点符号：中文标点直接删（不插空格），英文句读替换为空格；
+    /// 保留撇号/连字符以免 don't、well-known 被拆开。用 NSRegularExpression 兼容 iOS 15。
+    private static let subCjkPunct: NSRegularExpression = {
+        try! NSRegularExpression(pattern: "[，。、！？：；“”‘’「」『』《》〈〉（）【】〔〕…—·～　]", options: [])
+    }()
+    private static let subAsciiPunct: NSRegularExpression = {
+        try! NSRegularExpression(pattern: "[,.;:!?()\\[\\]<>/\"|@#$%^&*_+=`~]", options: [])
+    }()
+    private static let subMultiSpace: NSRegularExpression = {
+        try! NSRegularExpression(pattern: "[ \\t]{2,}", options: [])
+    }()
+    static func stripPunctuation(_ s: String) -> String {
+        guard !s.isEmpty else { return s }
+        func rep(_ re: NSRegularExpression, _ to: String, _ src: String) -> String {
+            re.stringByReplacingMatches(in: src, options: [],
+                range: NSRange(location: 0, length: (src as NSString).length), withTemplate: to)
+        }
+        var t = rep(subCjkPunct, "", s)
+        t = rep(subAsciiPunct, " ", t)
+        t = rep(subMultiSpace, " ", t)
+        return t.trimmingCharacters(in: .whitespaces)
     }
 
     // MARK: - 网络

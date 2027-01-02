@@ -125,6 +125,12 @@ struct DirectLink: Codable {
     /// MKV 三端同步契约：格式与规范化文件名，由房主 DirectLink 单一权威下发，成员据此做重复/冲突判定
     var fileFormat: String = ""
     var fileName: String = ""
+    /// 房主匹配到的在线字幕：file_id + 房主 Api-Key + 语言/名称。
+    /// 成员直接用下发的 key 下载同一条 file_id，免配 key / 免各自匹配；旧版/未匹配为空。
+    var onlineSubFileId: String = ""
+    var onlineSubKey: String = ""
+    var onlineSubLang: String = ""
+    var onlineSubName: String = ""
 
     enum CodingKeys: String, CodingKey {
         case fileId, videoUrl, audioUrl, playUrl, isDash, quality, durationSec
@@ -132,6 +138,7 @@ struct DirectLink: Codable {
         case subFid, subName, cover, resolution, page
         case seasonTitle, seasonEpisodes, seasonIndex
         case fileFormat, fileName
+        case onlineSubFileId, onlineSubKey, onlineSubLang, onlineSubName
     }
 
     static let ttlMs: Int64 = 20 * 60 * 1000
@@ -174,6 +181,10 @@ extension DirectLink {
         // MKV 三端同步契约：旧版 JSON 缺字段时按空值兼容
         fileFormat = try c.decodeIfPresent(String.self, forKey: .fileFormat) ?? ""
         fileName = try c.decodeIfPresent(String.self, forKey: .fileName) ?? ""
+        onlineSubFileId = try c.decodeIfPresent(String.self, forKey: .onlineSubFileId) ?? ""
+        onlineSubKey = try c.decodeIfPresent(String.self, forKey: .onlineSubKey) ?? ""
+        onlineSubLang = try c.decodeIfPresent(String.self, forKey: .onlineSubLang) ?? ""
+        onlineSubName = try c.decodeIfPresent(String.self, forKey: .onlineSubName) ?? ""
     }
 }
 
