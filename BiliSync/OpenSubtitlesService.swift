@@ -48,9 +48,9 @@ enum OpenSubtitlesService {
             .replacingOccurrences(of: "_", with: " ")
             .replacingOccurrences(of: "&", with: " ")
         let tech = "\\b(2160p|1080p|720p|480p|4k|2k|bluray|blu-ray|webrip|web-dl|hdr10?\\+?|dovi|dv|hevc|x265|x264|h265|h264|10bit|truehd|ddp?5[.1]|atmos|remux|repack|proper|extended|theatrical|cd\\d|disc\\d|sample|mkv|mp4|ts|avi)\\b"
-        s = s.replacingOccurrences(of: tech, with: " ", options: .regularExpression, range: NSRange(s.startIndex..., in: s))
-        s = s.replacingOccurrences(of: "[\\(\\)\\[\\]\\{\\}\\-]+", with: " ", options: .regularExpression, range: NSRange(s.startIndex..., in: s))
-        s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression, range: NSRange(s.startIndex..., in: s))
+        s = s.replacingOccurrences(of: tech, with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "[\\(\\)\\[\\]\\{\\}\\-]+", with: " ", options: .regularExpression)
+        s = s.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
         return s.count > 90 ? String(s.prefix(90)).trimmingCharacters(in: .whitespaces) : s
     }

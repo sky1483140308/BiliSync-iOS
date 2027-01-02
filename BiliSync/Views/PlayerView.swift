@@ -1344,8 +1344,7 @@ struct PlayerView: View {
     /// 音轨数随片源/分P切换刷新（mpv FILE_LOADED 略晚于 roomFileId 变化，延迟读取）
     private func refreshAudioTrackCount() {
         audioTrackCount = 0
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { [weak self] in
-            guard let self = self else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
             PlayerEngine.shared.audioTracks { tracks, _ in
                 self.audioTrackCount = tracks.count
             }

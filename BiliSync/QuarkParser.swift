@@ -129,7 +129,7 @@ enum QuarkParser {
                 img.draw(in: CGRect(x: 0, y: 0, width: w, height: h))
             }
             guard let data = out.jpegData(compressionQuality: 0.8) else { return nil }
-            try data.write(to: URL(fileURLWithPath: path), options: .atomic)
+            try data.write(to: URL(fileURLWithPath: path), options: Data.WritingOptions.atomic)
             pruneCoverCache()
             return path
         } catch {
@@ -563,6 +563,25 @@ enum QuarkParser {
         let fullCookie = cookieWithPlayAuth(ck, from: r)
         return PlayLink(url: chosen.1["url"] as? String ?? "", durationSec: dur,
                         resolution: chosen.0, isHls: true, cookie: fullCookie)
+    }
+
+    /** 通用：download 接口取任意文件直链（封面图 / 外挂字幕 / .nfo 文本用，不参与视频播放） */
+    private static func downloadRaw(_ ck: String, fid: String) throws -> PlayLink {
+        let url = "\(base)/download?pr=ucpro&fr=pc"
+        let r = Net.postJSON(url, obj: ["fids": [fid]], headers: baseHeaders(ck))
+        guard let json = try? JSONSerialization.jsonObject(with: r.data) as? [String: Any] else {
+            throw NSError(domain: "Quark", code: 5, userInfo: [NSLocalizedDescriptionKey: "夸克返回空响应"])
+        }
+        try ensureOk(json, "取直链", httpCode: r.code, body: r.body)
+        let first: [String: Any]?
+        if let arr = json["data"] as? [[String: Any]] { first = arr.first }
+        else if let obj = json["data"] as? [String: Any] { first = obj }
+        else { first = nil }
+        guard let dl = first?["download_url"] as? String, !dl.isEmpty else {
+            throw NSError(domain: "Quark", code: 6, userInfo: [NSLocalizedDescriptionKey: "未取到下载直链（\(json["message"] as? String ?? "未知")）"])
+        }
+        return PlayLink(url: dl, durationSec: 0, resolution: "raw", isHls: false,
+                        cookie: cookieWithPlayAuth(ck, from: r))
     }
 
     private static func ensureOk(_ root: [String: Any], _ action: String, httpCode: Int, body: String) throws {
