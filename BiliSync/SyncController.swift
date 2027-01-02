@@ -1819,9 +1819,19 @@ final class SyncController: ObservableObject, SyncplayClient.Callbacks {
             if state.pendingRoomPos > 0.5 { return (state.pendingRoomPos, true, false) }
             return nil
         }
-        // 本机缓冲/起播中不上报旧位置：避免房间把缓冲前冻结的进度当成房间进度，
-        // 导致其他成员（尤其播放顺畅的一端）被不断往回拉。
-        if PlayerEngine.shared.isBuffering { return nil }
+        // 本机缓冲/起播中：保留「不回拉房间进度」保护，但恢复（明确播放 intent）必须穿透缓冲，
+        // 与上面暂停分支（1812 行）对称。夸克 v2/play 转码单文件 MP4 seek 后会长时间 buffering、
+        // 反复重建 mpv 实例，若这里对恢复也 return nil，本机点恢复的 paused=false 发不出去，
+        // 房间残留的 paused=true 在防抖窗口过后又被 onGlobalState 顶回暂停 →「点恢复复播不了 / 播一下又停」。
+        // 用 max(真实位置, 房间基准) 上报，既不把其他成员往回拉，也绝不报 0 拖垮全房进度。
+        if PlayerEngine.shared.isBuffering {
+            if !paused, state.result != nil {
+                let p = max(reportPosition(), state.posSec)
+                if p > 0.5 { return (p, false, false) }
+                if state.pendingRoomPos > 0.5 { return (state.pendingRoomPos, false, false) }
+            }
+            return nil
+        }
         if PlayerEngine.shared.hasStarted || PlayerEngine.shared.isPlaying {
             let p = reportPosition()
             if p > 0.5 { return (p, paused, false) }
