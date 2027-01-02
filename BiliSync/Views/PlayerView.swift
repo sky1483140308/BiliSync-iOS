@@ -45,6 +45,7 @@ struct PlayerView: View {
     @State private var showSwitch = false
     @State private var showSwitchInput = false
     @State private var showQuark = false
+    // 「分享房间」右侧小窗（原系统 sheet 几乎整屏，改为与画质/选集一致的上浮小窗）
     @State private var showInvite = false
     @State private var showDanmaku = false
     // 顶部右侧「选集 P」右侧半透明悬浮框（可上下滑动选 P）
@@ -133,6 +134,10 @@ struct PlayerView: View {
                 if showQuality {
                     qualityPanel(size: geo.size, safeTop: safeTop, anchor: filmAnchor)
                 }
+                // 分享房间：右侧小窗（口令 + 二维码 + 复制/分享，紧凑上浮）
+                if showInvite {
+                    invitePanel(size: geo.size, safeTop: safeTop, anchor: filmAnchor)
+                }
                 // 弹幕浮层：单浮层栈（入口/显示设置/搜索弹幕/选集），横屏+iPad 右侧悬浮、竖屏底部 sheet
                 if showDanmaku {
                     DanmakuPanel(size: geo.size, safeTop: safeTop, anchor: filmAnchor) {
@@ -155,7 +160,6 @@ struct PlayerView: View {
         }
         .ignoresSafeArea(.keyboard)
         .sheet(isPresented: $showQuark) { QuarkBrowserSheet() }
-        .sheet(isPresented: $showInvite) { RoomInviteSheet() }
         .sheet(isPresented: $showSwitchInput) { SwitchSourceSheet { input in
             handleSwitchSource(input)
         } }
@@ -348,7 +352,7 @@ struct PlayerView: View {
             if !immersive {
                 historyStrip(width: size.width)
                 RoomChatDock(onPickParts: { togglePartsPanel() },
-                             onInvite: { showInvite = true },
+                             onInvite: { openInvitePanel() },
                              onSwitchSource: { openSwitchPanel() })
                     .frame(width: size.width)
                     .frame(maxHeight: .infinity)
@@ -401,7 +405,7 @@ struct PlayerView: View {
                         playerStage(landscape: false)
                             .frame(width: vw, height: vh)
                         RoomChatDock(onPickParts: { togglePartsPanel() },
-                                     onInvite: { showInvite = true },
+                                     onInvite: { openInvitePanel() },
                                      onSwitchSource: { openSwitchPanel() })
                             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
                             .frame(width: vw, alignment: .top)
@@ -441,7 +445,7 @@ struct PlayerView: View {
                          BiliSyncApp.dismissKeyboard()
                      },
                      onPickParts: { togglePartsPanel() },
-                     onInvite: { showInvite = true },
+                     onInvite: { openInvitePanel() },
                      onSwitchSource: { openSwitchPanel() },
                      historyList: historyItems,
                      onPickHistory: { switchToHistory($0) })
@@ -548,7 +552,7 @@ struct PlayerView: View {
                     RoomChatDock(compact: true, onClose: {
                         withAnimation(Theme.Motion.ui) { showChatOverlay = false }
                         BiliSyncApp.dismissKeyboard()
-                    }, onPickParts: { togglePartsPanel() }, onInvite: { showInvite = true }, onSwitchSource: { openSwitchPanel() })
+                    }, onPickParts: { togglePartsPanel() }, onInvite: { openInvitePanel() }, onSwitchSource: { openSwitchPanel() })
                         .frame(width: min(330, size.width * 0.42))
                         .padding(.trailing, 10).padding(.top, 10).padding(.bottom, 10 + keyboardHeight)
                         .background(Theme.surface.opacity(0.96)).cornerRadius(18)
@@ -656,6 +660,7 @@ struct PlayerView: View {
             showParts = false
             showSwitch = false
             showDanmaku = false
+            showInvite = false
             open()
         }
     }
@@ -676,6 +681,9 @@ struct PlayerView: View {
     }
     private func openDanmakuPanel() {
         openOnly { showDanmaku = true }
+    }
+    private func openInvitePanel() {
+        openOnly { showInvite = true }
     }
 
     /// 右侧小窗容器：深色毛玻璃圆角卡片，贴屏幕/视频区右缘，不整屏压暗（不挡观看）；
@@ -1298,6 +1306,22 @@ struct PlayerView: View {
 
     private func closeQualityPanel() {
         withAnimation(Theme.Motion.ui) { showQuality = false }
+        scheduleAutoHide()
+    }
+
+    // MARK: - 分享房间：右侧小窗（原系统 sheet 几乎整屏，改为紧凑上浮小窗）
+
+    private func invitePanel(size: CGSize, safeTop: CGFloat, anchor: CGRect?) -> some View {
+        // header 46 + 口令卡 65 + 二维码 132 + 两个按钮 90 + 提示 28 + 内边距 ≈ 412
+        let wantH = min(size.height * 0.62, 412)
+        return rightPanel(size: size, safeTop: safeTop, anchor: anchor,
+                          height: wantH, onClose: { closeInvitePanel() }) {
+            RoomInvitePanel(onClose: { closeInvitePanel() })
+        }
+    }
+
+    private func closeInvitePanel() {
+        withAnimation(Theme.Motion.ui) { showInvite = false }
         scheduleAutoHide()
     }
 
@@ -1967,10 +1991,11 @@ struct QualityPanel: View {
     }
 }
 
-struct RoomInviteSheet: View {
+/** 分享房间右侧小窗内容：口令 + 二维码 + 复制/分享（深色毛玻璃 Film 色板，紧凑上浮，替代原整屏 sheet） */
+struct RoomInvitePanel: View {
     @ObservedObject var state = AppState.shared
-    @Environment(\.dismiss) var dismiss
     @State private var share = false
+    let onClose: () -> Void
 
     private var pin: String { LocalStore.shared.roomPin(state.currentRoom) }
     private var hasPin: Bool { pin.count == 4 }
@@ -1991,53 +2016,84 @@ struct RoomInviteSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                Text("分享房间").font(Theme.Typo.title(.bold)).foregroundColor(Theme.text1)
-                Text("好友点开链接即可加入并同步播放").font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+        VStack(spacing: 0) {
+            // 标题栏（与画质/选集面板同款：标题 + 副标题 + 圆形 ✕）
+            HStack(spacing: 6) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("分享房间").font(Theme.Typo.sub(.semibold)).foregroundColor(Film.text1).lineLimit(1)
+                    Text("好友点开链接即可加入并同步播放").font(Theme.Typo.caption()).foregroundColor(Film.text3).lineLimit(1)
+                }
+                Spacer(minLength: 4)
+                Button { onClose() } label: {
+                    Text("✕").font(Theme.Typo.caption(.semibold)).foregroundColor(Film.text2)
+                        .frame(width: 28, height: 28).background(Film.chip).cornerRadius(14)
+                }
+                .frame(width: 40, height: 40)
             }
+            .padding(.leading, 14).padding(.trailing, 4)
+            .frame(height: 46)
+            Divider().background(Film.line)
 
-            // 口令 + 二维码合并为一张分组卡，间距/字体层级统一，整块口令可点击复制
-            VStack(spacing: 0) {
+            VStack(spacing: 10) {
+                // 口令卡：整块可点复制（可交互即明确 + 轻提示）
                 Button {
                     UIPasteboard.general.string = passcode
                     state.toast("进房口令 \(passcode) 已复制")
                 } label: {
-                    VStack(spacing: 6) {
+                    VStack(spacing: 4) {
                         Text(hasPin ? "进房口令（点击复制）" : "房间码（点击复制）")
-                            .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+                            .font(Theme.Typo.caption()).foregroundColor(Film.text3)
                         Text(passcode)
                             .font(Theme.Typo.value(.bold))
-                            .foregroundColor(Theme.text1)
-                            .kerning(1.5)
+                            .foregroundColor(Film.text1)
+                            .kerning(1.2)
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.55)
                     }
                     .frame(maxWidth: .infinity)
-                    .padding(.vertical, 14)
+                    .padding(.vertical, 10)
+                    .background(Film.chip).cornerRadius(12)
                     .contentShape(Rectangle())
                 }
-                Divider().background(Theme.surface3)
-                if let qr = makeQr(link, 132) {
+                .buttonStyle(.pressable)
+
+                // 二维码：白底圆角卡（深色面板内保证扫码对比度）
+                if let qr = makeQr(link, 116) {
                     Image(uiImage: qr).interpolation(.none).resizable()
-                        .frame(width: 132, height: 132)
-                        .padding(.vertical, 12)
+                        .frame(width: 116, height: 116)
+                        .padding(8).background(Color.white).cornerRadius(12)
                         .frame(maxWidth: .infinity)
                 }
-            }
-            .background(.regularMaterial).cornerRadius(18)
 
-            VStack(spacing: 8) {
-                PrimaryButton(title: "复制邀请链接") {
+                // 主操作：复制邀请链接；次操作：系统分享
+                Button {
                     UIPasteboard.general.string = link
                     state.toast("房间邀请链接已复制，发给好友即可一起看")
+                } label: {
+                    Text("复制邀请链接")
+                        .font(Theme.Typo.caption(.semibold)).foregroundColor(Color.black.opacity(0.85))
+                        .frame(maxWidth: .infinity).frame(height: 40)
+                        .background(Film.accent).cornerRadius(10)
+                        .contentShape(Rectangle())
                 }
-                SecondaryButton(title: "分享…") { share = true }
+                .buttonStyle(.pressable)
+                Button { share = true } label: {
+                    Text("分享…")
+                        .font(Theme.Typo.caption(.semibold)).foregroundColor(Film.text1)
+                        .frame(maxWidth: .infinity).frame(height: 40)
+                        .background(Film.chip).cornerRadius(10)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.pressable)
+
+                Text(hasPin ? "手动输入时填上面的进房口令即可，无需分开输两个码。"
+                            : "好友点链接一键进入，或在首页输入房间码 \(state.currentRoom) 加入。")
+                    .font(Theme.Typo.caption()).foregroundColor(Film.text3)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            Text(hasPin ? "手动输入时填上面的进房口令即可，无需分开输两个码。"
-                        : "好友点链接一键进入，或在首页输入房间码 \(state.currentRoom) 加入。")
-                .font(Theme.Typo.caption()).foregroundColor(Theme.text3)
+            .padding(.horizontal, 12).padding(.vertical, 10)
         }
-        .padding(20)
-        .background(Theme.bg)
         .sheet(isPresented: $share) {
             let manual = hasPin ? "进房口令 \(passcode)（手动输入填这一串即可）" : "房间码 \(state.currentRoom)"
             ActivityShareSheet(items: ["来 BiliSync 一起看 B 站吧！\(manual)，点开链接自动加入：\(link)"])
