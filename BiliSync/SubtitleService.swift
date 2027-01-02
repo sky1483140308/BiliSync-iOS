@@ -470,7 +470,9 @@ final class SubtitleStore: ObservableObject {
         guard let scalar = ch.unicodeScalars.first else { return 1.0 }
         if scalar.value <= 0x7F {
             if ch == " " { return 0.32 }
-            return (scalar.isLetter || scalar.isNumber) ? 0.58 : 0.42
+            let v = scalar.value
+            let alnum = (v >= 48 && v <= 57) || (v >= 65 && v <= 90) || (v >= 97 && v <= 122)
+            return alnum ? 0.58 : 0.42
         }
         return 1.0
     }
