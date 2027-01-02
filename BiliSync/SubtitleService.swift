@@ -418,7 +418,67 @@ final class SubtitleStore: ObservableObject {
             if c.from < sec - 3.0 { break }
             i -= 1
         }
-        return Self.stripPunctuation(lines.joined(separator: "\n"))
+        return Self.wrapSubtitleLine(Self.stripPunctuation(lines.joined(separator: "\n")), maxEm: Self.subtitleMaxEm())
+    }
+
+    /// 按当前字号估算单行最多容纳的「汉字宽」数（横屏可用宽约 760pt，留边距余量，字号越大每行越少）
+    private static func subtitleMaxEm() -> Double {
+        let em = Double(max(12, SubtitleStore.shared.fontSize))
+        return min(36, max(14, 760.0 / em * 0.92))
+    }
+
+    /// 按视觉宽度把长字幕折成多行（每行不超过 maxEm 个汉字宽，先均分求目标行宽，英文优先在空格处断，最多 3 行）
+    static func wrapSubtitleLine(_ s: String, maxEm: Double) -> String {
+        guard !s.isEmpty, maxEm > 0 else { return s }
+        var out: [String] = []
+        for raw in s.replacingOccurrences(of: "\r", with: "").components(separatedBy: "\n") {
+            let p = raw.trimmingCharacters(in: .whitespaces)
+            if p.isEmpty { continue }
+            let total = subVisWidth(p)
+            if total <= maxEm { out.append(p); continue }
+            let n = min(3, Int(ceil(total / maxEm)))
+            let target = total / Double(n)
+            var start = p.startIndex
+            for _ in 0..<n {
+                if start >= p.endIndex { break }
+                var w = 0.0
+                var end = start
+                var lastSpace: String.Index? = nil
+                while end < p.endIndex {
+                    let cw = subCharWidth(p[end])
+                    if end > start && w + cw > target { break }
+                    w += cw
+                    if p[end] == " " { lastSpace = end }
+                    end = p.index(after: end)
+                }
+                if let ls = lastSpace, ls > start, (end >= p.endIndex || p.distance(from: ls, to: end) <= 6) {
+                    end = ls
+                }
+                let seg = String(p[start..<end]).trimmingCharacters(in: .whitespaces)
+                if !seg.isEmpty { out.append(seg) }
+                start = end
+            }
+            if start < p.endIndex {
+                let seg = String(p[start..<p.endIndex]).trimmingCharacters(in: .whitespaces)
+                if !seg.isEmpty { out.append(seg) }
+            }
+        }
+        return out.joined(separator: "\n")
+    }
+
+    private static func subCharWidth(_ ch: Character) -> Double {
+        guard let scalar = ch.unicodeScalars.first else { return 1.0 }
+        if scalar.value <= 0x7F {
+            if ch == " " { return 0.32 }
+            return (scalar.isLetter || scalar.isNumber) ? 0.58 : 0.42
+        }
+        return 1.0
+    }
+
+    private static func subVisWidth(_ s: String) -> Double {
+        var w = 0.0
+        for ch in s { w += subCharWidth(ch) }
+        return w
     }
 
     /// 匹配字幕渲染时去掉标点符号：中文标点直接删（不插空格），英文句读替换为空格；
