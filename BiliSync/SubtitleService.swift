@@ -427,40 +427,78 @@ final class SubtitleStore: ObservableObject {
         return min(36, max(14, 760.0 / em * 0.92))
     }
 
-    /// 按视觉宽度把长字幕折成多行（每行不超过 maxEm 个汉字宽，先均分求目标行宽，英文优先在空格处断，最多 3 行）
+    private static let subBadEnd = Set("一二三四五六七八九十两几半个之的第每各某")
+    private static let subGoodStart = Set("是但而却也都就才又则故因所其这那还把被给让从以")
+    private static let subBadStart = Set("的了着过之个们吧吗呢呀啊哦")
+
+    /// 位置 k 断行的语义/词边界偏好：英文严禁拆词、中文不拆「之一/一个」等、虚词宜作行首。
+    private static func subBreakPenalty(_ ch: [Character], _ k: Int) -> Double {
+        if k <= 0 || k >= ch.count { return 0 }
+        let a = ch[k - 1], b = ch[k]
+        var cost = 0.0
+        let aAscii = (a.unicodeScalars.first?.value ?? 0x80) <= 0x7F
+        let bAscii = (b.unicodeScalars.first?.value ?? 0x80) <= 0x7F
+        if aAscii && bAscii && (a.isLetter || a.isNumber) && (b.isLetter || b.isNumber) { cost += 100 }
+        if a == " " || b == " " { cost -= 2 }
+        if !aAscii && subBadEnd.contains(a) { cost += 9 }
+        if !bAscii && subBadStart.contains(b) { cost += 9 }
+        if !bAscii && subGoodStart.contains(b) { cost -= 3 }
+        return cost
+    }
+
+    /// 固定行数 n=ceil(total/maxEm)（最多 3 行），动态规划把整句精确分成 n 行，最小化各行宽度方差
+    /// 并叠加词边界/寡行惩罚——根治逐行贪心导致的「孤字掉到下一行」（借鉴 Knuth-Plass / text-wrap: balance）。
     static func wrapSubtitleLine(_ s: String, maxEm: Double) -> String {
         guard !s.isEmpty, maxEm > 0 else { return s }
         var out: [String] = []
         for raw in s.replacingOccurrences(of: "\r", with: "").components(separatedBy: "\n") {
             let p = raw.trimmingCharacters(in: .whitespaces)
             if p.isEmpty { continue }
-            let total = subVisWidth(p)
+            let ch = Array(p)
+            let len = ch.count
+            var pre = [Double](repeating: 0, count: len + 1)
+            for i in 0..<len { pre[i + 1] = pre[i] + subCharWidth(ch[i]) }
+            let total = pre[len]
             if total <= maxEm { out.append(p); continue }
             let n = min(3, Int(ceil(total / maxEm)))
             let target = total / Double(n)
-            var start = p.startIndex
-            for _ in 0..<n {
-                if start >= p.endIndex { break }
-                var w = 0.0
-                var end = start
-                var lastSpace: String.Index? = nil
-                while end < p.endIndex {
-                    let cw = subCharWidth(p[end])
-                    if end > start && w + cw > target { break }
-                    w += cw
-                    if p[end] == " " { lastSpace = end }
-                    end = p.index(after: end)
+            let inf = 1e18
+            var dp = [[Double]](repeating: [Double](repeating: inf, count: len + 1), count: n + 1)
+            var prv = [[Int]](repeating: [Int](repeating: 0, count: len + 1), count: n + 1)
+            dp[0][0] = 0
+            for i in 1...n {
+                for k in 1...len {
+                    let jHi = k - (n - i) - 1
+                    if jHi < i - 1 { continue }
+                    for j in (i - 1)...jHi {
+                        if dp[i - 1][j] >= inf { continue }
+                        let w = pre[k] - pre[j]
+                        if w > maxEm + 0.8 { continue }
+                        let diff = w - target
+                        let cost = dp[i - 1][j] + diff * diff + (i < n ? subBreakPenalty(ch, k) : 0)
+                        if cost < dp[i][k] { dp[i][k] = cost; prv[i][k] = j }
+                    }
                 }
-                if let ls = lastSpace, ls > start, (end >= p.endIndex || p.distance(from: ls, to: end) <= 6) {
-                    end = ls
-                }
-                let seg = String(p[start..<end]).trimmingCharacters(in: .whitespaces)
-                if !seg.isEmpty { out.append(seg) }
-                start = end
             }
-            if start < p.endIndex {
-                let seg = String(p[start..<p.endIndex]).trimmingCharacters(in: .whitespaces)
-                if !seg.isEmpty { out.append(seg) }
+            if dp[n][len] >= inf {
+                var start = 0
+                while start < len {
+                    var end = start
+                    var w = 0.0
+                    while end < len && (w + subCharWidth(ch[end]) <= maxEm || end == start) { w += subCharWidth(ch[end]); end += 1 }
+                    let seg = String(ch[start..<end]).trimmingCharacters(in: .whitespaces)
+                    if !seg.isEmpty { out.append(seg) }
+                    start = end
+                }
+            } else {
+                var cuts = [Int](repeating: 0, count: n + 1)
+                var cur = len
+                for i in stride(from: n, through: 1, by: -1) { cuts[i] = cur; cur = prv[i][cur] }
+                cuts[0] = 0
+                for i in 1...n {
+                    let seg = String(ch[cuts[i - 1]..<cuts[i]]).trimmingCharacters(in: .whitespaces)
+                    if !seg.isEmpty { out.append(seg) }
+                }
             }
         }
         return out.joined(separator: "\n")
